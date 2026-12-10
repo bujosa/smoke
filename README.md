@@ -1,45 +1,149 @@
-# Aether (`.ae`) — v0.2
+<div align="center">
 
-**Aether** es un lenguaje de programación full-stack (**Backend + Web + Mobile**) diseñado desde el primer día para **agentes de IA** y desarrollo web/móvil ultrarrápido.
+# ✦ Aether (`.ae`)
 
-Un solo archivo `.ae` define:
-- `model` — datos tipados con constraints `where` y defaults compartidos en todas las plataformas.
-- `service` — backend HTTP + RPC automático (`POST /_aether/rpc/<Service>/<method>`) con efectos explícitos (`db.read`, `db.write`, `auth.*`) y contratos `requires`.
-- `view` — UI reactiva declarativa (`state`, `derived`, `bind`, `render`) compilada a **Web (DOM reactivo)** y **Mobile (React Native / Expo)**.
-- `route` — enrutamiento declarativo.
-- `test` — tests inline ejecutados con DB aislada en milisegundos.
+**An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-## Inicio rápido
+*One `.ae` file → Backend HTTP + RPC Server (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
+
+[![Version](https://img.shields.io/badge/version-0.2.1-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
+[![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
+[![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square)](LICENSE)
+
+[Documentation (`aether-docs`)](https://github.com/bujosa/aether-docs) · [Live Todo App (`aether-todo`)](https://github.com/bujosa/aether-todo) · [Language Spec](docs/LANGUAGE_SPEC.md)
+
+</div>
+
+---
+
+## Why Aether?
+
+Modern full-stack development forces humans and AI agents to keep **4+ languages and layers in sync** (SQL/ORM + REST/OpenAPI + TypeScript/React + Swift/Kotlin). Aether collapses the entire stack into **one canonical, strongly-checked language** built specifically for **AI-agent reasoning and instant iteration**:
+
+| Pillar | What Aether Gives You |
+|---|---|
+| **Zero Function Coloring** | Call backend services directly (`Todos.create(title)`) — no `async`/`await`, no `fetch`, no REST glue. |
+| **Explicit Effects (`uses [...]`)** | Every function declares its capabilities (`db.read`, `db.write`, `net`, `ui`, `device.camera`). |
+| **Static Server / Client Boundaries** | Impossible to leak `db.*` or `secrets` into a client `view` (`E0301`) or `ui` into a `service` (`E0302`). |
+| **No `null` or `undefined`** | Only `Option<T>` (`Some`/`None`) and `Result<T, E>` (`Ok`/`Err`) with exhaustiveness checks. |
+| **Built-In Contracts & Inline Tests** | `where`, `requires`, and `test "..." { ... }` live right next to logic and run in ~1ms with isolated DBs. |
+| **AI-Native CLI Protocol** | `aether spec` (~1k-token guide), `check --json`, `outline --json`, and deterministic `aether fix`. |
+| **Anti-Habit Auto-Healing** | Catches LLM JS/Python habits (`const`, `function`, `async/await`, `===`, `null`) and auto-fixes them in 1 command. |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    AE["app.ae<br/>model · service · view · route · test"] --> LEX["Lexer & Parser<br/>+ LLM Anti-Habit Recovery"]
+    LEX --> CHK["Type, Effect &<br/>Boundary Checker"]
+    CHK --> JSON["Agent Protocol<br/>check --json · outline --json · fix"]
+    CHK --> BE["Backend Target<br/>Node/Bun HTTP + RPC + DB"]
+    CHK --> WEB["Web Target<br/>Reactive DOM Patcher + CSS"]
+    CHK --> MOB["Mobile Target<br/>React Native / Expo TSX"]
+    CHK --> TST["Inline Test Runner<br/>Isolated DB per test"]
+```
+
+---
+
+## Taste of Aether
+
+```rust
+model Todo {
+  id: String
+  title: String where len(title) >= 1
+  done: Bool = false
+}
+
+service Todos {
+  fn create(title: String) -> Result<Todo, String>
+    uses [db.write, net]
+    requires len(title.trim()) > 0
+  {
+    let todo = Todo(id: uid(), title: title.trim(), done: false)
+    db.insert("Todo", todo)
+    ok(todo)
+  }
+}
+
+view TodoApp() uses [ui, net] {
+  state items: List<Todo> = []
+  state draft: String = ""
+
+  fn add() uses [net] {
+    match Todos.create(draft) {
+      Ok(todo) => { items.push(todo); draft = "" }
+      Err(_)   => {}
+    }
+  }
+
+  render {
+    Page(title: "Aether Todo") {
+      Column(gap: 16) {
+        Heading("Aether Todo")
+        Row(gap: 8) {
+          Input(value: bind draft, placeholder: "New task...", on_submit: add)
+          Button(label: "+ Add", on_click: add)
+        }
+        for todo in items {
+          Card(variant: "item") { Text(todo.title, strike: todo.done) }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> TodoApp
+```
+
+---
+
+## CLI Reference
+
+| Command | Purpose | Speed |
+|---|---|---|
+| `aether spec` | Prints the compact ~1,000-token 1-page AI-agent reference | `<1ms` |
+| `aether check <file> [--json]` | Checks syntax, types, effects, and boundaries with `suggested_fixes` | `~1ms` |
+| `aether fix <file> [--json]` | Deterministically applies compiler auto-fixes in-place | `~2ms` |
+| `aether outline <file> [--json]` | Emits a token-compact map of models, RPC paths, views, and effects | `~1ms` |
+| `aether test <file> [--json]` | Runs inline `test` blocks with isolated DB per test | `~1ms` |
+| `aether build <file> --target all --out dist` | Compiles Backend + Web + Mobile bundles | `~2ms` |
+| `aether dev <file> --port 3123` | Compiles and launches live full-stack Backend + Web server | `<50ms` |
+
+---
+
+## Quick Start
 
 ```bash
-# Compilar el compilador de Aether (Rust, cero dependencias externas)
+# 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# Imprimir la referencia de 1 página optimizada para agentes de IA
-./target/release/aether spec
+# 2. Run the compiler test suite
+cargo test
 
-# Verificar tipos, efectos y fronteras server/client (humano o JSON para agentes)
+# 3. Check, test, and run the included full-stack Todo App
 ./target/release/aether check apps/todo.ae --json
-
-# Auto-aplicar correcciones deterministas del compilador
-./target/release/aether fix apps/todo.ae --json
-
-# Obtener mapa semántico compacto del archivo (~80% menos tokens para agentes)
-./target/release/aether outline apps/todo.ae --json
-
-# Ejecutar tests inline
 ./target/release/aether test apps/todo.ae --json
-
-# Compilar a Backend (Node/Bun) + Web (DOM reactivo) + Mobile (React Native/Expo)
-./target/release/aether build apps/todo.ae --target all --out dist
-
-# Levantar el servidor full-stack (Backend RPC + Web UI) en vivo
 ./target/release/aether dev apps/todo.ae --port 3123
 ```
 
-## Estructura
-- `src/` — Compilador de Aether en Rust (lexer, parser, checker de efectos/fronteras, auto-fixer, spec, outline y codegen multi-target).
-- `apps/todo.ae` — App Todo full-stack generada a ciegas por un agente usando únicamente `aether spec` + `aether check`/`fix`/`test`.
-- `examples/` — Ejemplos de referencia y demo de diagnósticos AI-first (`broken_boundary.ae`).
-- `docs/LANGUAGE_SPEC.md` — Especificación completa y roadmap.
-- `tests/` — Suite de pruebas del compilador (`cargo test`).
+---
+
+## Blind AI-Agent Experiment Result
+
+To validate AI-agent ergonomics objectively, a fresh agent with **zero knowledge of Aether's source code** was given only `aether spec` and asked to build a 283-line full-stack Todo App ([apps/todo.ae](apps/todo.ae)):
+
+- **Attempt 1:** 0 syntax errors, 0 type errors, 4 missing `uses [net]` annotations.
+- **`aether fix --json`:** Auto-fixed all 4 errors in one deterministic shot → **0 errors, 0 warnings**.
+- **Verification:** **5/5 inline tests passing (~1ms)**, all 3 targets compiled in **2ms**.
+
+---
+
+## Ecosystem Repositories
+
+- **[bujosa/aether](https://github.com/bujosa/aether)** — Core compiler, effect checker, auto-fixer, and multi-target codegen (this repo).
+- **[bujosa/aether-todo](https://github.com/bujosa/aether-todo)** — Standalone full-stack Todo App showcase built in Aether (Backend + Web + Mobile).
+- **[bujosa/aether-docs](https://github.com/bujosa/aether-docs)** — Full documentation guides + interactive documentation website.

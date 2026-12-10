@@ -259,6 +259,21 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         indent, value, label
                     )
                 }
+                "ProgressBar" => {
+                    let value = get_prop(props, "value")
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "0".to_string());
+                    let max = get_prop(props, "max")
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "100".to_string());
+                    let label = get_prop(props, "label")
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "\"Progreso\"".to_string());
+                    format!(
+                        "{}<View style={{styles.card}}><Text style={{styles.subheading}}>{{{}}}: {{Math.round((Number({}) / Math.max(Number({}), 1)) * 100)}}%</Text></View>\n",
+                        indent, label, value, max
+                    )
+                }
                 "EmptyState" => {
                     let title = get_prop(props, "title")
                         .or_else(|| get_pos(props, 0))

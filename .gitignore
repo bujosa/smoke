@@ -3,4 +3,5 @@
 /.aether-dev
 /.aether-data
 /apps/todo-dist
+/repos
 Cargo.lock

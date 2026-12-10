@@ -1,0 +1,29 @@
+name: Aether CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Rust compiler test suite
+        run: cargo test
+      - name: Build release compiler
+        run: cargo build --release
+      - name: Check & test example Aether apps
+        run: |
+          ./target/release/aether check examples/tasks.ae
+          ./target/release/aether test examples/tasks.ae
+          ./target/release/aether check apps/todo.ae
+          ./target/release/aether test apps/todo.ae
+          ./target/release/aether build apps/todo.ae --target all --out dist
+          node --check dist/server/server.mjs
+          node --check dist/web/app.js

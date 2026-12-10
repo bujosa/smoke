@@ -55,10 +55,11 @@ Supports nested `if cond { ... } else { ... }` and `for item in list { ... }`.
 - `Page(title: "...") { ... }` — Centered responsive page container
 - `Column(gap: 16, padding: 24) { ... }` — Vertical flex container
 - `Row(gap: 8, align: "center", justify: "between") { ... }` — Horizontal flex container (`justify`: `"start"|"between"|"end"|"center"`)
-- `Card(padding: 16) { ... }` — Elevated surface card
+- `Card(padding: 16, variant: "default"|"elevated"|"item") { ... }` — Glassmorphic surface card
 - `Heading("Title")` / `Subheading("Subtitle")` / `Text("Body", strike: Bool, muted: Bool)`
 - `Badge(text: "Alta", tone: "neutral"|"accent"|"success"|"warning"|"danger")`
-- `Stat(label: "Pendientes", value: count)` — Compact KPI stat tile
+- `Stat(label: "Pendientes", value: count, tone: "neutral"|"accent"|"warning"|"success"|"danger")` — KPI tile
+- `ProgressBar(value: done, max: total, label: "Progreso")` — Animated progress bar with percentage
 - `Banner(tone: "error"|"info"|"success", text: msg)`
 - `EmptyState(title: "Sin tareas", subtitle: "Agrega tu primera tarea arriba")`
 - `Divider()` — Horizontal separator line
