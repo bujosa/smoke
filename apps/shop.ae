@@ -379,7 +379,7 @@ view ShopApp() uses [ui, net] {
     busy = false
   }
 
-  fn add_to_cart(product: Product) {
+  fn add_to_cart(product: Product) uses [ui] {
     let in_cart = cart_qty_for(cart, product.id)
     if in_cart >= product.stock {
       checkout_error = "No quedan más unidades disponibles de {product.name}."
@@ -388,9 +388,12 @@ view ShopApp() uses [ui, net] {
     checkout_error = ""
     last_order_msg = ""
     cart = add_or_inc_cart(cart, product)
+    ui.burst("add-{product.id}", "+1")
+    ui.pulse("cart-count-badge")
+    ui.toast("Agregado: {product.name}")
   }
 
-  fn inc_cart_item(product_id: String) {
+  fn inc_cart_item(product_id: String) uses [ui] {
     let mut max_stock = 0
     for p in products {
       if p.id == product_id {
@@ -403,14 +406,16 @@ view ShopApp() uses [ui, net] {
     }
     checkout_error = ""
     cart = update_cart_qty(cart, product_id, 1)
+    ui.pulse("cart-count-badge")
   }
 
-  fn dec_cart_item(product_id: String) {
+  fn dec_cart_item(product_id: String) uses [ui] {
     checkout_error = ""
     cart = update_cart_qty(cart, product_id, -1)
+    ui.pulse("cart-count-badge")
   }
 
-  fn apply_coupon() {
+  fn apply_coupon() uses [ui] {
     let code = coupon_input.trim().toUpperCase()
     if !is_valid_coupon(code) {
       coupon_error = "Cupón inválido. Usa AETHER10, AETHER20 o ENVIOGRATIS."
@@ -418,6 +423,18 @@ view ShopApp() uses [ui, net] {
     }
     coupon_error = ""
     applied_coupon = code
+    if code != "" {
+      ui.toast("✦ Cupón {code} aplicado")
+      ui.pulse("cart-count-badge")
+    }
+  }
+
+  fn quick_coupon(code: String) uses [ui] {
+    coupon_input = code
+    coupon_error = ""
+    applied_coupon = code
+    ui.toast("✦ Cupón {code} aplicado")
+    ui.pulse("cart-count-badge")
   }
 
   fn place_order() uses [ui, net] {
@@ -435,7 +452,10 @@ view ShopApp() uses [ui, net] {
         applied_coupon = ""
         coupon_input = ""
         coupon_error = ""
-        last_order_msg = "Pedido {order.id} confirmado para {order.customer_name}."
+        last_order_msg = "✦ Pedido {order.id} confirmado para {order.customer_name}."
+        ui.celebrate()
+        ui.toast("¡Compra confirmada! Pedido {order.id}")
+        ui.pulse("tab-orders")
         match Store.catalog() {
           Ok(fresh) => { products = fresh }
           Err(_) => {}
@@ -453,13 +473,16 @@ view ShopApp() uses [ui, net] {
     }
   }
 
-  fn reset_inventory() uses [net] {
+  fn reset_inventory() uses [ui, net] {
     if busy {
       return
     }
     busy = true
     match Store.restock_demo() {
-      Ok(items) => { products = items }
+      Ok(items) => {
+        products = items
+        ui.toast("Inventario repuesto al 100%")
+      }
       Err(msg) => { checkout_error = msg }
     }
     busy = false
@@ -568,7 +591,7 @@ view ShopApp() uses [ui, net] {
               } else {
                 Grid(columns: 2, gap: 14) {
                   for product in visible_products {
-                    Card(padding: 14, variant: "elevated", key: product.id) {
+                    Card(padding: 14, variant: "product", key: product.id) {
                       Column(gap: 10, padding: 0) {
                         Image(src: product.image_url, alt: product.name, height: 136)
                         Row(gap: 6, align: "center", justify: "between", compact: "wrap") {
@@ -610,7 +633,19 @@ view ShopApp() uses [ui, net] {
               Column(gap: 14, padding: 0) {
                 Row(gap: 8, align: "center", justify: "between", compact: "keep") {
                   Text("Tu carrito")
-                  Badge(text: "{totals.item_count} art.", tone: "accent")
+                  Badge(text: "{totals.item_count} art.", tone: "accent", control_id: "cart-count-badge")
+                }
+
+                if totals.subtotal_cents > 0 {
+                  if totals.shipping_cents == 0 {
+                    ProgressBar(value: 15000, max: 15000, label: "✦ ¡Envío gratis desbloqueado!")
+                  } else {
+                    ProgressBar(
+                      value: totals.subtotal_cents,
+                      max: 15000,
+                      label: "Faltan ${((15000 - totals.subtotal_cents) / 100).toFixed(2)} para envío gratis"
+                    )
+                  }
                 }
 
                 if len(cart) == 0 {
@@ -647,6 +682,10 @@ view ShopApp() uses [ui, net] {
                       on_submit: apply_coupon
                     )
                     Button(label: "Aplicar", variant: "secondary", size: "sm", control_id: "apply-coupon", on_click: apply_coupon)
+                  }
+                  Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
+                    Button(label: "AETHER10 (-10%)", variant: "ghost", size: "sm", active: applied_coupon == "AETHER10", on_click: () => quick_coupon("AETHER10"))
+                    Button(label: "ENVIOGRATIS", variant: "ghost", size: "sm", active: applied_coupon == "ENVIOGRATIS", on_click: () => quick_coupon("ENVIOGRATIS"))
                   }
                   if coupon_error != "" {
                     Banner(tone: "error", text: coupon_error)

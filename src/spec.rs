@@ -43,7 +43,7 @@ Aether compiles ONE `.ae` file into:
 - String methods: `.trim()`, `.len()`, `.toLowerCase()`, `.toUpperCase()`, `.includes(sub)`, `.startsWith(p)`
 - List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.sorted((a, b) => Int)` (stable non-mutating sort), `.some((x) => ...)`, `.find((x) => ...)`, `list[0]`
 - Record update: `record.with(field1: val1, field2: val2)` returns a shallow copy with updated fields (zero boilerplate!)
-- Client UI helper (requires `ui` effect): `ui.focus(control_id)` focuses the control with matching `control_id` after render.
+- Client UI helpers (require `ui` effect): `ui.focus(control_id)`, `ui.toast(msg)` (animated floating toast), `ui.celebrate()` (confetti particle burst), `ui.pulse(control_id)` (spring pop), `ui.burst(control_id, "+1")` (floating particle chip).
 - String interpolation: `"Pending: {count} of {total}"`
 - Match patterns (newline-separated): `Ok(v) => ...`, `Ok(_) => ...`, `Err(e) => ...`, `Some(v) => ...`, `None => ...`, `_ => ...`, literals.
 - Control flow (`if` works as both statement and expression): `if cond { ... } else if cond2 { ... } else { ... }`, `for x in list { ... }`, `return expr`

@@ -164,6 +164,9 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         out.push_str("  const focusRefs = useRef<Record<string, any>>({});\n");
         out.push_str("  const ui = {\n");
         out.push_str("    toast(msg: string) { console.log(\"[ui.toast]\", msg); },\n");
+        out.push_str("    celebrate() { console.log(\"[ui.celebrate]\"); },\n");
+        out.push_str("    pulse(_controlId: string) {},\n");
+        out.push_str("    burst(_controlId: string, _label?: string) {},\n");
         out.push_str("    focus(controlId: string) {\n");
         out.push_str("      setTimeout(() => {\n");
         out.push_str("        const el = focusRefs.current[String(controlId)];\n");

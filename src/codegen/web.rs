@@ -416,9 +416,10 @@ fn emit_element_web(
                 .map(|e| emit_expr(e, ctx))
                 .unwrap_or_else(|| "\"\"".to_string());
             let tone = opt_expr(props, "tone", ctx, "\"neutral\"");
+            let control_id = opt_expr(props, "control_id", ctx, "null");
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"span\", {{ className: `ae-badge ae-badge-${{{}}}` }}, [String({})], {}));\n",
-                indent, target, tone, text, key_js
+                "{}{}.push(__ae_h(\"span\", {{ className: `ae-badge ae-badge-${{{}}}`, \"data-ae-id\": {} }}, [String({})], {}));\n",
+                indent, target, tone, control_id, text, key_js
             ));
         }
         "Stat" => {
@@ -615,7 +616,7 @@ fn indent_block(s: &str, prefix: &str) -> String {
         + "\n"
 }
 
-const WEB_RUNTIME_JS: &str = r#"
+const WEB_RUNTIME_JS: &str = r##"
 const __AE_NET_ERR = "No se pudo conectar. Inténtalo de nuevo.";
 
 async function __ae_rpc(service, method, args, expectResult = false) {
@@ -662,7 +663,109 @@ function __ae_flushFocus() {
 }
 
 const ui = {
-  toast(msg) { console.log("[ui.toast]", msg); },
+  toast(msg) {
+    if (typeof document === "undefined") {
+      console.log("[ui.toast]", msg);
+      return;
+    }
+    let host = document.getElementById("__ae_toast_host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "__ae_toast_host";
+      host.className = "ae-toast-host";
+      host.setAttribute("role", "status");
+      host.setAttribute("aria-live", "polite");
+      document.body.appendChild(host);
+    }
+    const item = document.createElement("div");
+    item.className = "ae-toast";
+    item.innerHTML = `<span class="ae-toast-dot"></span><span class="ae-toast-text"></span>`;
+    item.querySelector(".ae-toast-text").textContent = String(msg);
+    host.appendChild(item);
+    setTimeout(() => {
+      item.classList.add("ae-toast-out");
+      setTimeout(() => item.remove(), 260);
+    }, 2600);
+  },
+  celebrate() {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const canvas = document.createElement("canvas");
+    canvas.className = "ae-confetti-canvas";
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    document.body.appendChild(canvas);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) { canvas.remove(); return; }
+    const colors = ["#14634C", "#10B981", "#F59E0B", "#6366F1", "#EC4899", "#34D399"];
+    const pieces = Array.from({ length: 72 }, (_, i) => {
+      const angle = (Math.PI * 2 * i) / 72 + (Math.random() - 0.5) * 0.4;
+      const speed = 4 + Math.random() * 7;
+      return {
+        x: canvas.width * (0.35 + Math.random() * 0.3),
+        y: canvas.height * 0.35,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 4.5,
+        size: 5 + Math.random() * 6,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.25,
+        color: colors[i % colors.length],
+        life: 1,
+      };
+    });
+    let frame = 0;
+    function tick() {
+      frame++;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      let alive = false;
+      for (const p of pieces) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.22;
+        p.vx *= 0.985;
+        p.rot += p.vrot;
+        p.life -= 0.014;
+        if (p.life > 0 && p.y < canvas.height + 20) {
+          alive = true;
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.life);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
+          ctx.restore();
+        }
+      }
+      if (alive && frame < 110) requestAnimationFrame(tick);
+      else canvas.remove();
+    }
+    requestAnimationFrame(tick);
+  },
+  pulse(controlId) {
+    if (typeof document === "undefined" || !controlId) return;
+    setTimeout(() => {
+      const el = document.querySelector(`[data-ae-id="${CSS.escape(String(controlId))}"]`);
+      if (!el) return;
+      el.classList.remove("ae-pop-anim");
+      void el.offsetWidth;
+      el.classList.add("ae-pop-anim");
+      setTimeout(() => el.classList.remove("ae-pop-anim"), 380);
+    }, 0);
+  },
+  burst(controlId, label = "+1") {
+    if (typeof document === "undefined" || !controlId) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const el = document.querySelector(`[data-ae-id="${CSS.escape(String(controlId))}"]`);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const chip = document.createElement("span");
+    chip.className = "ae-float-chip";
+    chip.textContent = String(label);
+    chip.style.left = `${rect.left + rect.width / 2}px`;
+    chip.style.top = `${rect.top}px`;
+    document.body.appendChild(chip);
+    setTimeout(() => chip.remove(), 700);
+  },
   alert(msg) { if (typeof window !== "undefined") window.alert(msg); },
   focus(controlId) {
     if (!controlId) return;
@@ -670,6 +773,16 @@ const ui = {
     setTimeout(() => __ae_flushFocus(), 0);
   },
 };
+
+if (typeof document !== "undefined") {
+  document.addEventListener("pointermove", (e) => {
+    const card = e.target && e.target.closest ? e.target.closest(".ae-card-product, .ae-card-elevated") : null;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+    card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+  }, { passive: true });
+}
 
 function __ae_h(tag, props, children, key = null) {
   return { tag, props: props || {}, children: (children || []).flat(), key };
@@ -814,7 +927,7 @@ function __ae_patchNode(parent, oldVNode, newVNode, index) {
 function __ae_patch(root, oldVNode, newVNode) {
   return __ae_patchNode(root, oldVNode, newVNode, 0);
 }
-"#;
+"##;
 
 const WEB_STYLES_CSS: &str = r##":root {
   --bg: #050811;
@@ -1005,6 +1118,8 @@ body {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .ae-progress-track {
   width: 100%;
@@ -1228,6 +1343,203 @@ body {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
+}
+
+/* ---- Aether Motion & Special Effects Engine ---- */
+@keyframes ae-fade-up {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ae-slide-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes ae-pop {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.22); }
+  75%  { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+@keyframes ae-shimmer {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+@keyframes ae-aurora {
+  0%   { transform: translate3d(0, 0, 0) scale(1); opacity: 0.7; }
+  50%  { transform: translate3d(24px, -12px, 0) scale(1.06); opacity: 0.95; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.7; }
+}
+@keyframes ae-float-up {
+  0%   { opacity: 1; transform: translate(-50%, 0) scale(0.85); }
+  30%  { opacity: 1; transform: translate(-50%, -18px) scale(1.12); }
+  100% { opacity: 0; transform: translate(-50%, -52px) scale(0.95); }
+}
+@keyframes ae-toast-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.95); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ae-toast-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(8px) scale(0.96); }
+}
+
+:root[data-ae-theme="store"] body {
+  background-image:
+    radial-gradient(760px 380px at 14% -8%, rgba(20, 99, 76, 0.10), transparent 62%),
+    radial-gradient(640px 340px at 88% -6%, rgba(245, 158, 11, 0.08), transparent 58%);
+  background-attachment: fixed;
+}
+
+.ae-card-product {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  box-shadow: 0 2px 10px rgba(23, 39, 33, 0.04);
+  animation: ae-fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 220ms ease;
+}
+.ae-grid > .ae-card-product:nth-child(2) { animation-delay: 25ms; }
+.ae-grid > .ae-card-product:nth-child(3) { animation-delay: 50ms; }
+.ae-grid > .ae-card-product:nth-child(4) { animation-delay: 75ms; }
+.ae-grid > .ae-card-product:nth-child(5) { animation-delay: 100ms; }
+.ae-grid > .ae-card-product:nth-child(6) { animation-delay: 125ms; }
+
+.ae-card-product::before,
+.ae-card-elevated::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(20, 99, 76, 0.11), transparent 65%);
+  transition: opacity 220ms ease;
+}
+.ae-card-product:hover::before,
+.ae-card-elevated:hover::before {
+  opacity: 1;
+}
+.ae-card-elevated {
+  position: relative;
+  overflow: hidden;
+}
+.ae-card-product:hover {
+  transform: translateY(-4px);
+  border-color: rgba(20, 99, 76, 0.35);
+  box-shadow: 0 14px 32px rgba(23, 39, 33, 0.10), 0 2px 6px rgba(20, 99, 76, 0.08);
+}
+.ae-card-product .ae-image {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-card-product:hover .ae-image {
+  transform: scale(1.055) translateY(-2px);
+}
+
+.ae-btn-primary {
+  position: relative;
+  overflow: hidden;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, box-shadow 200ms ease;
+}
+.ae-btn-primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: skewX(-20deg) translateX(-140%);
+  pointer-events: none;
+}
+.ae-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(20, 99, 76, 0.26);
+}
+.ae-btn-primary:hover:not(:disabled)::after {
+  animation: ae-shimmer 750ms ease;
+}
+.ae-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.ae-progress-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  animation: ae-shimmer 2.2s infinite ease-in-out;
+}
+
+.ae-banner {
+  animation: ae-slide-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-pop-anim {
+  animation: ae-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-float-chip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  box-shadow: 0 6px 16px rgba(20, 99, 76, 0.35);
+  animation: ae-float-up 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.ae-confetti-canvas {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9998;
+}
+.ae-toast-host {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.ae-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  background: rgba(23, 39, 33, 0.94);
+  color: #F5F6F1;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 11px 16px;
+  font-size: 14px;
+  font-weight: 500;
+  box-shadow: 0 14px 34px rgba(23, 39, 33, 0.28);
+  animation: ae-toast-in 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.ae-toast-out {
+  animation: ae-toast-out 240ms ease forwards;
+}
+.ae-toast-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #34D399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.85);
 }
 "##;
