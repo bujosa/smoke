@@ -362,10 +362,22 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     let src = opt_rn(props, "src", ctx, "\"\"");
                     let alt = opt_rn(props, "alt", ctx, "\"\"");
                     let height = opt_rn(props, "height", ctx, "150");
-                    format!(
-                        "{}<Image{} source={{{{ uri: String({}) }}}} accessibilityLabel={{String({})}} style={{[styles.image, {{ height: {} }}]}} resizeMode=\"cover\" />\n",
-                        indent, key_attr, src, alt, height
-                    )
+                    if let Some(oc) = get_prop(props, "on_click") {
+                        format!(
+                            "{}<Pressable{} onPress={{{}}}><Image source={{{{ uri: String({}) }}}} accessibilityLabel={{String({})}} style={{[styles.image, {{ height: {} }}]}} resizeMode=\"cover\" /></Pressable>\n",
+                            indent,
+                            key_attr,
+                            emit_expr(oc, ctx),
+                            src,
+                            alt,
+                            height
+                        )
+                    } else {
+                        format!(
+                            "{}<Image{} source={{{{ uri: String({}) }}}} accessibilityLabel={{String({})}} style={{[styles.image, {{ height: {} }}]}} resizeMode=\"cover\" />\n",
+                            indent, key_attr, src, alt, height
+                        )
+                    }
                 }
                 "Price" => {
                     let cents = opt_rn(props, "cents", ctx, "0");
@@ -374,6 +386,44 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         "{}<Text{} style={{[styles.price, {{ color: theme.text, fontSize: ({}) === \"lg\" ? 20 : ({}) === \"sm\" ? 14 : 16 }}]}}>{{`$${{(Number({}) / 100).toFixed(2)}}`}}</Text>\n",
                         indent, key_attr, size, size, cents
                     )
+                }
+                "SpecRow" => {
+                    let label = opt_rn(props, "label", ctx, "\"\"");
+                    let value = opt_rn(props, "value", ctx, "\"\"");
+                    format!(
+                        "{}<View{} style={{[styles.specRow, {{ borderColor: theme.border }}]}}><Text style={{[styles.specLabel, {{ color: theme.muted }}]}}>{{{}}}</Text><Text style={{[styles.specValue, {{ color: theme.text }}]}}>{{{}}}</Text></View>\n",
+                        indent, key_attr, label, value
+                    )
+                }
+                "Splash" => {
+                    let title = opt_rn(props, "title", ctx, "\"Aether\"");
+                    let subtitle = opt_rn(props, "subtitle", ctx, "\"\"");
+                    let badge = opt_rn(props, "badge", ctx, "\"\"");
+                    let visible = opt_rn(props, "visible", ctx, "true");
+                    let mut out = format!(
+                        "{}<Modal{} visible={{Boolean({})}} transparent animationType=\"fade\">\n{}  <View style={{styles.splashOverlay}}>\n{}    <Text style={{styles.splashMark}}>✦</Text>\n{}    {{String({}) ? <Text style={{styles.splashBadge}}>{{{}}}</Text> : null}}\n{}    <Text style={{styles.splashTitle}}>{{{}}}</Text>\n{}    {{String({}) ? <Text style={{styles.splashSub}}>{{{}}}</Text> : null}}\n",
+                        indent, key_attr, visible, indent, indent, indent, badge, badge, indent, title, indent, subtitle, subtitle
+                    );
+                    for c in children {
+                        out.push_str(&emit_rn_node(c, ctx, &format!("{}    ", indent)));
+                    }
+                    out.push_str(&format!("{}  </View>\n{}</Modal>\n", indent, indent));
+                    out
+                }
+                "Modal" => {
+                    let open = opt_rn(props, "open", ctx, "false");
+                    let title = opt_rn(props, "title", ctx, "\"\"");
+                    let subtitle = opt_rn(props, "subtitle", ctx, "\"\"");
+                    let on_close = opt_rn(props, "on_close", ctx, "() => {}");
+                    let mut out = format!(
+                        "{}<Modal{} visible={{Boolean({})}} transparent animationType=\"slide\" onRequestClose={{{}}}>\n{}  <View style={{styles.modalBackdrop}}>\n{}    <View style={{[styles.modalSheet, {{ backgroundColor: theme.surface, borderColor: theme.border, maxHeight: \"86%\" }}]}}>\n{}      <View style={{[styles.row, {{ justifyContent: \"space-between\" }}]}}>\n{}        <View style={{{{ flex: 1 }}}}>\n{}          <Text style={{[styles.modalTitle, {{ color: theme.text, fontSize: 18 }}]}}>{{{}}}</Text>\n{}          {{String({}) ? <Text style={{[styles.subheading, {{ color: theme.muted }}]}}>{{{}}}</Text> : null}}\n{}        </View>\n{}        <Pressable onPress={{{}}} style={{styles.modalCloseBtn}}><Text style={{{{ color: theme.text, fontWeight: \"700\" }}}}>✕</Text></Pressable>\n{}      </View>\n{}      <ScrollView contentContainerStyle={{styles.col}}>\n",
+                        indent, key_attr, open, on_close, indent, indent, indent, indent, indent, title, indent, subtitle, subtitle, indent, indent, on_close, indent, indent
+                    );
+                    for c in children {
+                        out.push_str(&emit_rn_node(c, ctx, &format!("{}        ", indent)));
+                    }
+                    out.push_str(&format!("{}      </ScrollView>\n{}    </View>\n{}  </View>\n{}</Modal>\n", indent, indent, indent, indent));
+                    out
                 }
                 "Row" => {
                     let gap = opt_rn(props, "gap", ctx, "8");
@@ -688,5 +738,14 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 15, fontWeight: "700", marginBottom: 4 },
   modalOption: { minHeight: 44, borderRadius: 10, paddingHorizontal: 12, justifyContent: "center" },
   modalOptionText: { fontSize: 15, fontWeight: "500" },
+  modalCloseBtn: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  specRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 8, borderBottomWidth: 1, gap: 10 },
+  specLabel: { fontSize: 12, fontWeight: "600", textTransform: "uppercase" },
+  specValue: { fontSize: 14, fontWeight: "600", flexShrink: 1, textAlign: "right" },
+  splashOverlay: { flex: 1, backgroundColor: "#0D1915", justifyContent: "center", alignItems: "center", padding: 28, gap: 12 },
+  splashMark: { fontSize: 36, color: "#6EE7B7" },
+  splashBadge: { fontSize: 11, fontWeight: "700", letterSpacing: 1.5, color: "#A7F3D0", textTransform: "uppercase" },
+  splashTitle: { fontSize: 32, fontWeight: "700", color: "#F8FAF7", textAlign: "center" },
+  splashSub: { fontSize: 15, color: "rgba(245,246,241,0.75)", textAlign: "center" },
 });
 "##;

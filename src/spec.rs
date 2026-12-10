@@ -49,6 +49,7 @@ Aether validates types (`E0111`), model fields + `.with()` (`E0110`), mutability
 - Numbers: `.toFixed(n)`, `.toString()`
 - Record update: `record.with(field1: val1, field2: val2)` (checked against model fields & types)
 - Client UI helpers (`uses [ui]`): `ui.focus(control_id)`, `ui.toast(msg)`, `ui.celebrate()`, `ui.pulse(control_id)`, `ui.burst(control_id, "+1")`
+- Async timer (`uses [time]`): `time.wait(ms)` (auto-awaited inside `on_mount`, view methods, and event lambdas)
 - String interpolation: `"Pending: {count} of {total}"`
 - Match patterns: `Enum.Unit => ...`, `Enum.Payload(x) => ...`, `Ok(v) => ...`, `Err(e) => ...`, `Some(v) => ...`, `None => ...`, `_ => ...`, literals.
 - Control flow: `if`/`else if`/`else`, `match`, `for x in list { ... }`, `return expr` (works inside statement-level `let x = match ...`).
@@ -59,7 +60,8 @@ Aether validates types (`E0111`), model fields + `.with()` (`E0110`), mutability
 
 ## Declarative UI Components (validated statically inside `render { ... }`)
 - Layout: `Page(title, theme: "focus"|"store"|"dark")`, `Column(gap, padding)`, `Grid(columns, gap, padding)`, `Split(gap, padding)`, `Row(gap, align, justify, compact: "wrap"|"stack"|"keep")`, `Card(padding, variant: "default"|"elevated"|"list"|"item"|"product", key)`, `Divider()`
-- Display: `Image(src, alt, height)`, `Price(cents, size: "lg"|"md"|"sm")`, `Heading(text)`, `Subheading(text)`, `Text(text, strike, muted)`, `Badge(text, tone, control_id)`, `Stat(label, value, tone)`, `ProgressBar(value, max, label)`, `Banner(tone, text) { ... }`, `EmptyState(title, subtitle) { ... }`
+- Display: `Image(src, alt, height, on_click)`, `Price(cents, size: "lg"|"md"|"sm")`, `SpecRow(label, value)`, `Heading(text)`, `Subheading(text)`, `Text(text, strike, muted)`, `Badge(text, tone, control_id)`, `Stat(label, value, tone)`, `ProgressBar(value, max, label)`, `Banner(tone, text) { ... }`, `EmptyState(title, subtitle) { ... }`
+- Overlays: `Splash(title, subtitle, badge, visible) { ... }`, `Modal(open, title, subtitle, on_close) { ... }`
 - Controls: `Input(value: bind s, placeholder, label, disabled, control_id, grow, on_submit, on_cancel)`, `Select(value: bind s, options, label, disabled, control_id, on_cancel)`, `Button(label, variant, size, active, disabled, control_id, on_click, on_cancel)`, `Checkbox(checked, label, disabled, control_id, on_change)`
 - Custom components: any parameterized `view Name(...)` called with named props + optional `key`.
 

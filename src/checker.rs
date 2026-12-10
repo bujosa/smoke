@@ -13,8 +13,11 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Column", &["gap", "padding", "key"]),
     ("Grid", &["columns", "gap", "padding", "key"]),
     ("Split", &["gap", "padding", "key"]),
-    ("Image", &["src", "alt", "height", "key"]),
+    ("Image", &["src", "alt", "height", "on_click", "key"]),
     ("Price", &["cents", "size", "key"]),
+    ("SpecRow", &["label", "value", "key"]),
+    ("Splash", &["title", "subtitle", "badge", "visible", "key"]),
+    ("Modal", &["open", "title", "subtitle", "on_close", "key"]),
     ("Row", &["gap", "align", "justify", "compact", "key"]),
     ("Card", &["padding", "variant", "key"]),
     ("Heading", &["text", "key"]),
@@ -2011,6 +2014,21 @@ impl<'a> Checker<'a> {
                     }
                     if root == "log" {
                         effects.entry("log".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "time" {
+                        if let Some(sync_ctx) = self.sync_only_context {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0304",
+                                    "boundary",
+                                    format!("Cannot call async 'time.{}' directly inside '{}'", field, sync_ctx),
+                                    call_span,
+                                )
+                                .with_hint("Use 'time.wait(ms)' inside 'on_mount', a view method ('fn'), or an event handler lambda."),
+                            );
+                        }
+                        effects.entry("time".to_string()).or_insert(call_span);
                         return;
                     }
 

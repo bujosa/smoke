@@ -371,9 +371,16 @@ fn emit_element_web(
             let src = opt_expr(props, "src", ctx, "\"\"");
             let alt = opt_expr(props, "alt", ctx, "\"\"");
             let height = opt_expr(props, "height", ctx, "150");
+            let has_click = get_prop(props, "on_click").is_some();
+            let on_click = opt_expr(props, "on_click", ctx, "null");
+            let cls = if has_click {
+                "ae-image ae-image-clickable"
+            } else {
+                "ae-image"
+            };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"img\", {{ className: \"ae-image\", src: String({}), alt: String({}), style: `height:${{{}}}px` }}, [], {}));\n",
-                indent, target, src, alt, height, key_js
+                "{}{}.push(__ae_h(\"img\", {{ className: \"{}\", src: String({}), alt: String({}), style: `height:${{{}}}px`, onClick: {} }}, [], {}));\n",
+                indent, target, cls, src, alt, height, on_click, key_js
             ));
         }
         "Price" => {
@@ -383,6 +390,86 @@ fn emit_element_web(
                 "{}{}.push(__ae_h(\"span\", {{ className: `ae-price ae-price-${{{}}}` }}, [`$${{(Number({}) / 100).toFixed(2)}}`], {}));\n",
                 indent, target, size, cents, key_js
             ));
+        }
+        "SpecRow" => {
+            let label = opt_expr(props, "label", ctx, "\"\"");
+            let value = opt_expr(props, "value", ctx, "\"\"");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-spec-row\" }}, [__ae_h(\"span\", {{ className: \"ae-spec-label\" }}, [String({})]), __ae_h(\"span\", {{ className: \"ae-spec-value\" }}, [String({})])], {}));\n",
+                indent, target, label, value, key_js
+            ));
+        }
+        "Splash" => {
+            let title = opt_expr(props, "title", ctx, "\"Aether\"");
+            let subtitle = opt_expr(props, "subtitle", ctx, "\"\"");
+            let badge = opt_expr(props, "badge", ctx, "\"\"");
+            let visible = opt_expr(props, "visible", ctx, "true");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-splash\", \"data-visible\": Boolean({}) ? \"true\" : \"false\", \"aria-hidden\": Boolean({}) ? \"false\" : \"true\" }}, [\n",
+                indent, target, visible, visible
+            ));
+            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-a\" }}, []),\n", indent));
+            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-b\" }}, []),\n", indent));
+            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-inner\" }}, [\n", indent));
+            out.push_str(&format!("{}    __ae_h(\"div\", {{ className: \"ae-splash-mark\" }}, [\"✦\"]),\n", indent));
+            out.push_str(&format!("{}    ...(String({}) ? [__ae_h(\"span\", {{ className: \"ae-splash-badge\" }}, [String({})])] : []),\n", indent, badge, badge));
+            out.push_str(&format!("{}    __ae_h(\"h1\", {{ className: \"ae-splash-title\" }}, [String({})]),\n", indent, title));
+            out.push_str(&format!("{}    ...(String({}) ? [__ae_h(\"p\", {{ className: \"ae-splash-sub\" }}, [String({})])] : []),\n", indent, subtitle, subtitle));
+            out.push_str(&format!("{}    __ae_h(\"div\", {{ className: \"ae-splash-bar\" }}, [__ae_h(\"div\", {{ className: \"ae-splash-bar-fill\" }}, [])]),\n", indent));
+            out.push_str(&format!("{}    ...(Array.isArray({}) && {}.length ? [__ae_h(\"div\", {{ className: \"ae-splash-actions\" }}, {})] : [])\n", indent, children_arg, children_arg, children_arg));
+            out.push_str(&format!("{}  ])\n", indent));
+            out.push_str(&format!("{}], {}));\n", indent, key_js));
+        }
+        "Modal" => {
+            let open = opt_expr(props, "open", ctx, "false");
+            let title = opt_expr(props, "title", ctx, "\"\"");
+            let subtitle = opt_expr(props, "subtitle", ctx, "\"\"");
+            let on_close = opt_expr(props, "on_close", ctx, "null");
+            out.push_str(&format!(
+                "{}if (Boolean({})) {{\n",
+                indent, open
+            ));
+            out.push_str(&format!(
+                "{}  const __mc = {};\n{}  __aeModalClose = typeof __mc === \"function\" ? __mc : null;\n",
+                indent, on_close, indent
+            ));
+            out.push_str(&format!(
+                "{}  {}.push(__ae_h(\"div\", {{ className: \"ae-modal-backdrop\", role: \"dialog\", \"aria-modal\": \"true\", \"aria-label\": String({}), onClick: (e) => {{ if (e.target === e.currentTarget && typeof __mc === \"function\") __mc(); }} }}, [\n",
+                indent, target, title
+            ));
+            out.push_str(&format!(
+                "{}    __ae_h(\"div\", {{ className: \"ae-modal-dialog\" }}, [\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}      __ae_h(\"div\", {{ className: \"ae-modal-header\" }}, [\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}        __ae_h(\"div\", {{ className: \"ae-modal-titles\" }}, [\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}          __ae_h(\"h2\", {{ className: \"ae-modal-title\" }}, [String({})]),\n",
+                indent, title
+            ));
+            out.push_str(&format!(
+                "{}          ...(String({}) ? [__ae_h(\"p\", {{ className: \"ae-modal-sub\" }}, [String({})])] : [])\n",
+                indent, subtitle, subtitle
+            ));
+            out.push_str(&format!("{}        ]),\n", indent));
+            out.push_str(&format!(
+                "{}        __ae_h(\"button\", {{ type: \"button\", className: \"ae-modal-close\", \"aria-label\": \"Cerrar\", onClick: () => {{ if (typeof __mc === \"function\") __mc(); }} }}, [\"✕\"])\n",
+                indent
+            ));
+            out.push_str(&format!("{}      ]),\n", indent));
+            out.push_str(&format!(
+                "{}      __ae_h(\"div\", {{ className: \"ae-modal-body\" }}, {})\n",
+                indent, children_arg
+            ));
+            out.push_str(&format!("{}    ])\n", indent));
+            out.push_str(&format!("{}  ], {}));\n", indent, key_js));
+            out.push_str(&format!("{}}} else {{\n{}  __aeModalClose = null;\n{}}}\n", indent, indent, indent));
         }
         "Row" => {
             let gap = opt_expr(props, "gap", ctx, "8");
@@ -814,6 +901,7 @@ const ui = {
   },
 };
 
+let __aeModalClose = null;
 if (typeof document !== "undefined") {
   document.addEventListener("pointermove", (e) => {
     const card = e.target && e.target.closest ? e.target.closest(".ae-card-product, .ae-card-elevated") : null;
@@ -822,6 +910,12 @@ if (typeof document !== "undefined") {
     card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
     card.style.setProperty("--my", `${e.clientY - rect.top}px`);
   }, { passive: true });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && typeof __aeModalClose === "function") {
+      e.preventDefault();
+      __aeModalClose();
+    }
+  });
 }
 
 function __ae_h(tag, props, children, key = null) {
@@ -1581,5 +1675,271 @@ body {
   border-radius: 999px;
   background: #34D399;
   box-shadow: 0 0 10px rgba(52, 211, 153, 0.85);
+}
+
+/* ---- Splash Screen, Modal & SpecRow (v0.3+) ---- */
+.ae-image-clickable { cursor: pointer; }
+
+.ae-spec-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--surface-border);
+  font-size: 14px;
+}
+.ae-spec-row:last-child { border-bottom: none; }
+.ae-spec-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+.ae-spec-value {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+}
+
+@keyframes ae-splash-bar {
+  0%   { transform: translateX(-100%); }
+  55%  { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+@keyframes ae-splash-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.35), 0 12px 40px rgba(20, 99, 76, 0.45); }
+  50%      { transform: scale(1.06); box-shadow: 0 0 0 16px rgba(52, 211, 153, 0), 0 16px 46px rgba(20, 99, 76, 0.65); }
+}
+
+.ae-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #0D1915;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: #F5F6F1;
+  overflow: hidden;
+  opacity: 1;
+  transform: scale(1);
+  visibility: visible;
+  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-splash[data-visible="false"] {
+  opacity: 0;
+  transform: scale(1.04);
+  visibility: hidden;
+  pointer-events: none;
+}
+.ae-splash-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(72px);
+  pointer-events: none;
+  animation: ae-aurora 7s ease-in-out infinite;
+}
+.ae-splash-orb-a {
+  width: 440px;
+  height: 440px;
+  top: -120px;
+  left: -80px;
+  background: rgba(20, 99, 76, 0.55);
+}
+.ae-splash-orb-b {
+  width: 380px;
+  height: 380px;
+  bottom: -110px;
+  right: -70px;
+  background: rgba(217, 119, 6, 0.28);
+  animation-delay: -3.2s;
+}
+.ae-splash-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 520px;
+  gap: 14px;
+  animation: ae-fade-up 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ae-splash-mark {
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  color: #6EE7B7;
+  background: linear-gradient(145deg, rgba(20, 99, 76, 0.65), rgba(13, 25, 21, 0.9));
+  border: 1px solid rgba(110, 231, 183, 0.32);
+  animation: ae-splash-pulse 2.2s ease-in-out infinite;
+}
+.ae-splash-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #A7F3D0;
+  background: rgba(20, 99, 76, 0.34);
+  border: 1px solid rgba(110, 231, 183, 0.25);
+}
+.ae-splash-title {
+  margin: 0;
+  font-size: clamp(32px, 5vw, 46px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  color: #F8FAF7;
+}
+.ae-splash-sub {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  color: rgba(245, 246, 241, 0.72);
+  max-width: 440px;
+}
+.ae-splash-bar {
+  width: 220px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.ae-splash-bar-fill {
+  width: 65%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10B981, #6EE7B7, #FBBF24);
+  animation: ae-splash-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.ae-splash-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+}
+.ae-splash-actions .ae-btn-secondary {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #F5F6F1;
+}
+.ae-splash-actions .ae-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@keyframes ae-modal-backdrop-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ae-modal-dialog-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.ae-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(13, 25, 21, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: ae-modal-backdrop-in 180ms ease both;
+}
+.ae-modal-dialog {
+  width: 100%;
+  max-width: 720px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--surface-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(13, 25, 21, 0.32), 0 4px 14px rgba(13, 25, 21, 0.12);
+  overflow: hidden;
+  animation: ae-modal-dialog-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ae-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface);
+}
+.ae-modal-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ae-modal-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.ae-modal-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ae-modal-close {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.ae-modal-close:hover {
+  background: var(--surface-border);
+  transform: scale(1.05);
+}
+.ae-modal-body {
+  padding: 20px 22px 24px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+@media (max-width: 639px) {
+  .ae-modal-backdrop { padding: 10px; align-items: flex-end; }
+  .ae-modal-dialog { max-height: 92vh; border-radius: 18px 18px 12px 12px; }
+  .ae-modal-header { padding: 14px 16px; }
+  .ae-modal-body { padding: 16px; }
 }
 "##;

@@ -541,6 +541,8 @@ impl TypeChecker {
                 );
             }
             ("Button", "on_click")
+            | ("Image", "on_click")
+            | ("Modal", "on_close")
             | ("Input", "on_submit" | "on_cancel")
             | ("Select", "on_cancel")
             | ("Button", "on_cancel") => {
@@ -553,15 +555,18 @@ impl TypeChecker {
             | ("ProgressBar", "value" | "max") => {
                 self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
             }
-            (_, "disabled" | "active" | "strike" | "muted" | "checked" | "grow") => {
+            (_, "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open") => {
                 self.expect_type(&Ty::Bool, actual, prop.value.span, &ctx_label);
             }
             (
                 _,
                 "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
                 | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
-                | "control_id",
+                | "control_id" | "badge",
             ) => {
+                self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
+            }
+            ("SpecRow", "value") => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
             _ => {}
@@ -1292,7 +1297,20 @@ impl TypeChecker {
                     if root == "db" {
                         return self.infer_db_call(field, args, env);
                     }
-                    // Other capability namespaces (ui, net, fs, device, log, storage)
+                    // Other capability namespaces (ui, net, fs, device, log, storage, time)
+                    if root == "time" {
+                        if field == "wait" {
+                            if let Some(arg0) = args.first() {
+                                let aty = self.infer_expr(&arg0.value, env);
+                                self.expect_type(&Ty::Int, &aty, arg0.value.span, "argument of 'time.wait'");
+                            }
+                            return Ty::Void;
+                        }
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return Ty::Unknown;
+                    }
                     if matches!(
                         root.as_str(),
                         "ui" | "net" | "fs" | "device" | "log" | "storage" | "auth" | "env"

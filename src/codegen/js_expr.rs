@@ -65,6 +65,9 @@ function uid() {
 }
 function now() { return Date.now(); }
 function print(...args) { console.log(...args); }
+const time = {
+  wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); }
+};
 "#;
 
 #[derive(Clone, Default)]
@@ -845,8 +848,18 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     _ => {}
                 }
 
-                // Service RPC call: Tasks.create(...)
+                // Service RPC call or async time.wait(...)
                 if let ExprKind::Ident(root) = &object.kind {
+                    if root == "time" && field == "wait" {
+                        let rendered_args: Vec<String> =
+                            args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
+                        let call = format!("time.wait({})", rendered_args.join(", "));
+                        return if ctx.async_service_calls {
+                            format!("(await {})", call)
+                        } else {
+                            call
+                        };
+                    }
                     if ctx.services.contains(root) {
                         let rendered_args: Vec<String> =
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
@@ -908,9 +921,9 @@ pub fn block_contains_service_call(block: &Block, ctx: &EmitCtx) -> bool {
 pub fn expr_contains_service_call(expr: &Expr, ctx: &EmitCtx) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { object, .. } = &callee.kind {
+            if let ExprKind::Field { object, field } = &callee.kind {
                 if let ExprKind::Ident(root) = &object.kind {
-                    if ctx.services.contains(root) {
+                    if ctx.services.contains(root) || (root == "time" && field == "wait") {
                         return true;
                     }
                 }

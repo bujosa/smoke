@@ -1091,6 +1091,63 @@ view BadUi uses [ui] {
     );
 }
 
+#[test]
+fn splash_modal_specrow_and_time_wait_compile_cleanly() {
+    let src = r#"
+view DemoOverlay uses [ui, time] {
+  state splash_on: Bool = true
+  state modal_on: Bool = false
+
+  on_mount {
+    time.wait(500)
+    splash_on = false
+  }
+
+  fn close() {
+    modal_on = false
+  }
+
+  render {
+    Page(title: "Overlay Demo") {
+      Splash(title: "Hello", subtitle: "Booting...", badge: "v0.3", visible: splash_on) {
+        Button(label: "Skip", on_click: () => { splash_on = false })
+      }
+      Modal(open: modal_on, title: "Specs", subtitle: "Details", on_close: close) {
+        SpecRow(label: "Weight", value: "245 g")
+      }
+    }
+  }
+}
+
+route "/" -> DemoOverlay
+"#;
+    let res = analyze("overlay.ae", src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_overlay_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+
+    let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    let mobile_tsx = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(web_js.contains("ae-splash"));
+    assert!(web_js.contains("ae-modal-backdrop"));
+    assert!(web_js.contains("ae-spec-row"));
+    assert!(web_js.contains("await time.wait(500)"));
+    assert!(mobile_tsx.contains("styles.splashOverlay"));
+    assert!(mobile_tsx.contains("styles.specRow"));
+
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+
 
 
 
