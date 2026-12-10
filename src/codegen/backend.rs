@@ -3,23 +3,37 @@ use crate::codegen::js_expr::*;
 
 pub const DB_RUNTIME_JS: &str = r#"
 function createAetherDb(filePath = null) {
-  const tables = new Map();
+  let tables = new Map();
   if (filePath && typeof fs !== "undefined" && fs.existsSync(filePath)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      for (const [k, v] of Object.entries(raw)) {
-        if (Array.isArray(v)) tables.set(k, v);
-      }
-    } catch (_) {}
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    for (const [k, v] of Object.entries(raw)) {
+      if (Array.isArray(v)) tables.set(k, v);
+    }
   }
-  function persist() {
-    if (!filePath || typeof fs === "undefined") return;
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  function cloneTables(src) {
+    const copy = new Map();
+    for (const [k, v] of src.entries()) copy.set(k, [...v]);
+    return copy;
+  }
+  function commitSnapshot(nextTables) {
+    if (filePath && typeof fs !== "undefined") {
+      const dir = path.dirname(filePath);
+      fs.mkdirSync(dir, { recursive: true });
       const obj = {};
-      for (const [k, v] of tables.entries()) obj[k] = v;
-      fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), "utf8");
-    } catch (_) {}
+      for (const [k, v] of nextTables.entries()) obj[k] = v;
+      const tmp = path.join(
+        dir,
+        `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
+      );
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+        fs.renameSync(tmp, filePath);
+      } catch (e) {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+        throw e;
+      }
+    }
+    tables = nextTables;
   }
   function table(name) {
     if (!tables.has(name)) tables.set(name, []);
@@ -37,32 +51,37 @@ function createAetherDb(filePath = null) {
       return table(name).length;
     },
     insert(name, record) {
-      table(name).push(record);
-      persist();
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      next.get(name).push(record);
+      commitSnapshot(next);
       return record;
     },
     update(name, id, record) {
-      const rows = table(name);
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      const rows = next.get(name);
       const idx = rows.findIndex((row) => row && row.id === id);
       if (idx >= 0) {
         rows[idx] = record;
-        persist();
+        commitSnapshot(next);
       }
       return record;
     },
     delete(name, id) {
-      const rows = table(name);
+      const next = cloneTables(tables);
+      if (!next.has(name)) return false;
+      const rows = next.get(name);
       const idx = rows.findIndex((row) => row && row.id === id);
       if (idx >= 0) {
         rows.splice(idx, 1);
-        persist();
+        commitSnapshot(next);
         return true;
       }
       return false;
     },
     reset() {
-      tables.clear();
-      persist();
+      commitSnapshot(new Map());
     }
   };
 }

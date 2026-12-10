@@ -41,32 +41,33 @@ Aether compiles ONE `.ae` file into:
 - Globals (pure / no effect required): `ok(v)`, `err(e)`, `some(v)`, `None`, `len(x)`, `uid()`, `now()`, `print(x)`
 - Result/Option methods: `.is_ok()`, `.is_err()`, `.is_some()`, `.is_none()`, `.unwrap()`
 - String methods: `.trim()`, `.len()`, `.toLowerCase()`, `.toUpperCase()`, `.includes(sub)`, `.startsWith(p)`
-- List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.some((x) => ...)`, `.find((x) => ...)`, `list[0]`
+- List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.sorted((a, b) => Int)` (stable non-mutating sort), `.some((x) => ...)`, `.find((x) => ...)`, `list[0]`
+- Client UI helper (requires `ui` effect): `ui.focus(control_id)` focuses the control with matching `control_id` after render.
 - String interpolation: `"Pending: {count} of {total}"`
 - Match patterns (newline-separated): `Ok(v) => ...`, `Ok(_) => ...`, `Err(e) => ...`, `Some(v) => ...`, `None => ...`, `_ => ...`, literals.
 - Control flow (`if` works as both statement and expression): `if cond { ... } else if cond2 { ... } else { ... }`, `for x in list { ... }`, `return expr`
 
 ## Backend `db` API (requires `db.read` / `db.write`)
 - Read (`db.read`): `db.all("Table")`, `db.find("Table", id)` -> `Option<T>`, `db.count("Table")`
-- Write (`db.write`): `db.insert("Table", record)`, `db.update("Table", id, record)`, `db.delete("Table", id)` -> `Bool`
+- Write (`db.write`): `db.insert("Table", record)`, `db.update("Table", id, record)`, `db.delete("Table", id)` -> `Bool` (atomic temp-file + rename persistence; rolls back on write error)
 
 ## Declarative UI Components (inside `render { ... }`)
 Supports nested `if cond { ... } else { ... }` and `for item in list { ... }`.
-- `Page(title: "...") { ... }` — Centered responsive page container
+- `Page(title: "...", theme: "focus"|"dark") { ... }` — Responsive page container (`"focus"` uses light ivory/forest editorial theme)
 - `Column(gap: 16, padding: 24) { ... }` — Vertical flex container
-- `Row(gap: 8, align: "center", justify: "between") { ... }` — Horizontal flex container (`justify`: `"start"|"between"|"end"|"center"`)
-- `Card(padding: 16, variant: "default"|"elevated"|"item") { ... }` — Glassmorphic surface card
+- `Row(gap: 8, align: "center", justify: "between", compact: "wrap"|"stack"|"keep") { ... }` — Horizontal flex container (`<640px` breakpoint)
+- `Card(padding: 16, variant: "default"|"elevated"|"list"|"item", key: expr) { ... }` — Surface card (`key` preserves DOM identity across reorders)
 - `Heading("Title")` / `Subheading("Subtitle")` / `Text("Body", strike: Bool, muted: Bool)`
 - `Badge(text: "Alta", tone: "neutral"|"accent"|"success"|"warning"|"danger")`
 - `Stat(label: "Pendientes", value: count, tone: "neutral"|"accent"|"warning"|"success"|"danger")` — KPI tile
-- `ProgressBar(value: done, max: total, label: "Progreso")` — Animated progress bar with percentage
-- `Banner(tone: "error"|"info"|"success", text: msg)`
-- `EmptyState(title: "Sin tareas", subtitle: "Agrega tu primera tarea arriba")`
+- `ProgressBar(value: done, max: total, label: "Progreso")` — Accessible progress bar (`role="progressbar"`, formats `"33 %"`)
+- `Banner(tone: "error"|"info"|"success", text: msg) { ... }` — Accessible live region with optional child action buttons
+- `EmptyState(title: "Sin tareas", subtitle: "...") { ... }` — Empty state card with optional child action buttons
 - `Divider()` — Horizontal separator line
-- `Input(value: bind state_var, placeholder: "...", on_submit: action_fn)` — Two-way bound text input (Enter triggers `on_submit`)
-- `Select(value: bind state_var, options: ["Alta", "Media", "Baja"])` — Two-way bound dropdown
-- `Button(label: "Agregar", variant: "primary"|"secondary"|"ghost"|"danger", active: Bool, on_click: handler)`
-- `Checkbox(checked: Bool, on_change: handler)`
+- `Input(value: bind state_var, placeholder: "...", label: "...", disabled: Bool, control_id: "...", grow: Bool, on_submit: fn, on_cancel: fn)`
+- `Select(value: bind state_var, options: [...], label: "...", disabled: Bool, control_id: "...")`
+- `Button(label: "Agregar", variant: "primary"|"secondary"|"ghost"|"danger", active: Bool, disabled: Bool, control_id: "...", on_click: handler)`
+- `Checkbox(checked: Bool, label: "...", disabled: Bool, control_id: "...", on_change: (checked) => ...)`
 
 ## CLI Workflow for Agents
 1. `aether check app.ae --json`  — Fast type, effect & boundary check with exact `suggested_fixes`

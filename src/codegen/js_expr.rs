@@ -45,6 +45,7 @@ pub struct EmitCtx {
     pub derived_vars: HashSet<String>,
     pub async_fns: HashSet<String>,
     pub state_prefix: String,
+    pub schedule_fn: String,
     pub state_setter_mode: StateMode,
     pub async_service_calls: bool,
 }
@@ -53,8 +54,7 @@ pub struct EmitCtx {
 pub enum StateMode {
     #[default]
     Direct,
-    WebSignal,
-    ReactHooks,
+    SyncState,
 }
 
 impl EmitCtx {
@@ -86,7 +86,8 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
             for f in &m.fields {
                 if let Some(def) = &f.default {
                     out.push_str(&format!(
-                        "  const {} = input.{} !== undefined ? input.{} : {};\n",
+                        "  const {} = (input.{} !== undefined && input.{} !== null) ? input.{} : {};\n",
+                        f.name,
                         f.name,
                         f.name,
                         f.name,
@@ -217,65 +218,76 @@ fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) 
     let ExprKind::Match { subject, arms } = &expr.kind else {
         unreachable!()
     };
-    let next_indent = format!("{}  ", indent);
-    let mut out = format!("{}const __m = {};\n", indent, emit_expr(subject, ctx));
+    let mvar = format!("__m_{}", expr.span.start);
+    let inner = format!("{}  ", indent);
+    let arm_indent = format!("{}    ", indent);
+    let mut out = format!("{}{{\n{}const {} = {};\n", indent, inner, mvar, emit_expr(subject, ctx));
     for (idx, arm) in arms.iter().enumerate() {
         let kw = if idx == 0 { "if" } else { "else if" };
-        let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern);
+        let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern, &mvar);
         let mut arm_ctx = ctx.clone();
         if let Some(bv) = bound_var {
             arm_ctx.state_vars.remove(&bv);
             arm_ctx.derived_vars.remove(&bv);
         }
-        out.push_str(&format!("{}{} ({}) {{\n", indent, kw, cond));
+        out.push_str(&format!("{}{} ({}) {{\n", inner, kw, cond));
         if !binding_stmt.is_empty() {
-            out.push_str(&format!("{}{}\n", next_indent, binding_stmt));
+            out.push_str(&format!("{}{}\n", arm_indent, binding_stmt));
         }
         match &arm.body.kind {
             ExprKind::Block(blk) => {
-                out.push_str(&emit_block_body(blk, &arm_ctx, return_last, &next_indent));
+                out.push_str(&emit_block_body(blk, &arm_ctx, return_last, &arm_indent));
             }
             _ if return_last => {
-                out.push_str(&format!("{}return {};\n", next_indent, emit_expr(&arm.body, &arm_ctx)));
+                out.push_str(&format!(
+                    "{}return {};\n",
+                    arm_indent,
+                    emit_expr(&arm.body, &arm_ctx)
+                ));
             }
             _ => {
-                out.push_str(&format!("{}{};\n", next_indent, emit_expr(&arm.body, &arm_ctx)));
+                out.push_str(&format!(
+                    "{}{};\n",
+                    arm_indent,
+                    emit_expr(&arm.body, &arm_ctx)
+                ));
             }
         }
-        out.push_str(&format!("{}}}\n", indent));
+        out.push_str(&format!("{}}}\n", inner));
     }
+    out.push_str(&format!("{}}}\n", indent));
     out
 }
 
-fn pattern_match_parts(pattern: &Pattern) -> (String, String, Option<String>) {
+fn pattern_match_parts(pattern: &Pattern, mvar: &str) -> (String, String, Option<String>) {
     match pattern {
         Pattern::Wildcard(_) => ("true".to_string(), String::new(), None),
         Pattern::None(_) => (
-            "__m && __m._tag === \"None\"".to_string(),
+            format!("{} && {}._tag === \"None\"", mvar, mvar),
             String::new(),
             None,
         ),
         Pattern::Variant { tag, binding, .. } => {
-            let cond = format!("__m && __m._tag === {}", escape_str(tag));
+            let cond = format!("{} && {}._tag === {}", mvar, mvar, escape_str(tag));
             let field = if tag == "Err" { "error" } else { "value" };
             let stmt = match binding {
-                Some(b) => format!("const {} = __m.{};", b, field),
+                Some(b) => format!("const {} = {}.{};", b, mvar, field),
                 None => String::new(),
             };
             (cond, stmt, binding.clone())
         }
         Pattern::Ident(b, _) => (
             "true".to_string(),
-            format!("const {} = __m;", b),
+            format!("const {} = {};", b, mvar),
             Some(b.clone()),
         ),
-        Pattern::Int(n, _) => (format!("__m === {}", n), String::new(), None),
+        Pattern::Int(n, _) => (format!("{} === {}", mvar, n), String::new(), None),
         Pattern::Bool(b, _) => (
-            format!("__m === {}", if *b { "true" } else { "false" }),
+            format!("{} === {}", mvar, if *b { "true" } else { "false" }),
             String::new(),
             None,
         ),
-        Pattern::Str(s, _) => (format!("__m === {}", escape_str(s)), String::new(), None),
+        Pattern::Str(s, _) => (format!("{} === {}", mvar, escape_str(s)), String::new(), None),
     }
 }
 
@@ -293,24 +305,16 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
         Stmt::Assign { target, value, .. } => {
             let rhs = emit_expr(value, ctx);
             if let ExprKind::Ident(var) = &target.kind {
-                if ctx.state_vars.contains(var) {
-                    match ctx.state_setter_mode {
-                        StateMode::WebSignal => {
-                            return format!(
-                                "{}{}.{} = {}; __ae_schedule();\n",
-                                indent, ctx.state_prefix, var, rhs
-                            );
-                        }
-                        StateMode::ReactHooks => {
-                            return format!(
-                                "{}set_{}({});\n",
-                                indent,
-                                var,
-                                rhs
-                            );
-                        }
-                        StateMode::Direct => {}
-                    }
+                if ctx.state_vars.contains(var) && ctx.state_setter_mode == StateMode::SyncState {
+                    let sched = if ctx.schedule_fn.is_empty() {
+                        "__ae_schedule"
+                    } else {
+                        ctx.schedule_fn.as_str()
+                    };
+                    return format!(
+                        "{}{}.{} = {}; {}();\n",
+                        indent, ctx.state_prefix, var, rhs, sched
+                    );
                 }
             }
             format!("{}{} = {};\n", indent, emit_expr(target, ctx), rhs)
@@ -344,32 +348,31 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             if matches!(e.kind, ExprKind::Match { .. }) {
                 return emit_match_stmt(e, ctx, false, indent);
             }
-            // Handle state.push(...) mutation cleanly for WebSignal / ReactHooks
+            // Handle state.push(...) mutation cleanly for SyncState
             if let ExprKind::Call { callee, args } = &e.kind {
                 if let ExprKind::Field { object, field } = &callee.kind {
                     if let ExprKind::Ident(var) = &object.kind {
-                        if ctx.state_vars.contains(var) && field == "push" && args.len() == 1 {
+                        if ctx.state_vars.contains(var)
+                            && field == "push"
+                            && args.len() == 1
+                            && ctx.state_setter_mode == StateMode::SyncState
+                        {
                             let arg_js = emit_expr(&args[0].value, ctx);
-                            match ctx.state_setter_mode {
-                                StateMode::WebSignal => {
-                                    return format!(
-                                        "{}{}.{} = [...{}.{}, {}]; __ae_schedule();\n",
-                                        indent,
-                                        ctx.state_prefix,
-                                        var,
-                                        ctx.state_prefix,
-                                        var,
-                                        arg_js
-                                    );
-                                }
-                                StateMode::ReactHooks => {
-                                    return format!(
-                                        "{}set_{}((prev) => [...prev, {}]);\n",
-                                        indent, var, arg_js
-                                    );
-                                }
-                                StateMode::Direct => {}
-                            }
+                            let sched = if ctx.schedule_fn.is_empty() {
+                                "__ae_schedule"
+                            } else {
+                                ctx.schedule_fn.as_str()
+                            };
+                            return format!(
+                                "{}{}.{} = [...{}.{}, {}]; {}();\n",
+                                indent,
+                                ctx.state_prefix,
+                                var,
+                                ctx.state_prefix,
+                                var,
+                                arg_js,
+                                sched
+                            );
                         }
                     }
                 }
@@ -410,10 +413,10 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             out
         }
         ExprKind::Ident(name) => {
-            if ctx.state_vars.contains(name) && ctx.state_setter_mode == StateMode::WebSignal {
+            if ctx.state_vars.contains(name) && ctx.state_setter_mode == StateMode::SyncState {
                 format!("{}.{}", ctx.state_prefix, name)
             } else if ctx.derived_vars.contains(name)
-                && ctx.state_setter_mode == StateMode::WebSignal
+                && ctx.state_setter_mode == StateMode::SyncState
             {
                 format!("derived_{}()", name)
             } else {
@@ -609,6 +612,13 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     "is_none" if args.is_empty() => return format!("__ae_is_none({})", obj_js),
                     "unwrap" if args.is_empty() => return format!("__ae_unwrap({})", obj_js),
                     "len" if args.is_empty() => return format!("__ae_len({})", obj_js),
+                    "sorted" if args.len() == 1 => {
+                        return format!(
+                            "[...({})].sort({})",
+                            obj_js,
+                            emit_expr(&args[0].value, ctx)
+                        );
+                    }
                     _ => {}
                 }
 

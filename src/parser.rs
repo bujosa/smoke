@@ -1104,6 +1104,19 @@ impl Parser {
                             kind: ExprKind::Block(blk),
                             span: bspan,
                         }
+                    } else if self.check(&TokenKind::Return) {
+                        let stmt = self.parse_stmt()?;
+                        let sspan = match &stmt {
+                            Stmt::Return { span, .. } => *span,
+                            _ => tok.span,
+                        };
+                        Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![stmt],
+                                span: sspan,
+                            }),
+                            span: sspan,
+                        }
                     } else {
                         self.parse_expr()?
                     };
@@ -1174,6 +1187,19 @@ impl Parser {
                         Expr {
                             kind: ExprKind::Block(blk),
                             span: bspan,
+                        }
+                    } else if self.check(&TokenKind::Return) {
+                        let stmt = self.parse_stmt()?;
+                        let sspan = match &stmt {
+                            Stmt::Return { span, .. } => *span,
+                            _ => tok.span,
+                        };
+                        Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![stmt],
+                                span: sspan,
+                            }),
+                            span: sspan,
                         }
                     } else {
                         self.parse_expr()?
