@@ -9,6 +9,7 @@ pub mod outline;
 pub mod parser;
 pub mod span;
 pub mod spec;
+pub mod typeck;
 
 use crate::ast::Program;
 use crate::diagnostic::{Diagnostic, Severity};
@@ -33,6 +34,8 @@ pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOut
     let (program, mut diagnostics) = parser::parse(&file.source);
     let check_res = checker::check(&program, &file);
     diagnostics.extend(check_res.diagnostics);
+    let type_diags = typeck::check(&program);
+    diagnostics.extend(type_diags);
     CompileOutput {
         file,
         program,

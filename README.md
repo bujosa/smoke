@@ -6,7 +6,7 @@
 
 *One `.ae` file → Backend HTTP + RPC Server (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.2.1-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.3.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,13 +24,15 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
-| **Zero Function Coloring** | Call backend services directly (`Todos.create(title)`) — no `async`/`await`, no `fetch`, no REST glue. |
-| **Explicit Effects (`uses [...]`)** | Every function declares its capabilities (`db.read`, `db.write`, `net`, `ui`, `device.camera`). |
+| **Gradual Type Checker (`v0.3`)** | Infers literals, models, `.with()`, lambdas, `db.*` tables, and catches mismatches, unknown fields/methods/tables, and immutable reassignment (`E0110`–`E0115`) with autofixes. |
+| **Typed `enum` + Exhaustive `match`** | Unit & single-payload enums (`Enum.Variant`, `Enum.values()`), qualified patterns, and hard-error exhaustiveness (`E0120`) for enums, `Result`, `Option`, `Bool`, and literals. |
+| **Composable Views & UI Validation** | Stateless parameterized `view` components (`Action` props) compiled to Web & Mobile, plus static tag/prop checking with did-you-mean autofixes (`E0130`–`E0136`). |
+| **Real `?` + `.ok_or()` Error Flow** | Early-return `?` propagation without throwing, `.ok_or()` Option-to-Result conversion (`E0401`–`E0404`), and lowered `let x = match ... { return ... }`. |
+| **Zero Function Coloring** | Call backend services directly (`Store.checkout(...)`) — no `async`/`await`, no `fetch`, no REST glue. |
+| **Explicit Effects (`uses [...]`)** | Every function declares its capabilities (`db.read`, `db.write`, `net`, `ui`, `device.camera`), and server-only helpers are stripped from client bundles. |
 | **Static Server / Client Boundaries** | Impossible to leak `db.*` or `secrets` into a client `view` (`E0301`) or `ui` into a `service` (`E0302`). |
-| **No `null` or `undefined`** | Only `Option<T>` (`Some`/`None`) and `Result<T, E>` (`Ok`/`Err`) with exhaustiveness checks. |
 | **Built-In Contracts & Inline Tests** | `where`, `requires`, and `test "..." { ... }` live right next to logic and run in ~1ms with isolated DBs. |
-| **AI-Native CLI Protocol** | `aether spec` (~1k-token guide), `check --json`, `outline --json`, and deterministic `aether fix`. |
-| **Anti-Habit Auto-Healing** | Catches LLM JS/Python habits (`const`, `function`, `async/await`, `===`, `null`) and auto-fixes them in 1 command. |
+| **AI-Native CLI Protocol** | `aether spec` (~1k-token guide), `check --json`, `outline --json`, and deterministic `aether fix` (`const`, `===`, `await`, `::`, `null`, UI typos). |
 
 ---
 
@@ -121,13 +123,13 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite
+# 2. Run the compiler test suite (29 Rust tests)
 cargo test
 
-# 3. Check, test, and run the included full-stack Todo App
-./target/release/aether check apps/todo.ae --json
-./target/release/aether test apps/todo.ae --json
-./target/release/aether dev apps/todo.ae --port 3123
+# 3. Check, test, and run the included full-stack apps (Todo + Store)
+./target/release/aether check apps/shop.ae --json
+./target/release/aether test apps/shop.ae --json
+./target/release/aether dev apps/shop.ae --port 3124
 ```
 
 ---

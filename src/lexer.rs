@@ -5,6 +5,7 @@ use crate::span::Span;
 pub enum TokenKind {
     // Keywords
     Model,
+    Enum,
     Service,
     View,
     Route,
@@ -79,6 +80,8 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    pub newline_before: bool,
+    pub has_escapes: bool,
 }
 
 pub struct Lexer<'a> {
@@ -100,16 +103,23 @@ impl<'a> Lexer<'a> {
 
     pub fn tokenize(mut self) -> (Vec<Token>, Vec<Diagnostic>) {
         let mut tokens = Vec::new();
+        let mut pending_newline = false;
         loop {
-            self.skip_ws_and_comments();
+            if self.skip_ws_and_comments() {
+                pending_newline = true;
+            }
             if self.pos >= self.bytes.len() {
                 tokens.push(Token {
                     kind: TokenKind::Eof,
                     span: Span::new(self.pos, self.pos),
+                    newline_before: pending_newline,
+                    has_escapes: false,
                 });
                 break;
             }
-            if let Some(tok) = self.next_token() {
+            if let Some(mut tok) = self.next_token() {
+                tok.newline_before = pending_newline;
+                pending_newline = false;
                 tokens.push(tok);
             }
         }
@@ -124,10 +134,14 @@ impl<'a> Lexer<'a> {
         self.bytes.get(self.pos + 1).copied()
     }
 
-    fn skip_ws_and_comments(&mut self) {
+    fn skip_ws_and_comments(&mut self) -> bool {
+        let mut saw_newline = false;
         loop {
             while let Some(b) = self.peek() {
                 if b.is_ascii_whitespace() {
+                    if b == b'\n' {
+                        saw_newline = true;
+                    }
                     self.pos += 1;
                 } else {
                     break;
@@ -138,6 +152,7 @@ impl<'a> Lexer<'a> {
                 while let Some(b) = self.peek() {
                     self.pos += 1;
                     if b == b'\n' {
+                        saw_newline = true;
                         break;
                     }
                 }
@@ -148,6 +163,9 @@ impl<'a> Lexer<'a> {
                 self.pos += 2;
                 let mut closed = false;
                 while self.pos + 1 < self.bytes.len() {
+                    if self.bytes[self.pos] == b'\n' {
+                        saw_newline = true;
+                    }
                     if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
                         self.pos += 2;
                         closed = true;
@@ -168,6 +186,7 @@ impl<'a> Lexer<'a> {
             }
             break;
         }
+        saw_newline
     }
 
     fn next_token(&mut self) -> Option<Token> {
@@ -206,6 +225,8 @@ impl<'a> Lexer<'a> {
             return Some(Token {
                 kind: TokenKind::EqEq,
                 span,
+                newline_before: false,
+                has_escapes: false,
             });
         }
         if b == b'!' && self.peek_next() == Some(b'=') && self.bytes.get(self.pos + 2) == Some(&b'=') {
@@ -224,6 +245,30 @@ impl<'a> Lexer<'a> {
             return Some(Token {
                 kind: TokenKind::BangEq,
                 span,
+                newline_before: false,
+                has_escapes: false,
+            });
+        }
+
+        // LLM anti-habit operator: :: (use '.' in Aether)
+        if b == b':' && self.peek_next() == Some(b':') {
+            self.pos += 2;
+            let span = Span::new(start, self.pos);
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0035",
+                    "ai-habit",
+                    "Aether uses '.' instead of '::' for enum variants and member access",
+                    span,
+                )
+                .with_hint("Write 'Enum.Variant' using a dot ('.') instead of '::'.")
+                .with_fix("Replace '::' with '.'", span, "."),
+            );
+            return Some(Token {
+                kind: TokenKind::Dot,
+                span,
+                newline_before: false,
+                has_escapes: false,
             });
         }
 
@@ -248,6 +293,8 @@ impl<'a> Lexer<'a> {
             return Some(Token {
                 kind,
                 span: Span::new(start, self.pos),
+                newline_before: false,
+                has_escapes: false,
             });
         }
 
@@ -281,6 +328,8 @@ impl<'a> Lexer<'a> {
             return Some(Token {
                 kind,
                 span: Span::new(start, self.pos),
+                newline_before: false,
+                has_escapes: false,
             });
         }
 
@@ -301,6 +350,7 @@ impl<'a> Lexer<'a> {
         self.pos += 1; // skip opening '"'
         let mut value = String::new();
         let mut closed = false;
+        let mut has_escapes = false;
 
         while self.pos < self.bytes.len() {
             let ch = self.src[self.pos..].chars().next().unwrap();
@@ -310,6 +360,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
             if ch == '\\' && self.pos < self.bytes.len() {
+                has_escapes = true;
                 let esc = self.src[self.pos..].chars().next().unwrap();
                 self.pos += esc.len_utf8();
                 match esc {
@@ -318,7 +369,7 @@ impl<'a> Lexer<'a> {
                     't' => value.push('\t'),
                     '"' => value.push('"'),
                     '\\' => value.push('\\'),
-                    '{' => value.push_str("\\{"), // preserve escaped brace for interpolation pass
+                    '{' => value.push('\u{E000}'), // unambiguous sentinel for escaped brace
                     other => value.push(other),
                 }
             } else {
@@ -338,6 +389,8 @@ impl<'a> Lexer<'a> {
         Token {
             kind: TokenKind::StringLit(value),
             span: Span::new(start, self.pos),
+            newline_before: false,
+            has_escapes,
         }
     }
 
@@ -371,6 +424,8 @@ impl<'a> Lexer<'a> {
         Token {
             kind,
             span: Span::new(start, self.pos),
+            newline_before: false,
+            has_escapes: false,
         }
     }
 
@@ -387,6 +442,7 @@ impl<'a> Lexer<'a> {
         let text = &self.src[start..self.pos];
         let kind = match text {
             "model" => TokenKind::Model,
+            "enum" => TokenKind::Enum,
             "service" => TokenKind::Service,
             "view" => TokenKind::View,
             "route" => TokenKind::Route,
@@ -486,6 +542,11 @@ impl<'a> Lexer<'a> {
             }
             _ => TokenKind::Ident(text.to_string()),
         };
-        Some(Token { kind, span })
+        Some(Token {
+            kind,
+            span,
+            newline_before: false,
+            has_escapes: false,
+        })
     }
 }

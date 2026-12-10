@@ -7,7 +7,36 @@ pub mod web;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::Program;
+use crate::ast::{Item, Program, ViewDecl};
+
+pub fn find_root_view(program: &Program) -> Option<&ViewDecl> {
+    for item in &program.items {
+        if let Item::Route(r) = item {
+            if r.path == "/" {
+                for v_item in &program.items {
+                    if let Item::View(v) = v_item {
+                        if v.name == r.view_name {
+                            return Some(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for item in &program.items {
+        if let Item::View(v) = item {
+            if v.params.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    for item in &program.items {
+        if let Item::View(v) = item {
+            return Some(v);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildTarget {

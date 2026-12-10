@@ -8,11 +8,28 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub enum Item {
     Model(ModelDecl),
+    Enum(EnumDecl),
     Service(ServiceDecl),
     View(ViewDecl),
     Route(RouteDecl),
     Fn(FnDecl),
     Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub name_span: Span,
+    pub payload: Option<TypeExpr>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +207,7 @@ pub enum TemplatePart {
 #[derive(Debug, Clone)]
 pub struct CallArg {
     pub name: Option<String>,
+    pub name_span: Option<Span>,
     pub value: Expr,
     pub span: Span,
 }
@@ -208,6 +226,13 @@ pub enum Pattern {
     Variant {
         tag: String,
         binding: Option<String>,
+        span: Span,
+    },
+    EnumVariant {
+        enum_name: String,
+        variant: String,
+        binding: Option<String>,
+        has_parens: bool,
         span: Span,
     },
     Ident(String, Span),
@@ -314,6 +339,7 @@ pub enum UiNode {
 #[derive(Debug, Clone)]
 pub struct UiProp {
     pub name: Option<String>,
+    pub name_span: Option<Span>,
     pub value: Expr,
     pub span: Span,
 }

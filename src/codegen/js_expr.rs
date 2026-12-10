@@ -21,6 +21,36 @@ function __ae_unwrap(v) {
   if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
   throw new Error("Aether unwrap failed: " + JSON.stringify(v));
 }
+function __ae_try(v) {
+  if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
+  throw { __aeBail: true, v };
+}
+function __ae_ok_or(v, e) {
+  return (v && v._tag === "Some") ? ok(v.value) : err(e);
+}
+function __ae_eq(a, b) {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!__ae_eq(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !__ae_eq(a[k], b[k])) return false;
+  }
+  return true;
+}
+function __ae_includes(col, item) {
+  if (typeof col === "string") return col.includes(item);
+  if (Array.isArray(col)) return col.some((x) => __ae_eq(x, item));
+  return false;
+}
 function __ae_len(v) {
   if (typeof v === "string" || Array.isArray(v)) return v.length;
   if (v && typeof v === "object") return Object.keys(v).length;
@@ -40,7 +70,9 @@ function print(...args) { console.log(...args); }
 #[derive(Clone, Default)]
 pub struct EmitCtx {
     pub models: HashMap<String, Vec<String>>,
+    pub enums: HashMap<String, HashMap<String, bool>>,
     pub services: HashSet<String>,
+    pub views: HashSet<String>,
     pub state_vars: HashSet<String>,
     pub derived_vars: HashSet<String>,
     pub async_fns: HashSet<String>,
@@ -68,14 +100,54 @@ impl EmitCtx {
                         m.fields.iter().map(|f| f.name.clone()).collect(),
                     );
                 }
+                Item::Enum(e) => {
+                    let variants = e
+                        .variants
+                        .iter()
+                        .map(|v| (v.name.clone(), v.payload.is_some()))
+                        .collect();
+                    ctx.enums.insert(e.name.clone(), variants);
+                }
                 Item::Service(s) => {
                     ctx.services.insert(s.name.clone());
+                }
+                Item::View(v) => {
+                    ctx.views.insert(v.name.clone());
                 }
                 _ => {}
             }
         }
         ctx
     }
+}
+
+pub fn emit_enums_js(program: &Program) -> String {
+    let mut out = String::new();
+    for item in &program.items {
+        if let Item::Enum(e) = item {
+            let mut entries = Vec::new();
+            let mut unit_vals = Vec::new();
+            for v in &e.variants {
+                if v.payload.is_some() {
+                    entries.push(format!(
+                        "  {}: (value) => ({{ _tag: {}, value }})",
+                        v.name,
+                        escape_str(&v.name)
+                    ));
+                } else {
+                    entries.push(format!("  {}: {}", v.name, escape_str(&v.name)));
+                    unit_vals.push(escape_str(&v.name));
+                }
+            }
+            entries.push(format!("  values: () => [{}]", unit_vals.join(", ")));
+            out.push_str(&format!(
+                "const {} = Object.freeze({{\n{}\n}});\n\n",
+                e.name,
+                entries.join(",\n")
+            ));
+        }
+    }
+    out
 }
 
 pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
@@ -124,12 +196,36 @@ pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
-pub fn emit_fn_js(f: &FnDecl, ctx: &EmitCtx, is_async: bool) -> String {
+pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::new();
-    let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    let kw = if is_async { "async function" } else { "function" };
-    out.push_str(&format!("{} {}({}) {{\n", kw, f.name, params.join(", ")));
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let is_server_only = f.uses.iter().any(|e| {
+                crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly
+            });
+            if !is_server_only {
+                out.push_str(&emit_fn_js(f, ctx, false));
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
 
+#[derive(Debug, Clone)]
+pub enum Dest {
+    Return,
+    Discard,
+    Assign(String),
+    SyncStateAssign {
+        prefix: String,
+        var: String,
+        sched: String,
+    },
+}
+
+pub fn emit_fn_body(f: &FnDecl, ctx: &EmitCtx, indent: &str, owner: Option<&str>) -> String {
+    let mut out = String::new();
     let returns_result = f
         .return_type
         .as_ref()
@@ -139,40 +235,70 @@ pub fn emit_fn_js(f: &FnDecl, ctx: &EmitCtx, is_async: bool) -> String {
         let cond = emit_expr(req, ctx);
         if returns_result {
             out.push_str(&format!(
-                "  if (!({})) return err(\"Validation failed: precondition not satisfied\");\n",
-                cond
+                "{}if (!({})) return err(\"Validation failed: precondition not satisfied\");\n",
+                indent, cond
             ));
         } else {
+            let fn_label = match owner {
+                Some(o) => format!("{}.{}", o, f.name),
+                None => f.name.clone(),
+            };
             out.push_str(&format!(
-                "  if (!({})) throw new Error(\"Contract violation in {}\");\n",
-                cond, f.name
+                "{}if (!({})) throw new Error(\"Contract violation in {}\");\n",
+                indent, cond, fn_label
             ));
         }
     }
 
-    out.push_str(&emit_block_body(&f.body, ctx, true, "  "));
+    if block_contains_try(&f.body) {
+        let inner_indent = format!("{}  ", indent);
+        out.push_str(&format!("{}try {{\n", indent));
+        out.push_str(&emit_block_body_dest(
+            &f.body,
+            ctx,
+            &Dest::Return,
+            &inner_indent,
+        ));
+        out.push_str(&format!("{}}} catch (__e) {{\n", indent));
+        out.push_str(&format!(
+            "{}  if (__e && __e.__aeBail === true) return __e.v;\n",
+            indent
+        ));
+        out.push_str(&format!("{}  throw __e;\n", indent));
+        out.push_str(&format!("{}}}\n", indent));
+    } else {
+        out.push_str(&emit_block_body_dest(&f.body, ctx, &Dest::Return, indent));
+    }
+    out
+}
+
+pub fn emit_fn_js(f: &FnDecl, ctx: &EmitCtx, is_async: bool) -> String {
+    let mut out = String::new();
+    let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let kw = if is_async { "async function" } else { "function" };
+    out.push_str(&format!("{} {}({}) {{\n", kw, f.name, params.join(", ")));
+    out.push_str(&emit_fn_body(f, ctx, "  ", None));
     out.push_str("}\n");
     out
 }
 
 pub fn emit_block_body(block: &Block, ctx: &EmitCtx, return_last: bool, indent: &str) -> String {
+    let dest = if return_last {
+        Dest::Return
+    } else {
+        Dest::Discard
+    };
+    emit_block_body_dest(block, ctx, &dest, indent)
+}
+
+pub fn emit_block_body_dest(block: &Block, ctx: &EmitCtx, dest: &Dest, indent: &str) -> String {
     let mut out = String::new();
     let count = block.stmts.len();
     for (idx, stmt) in block.stmts.iter().enumerate() {
         let is_last = idx + 1 == count;
-        if is_last && return_last {
+        if is_last && !matches!(dest, Dest::Discard) {
             if let Stmt::Expr(e) = stmt {
-                match &e.kind {
-                    ExprKind::If { .. } => {
-                        out.push_str(&emit_if_stmt(e, ctx, true, indent));
-                    }
-                    ExprKind::Match { .. } => {
-                        out.push_str(&emit_match_stmt(e, ctx, true, indent));
-                    }
-                    _ => {
-                        out.push_str(&format!("{}return {};\n", indent, emit_expr(e, ctx)));
-                    }
-                }
+                out.push_str(&emit_dest_expr(e, ctx, dest, indent));
                 continue;
             }
         }
@@ -181,7 +307,36 @@ pub fn emit_block_body(block: &Block, ctx: &EmitCtx, return_last: bool, indent: 
     out
 }
 
-fn emit_if_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) -> String {
+fn emit_dest_expr(expr: &Expr, ctx: &EmitCtx, dest: &Dest, indent: &str) -> String {
+    match &expr.kind {
+        ExprKind::If { .. } => emit_if_stmt(expr, ctx, dest, indent),
+        ExprKind::Match { .. } => emit_match_stmt(expr, ctx, dest, indent),
+        ExprKind::Block(blk) => {
+            let next_indent = format!("{}  ", indent);
+            format!(
+                "{}{{\n{}{}}}\n",
+                indent,
+                emit_block_body_dest(blk, ctx, dest, &next_indent),
+                indent
+            )
+        }
+        _ => match dest {
+            Dest::Return => format!("{}return {};\n", indent, emit_expr(expr, ctx)),
+            Dest::Discard => format!("{}{};\n", indent, emit_expr(expr, ctx)),
+            Dest::Assign(lhs) => format!("{}{} = {};\n", indent, lhs, emit_expr(expr, ctx)),
+            Dest::SyncStateAssign { prefix, var, sched } => format!(
+                "{}{}.{} = {}; {}();\n",
+                indent,
+                prefix,
+                var,
+                emit_expr(expr, ctx),
+                sched
+            ),
+        },
+    }
+}
+
+fn emit_if_stmt(expr: &Expr, ctx: &EmitCtx, dest: &Dest, indent: &str) -> String {
     let ExprKind::If {
         cond,
         then_block,
@@ -192,21 +347,21 @@ fn emit_if_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) -> 
     };
     let next_indent = format!("{}  ", indent);
     let mut out = format!("{}if ({}) {{\n", indent, emit_expr(cond, ctx));
-    out.push_str(&emit_block_body(then_block, ctx, return_last, &next_indent));
+    out.push_str(&emit_block_body_dest(then_block, ctx, dest, &next_indent));
     out.push_str(&format!("{}}}", indent));
     if let Some(eb) = else_block {
         if eb.stmts.len() == 1 {
             if let Stmt::Expr(nested) = &eb.stmts[0] {
                 if matches!(nested.kind, ExprKind::If { .. }) {
                     out.push_str(" else ");
-                    let nested_str = emit_if_stmt(nested, ctx, return_last, indent);
+                    let nested_str = emit_if_stmt(nested, ctx, dest, indent);
                     out.push_str(nested_str.trim_start());
                     return out;
                 }
             }
         }
         out.push_str(" else {\n");
-        out.push_str(&emit_block_body(eb, ctx, return_last, &next_indent));
+        out.push_str(&emit_block_body_dest(eb, ctx, dest, &next_indent));
         out.push_str(&format!("{}}}\n", indent));
     } else {
         out.push('\n');
@@ -214,7 +369,7 @@ fn emit_if_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) -> 
     out
 }
 
-fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) -> String {
+fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, dest: &Dest, indent: &str) -> String {
     let ExprKind::Match { subject, arms } = &expr.kind else {
         unreachable!()
     };
@@ -224,7 +379,7 @@ fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) 
     let mut out = format!("{}{{\n{}const {} = {};\n", indent, inner, mvar, emit_expr(subject, ctx));
     for (idx, arm) in arms.iter().enumerate() {
         let kw = if idx == 0 { "if" } else { "else if" };
-        let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern, &mvar);
+        let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern, &mvar, ctx);
         let mut arm_ctx = ctx.clone();
         if let Some(bv) = bound_var {
             arm_ctx.state_vars.remove(&bv);
@@ -236,30 +391,29 @@ fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, return_last: bool, indent: &str) 
         }
         match &arm.body.kind {
             ExprKind::Block(blk) => {
-                out.push_str(&emit_block_body(blk, &arm_ctx, return_last, &arm_indent));
-            }
-            _ if return_last => {
-                out.push_str(&format!(
-                    "{}return {};\n",
-                    arm_indent,
-                    emit_expr(&arm.body, &arm_ctx)
-                ));
+                out.push_str(&emit_block_body_dest(blk, &arm_ctx, dest, &arm_indent));
             }
             _ => {
-                out.push_str(&format!(
-                    "{}{};\n",
-                    arm_indent,
-                    emit_expr(&arm.body, &arm_ctx)
-                ));
+                out.push_str(&emit_dest_expr(&arm.body, &arm_ctx, dest, &arm_indent));
             }
         }
         out.push_str(&format!("{}}}\n", inner));
+    }
+    if !arms.is_empty() {
+        out.push_str(&format!(
+            "{}else {{ throw new Error(\"Non-exhaustive match\"); }}\n",
+            inner
+        ));
     }
     out.push_str(&format!("{}}}\n", indent));
     out
 }
 
-fn pattern_match_parts(pattern: &Pattern, mvar: &str) -> (String, String, Option<String>) {
+fn pattern_match_parts(
+    pattern: &Pattern,
+    mvar: &str,
+    ctx: &EmitCtx,
+) -> (String, String, Option<String>) {
     match pattern {
         Pattern::Wildcard(_) => ("true".to_string(), String::new(), None),
         Pattern::None(_) => (
@@ -275,6 +429,40 @@ fn pattern_match_parts(pattern: &Pattern, mvar: &str) -> (String, String, Option
                 None => String::new(),
             };
             (cond, stmt, binding.clone())
+        }
+        Pattern::EnumVariant {
+            enum_name,
+            variant,
+            binding,
+            has_parens,
+            ..
+        } => {
+            let has_payload = ctx
+                .enums
+                .get(enum_name)
+                .and_then(|vs| vs.get(variant))
+                .copied()
+                .unwrap_or(*has_parens);
+            if has_payload {
+                let cond = format!(
+                    "{} && typeof {} === \"object\" && {}._tag === {}",
+                    mvar,
+                    mvar,
+                    mvar,
+                    escape_str(variant)
+                );
+                let stmt = match binding {
+                    Some(b) => format!("const {} = {}.value;", b, mvar),
+                    None => String::new(),
+                };
+                (cond, stmt, binding.clone())
+            } else {
+                (
+                    format!("{} === {}", mvar, escape_str(variant)),
+                    String::new(),
+                    None,
+                )
+            }
         }
         Pattern::Ident(b, _) => (
             "true".to_string(),
@@ -297,29 +485,68 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             mutable,
             name,
             value,
+            span,
             ..
         } => {
             let kw = if *mutable { "let" } else { "const" };
+            if matches!(
+                value.kind,
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            ) {
+                let tmp = format!("__d_{}", span.start);
+                let mut out = format!("{}let {};\n", indent, tmp);
+                out.push_str(&emit_dest_expr(
+                    value,
+                    ctx,
+                    &Dest::Assign(tmp.clone()),
+                    indent,
+                ));
+                out.push_str(&format!("{}{} {} = {};\n", indent, kw, name, tmp));
+                return out;
+            }
             format!("{}{} {} = {};\n", indent, kw, name, emit_expr(value, ctx))
         }
         Stmt::Assign { target, value, .. } => {
-            let rhs = emit_expr(value, ctx);
-            if let ExprKind::Ident(var) = &target.kind {
+            let sync_dest = if let ExprKind::Ident(var) = &target.kind {
                 if ctx.state_vars.contains(var) && ctx.state_setter_mode == StateMode::SyncState {
                     let sched = if ctx.schedule_fn.is_empty() {
-                        "__ae_schedule"
+                        "__ae_schedule".to_string()
                     } else {
-                        ctx.schedule_fn.as_str()
+                        ctx.schedule_fn.clone()
                     };
-                    return format!(
-                        "{}{}.{} = {}; {}();\n",
-                        indent, ctx.state_prefix, var, rhs, sched
-                    );
+                    Some(Dest::SyncStateAssign {
+                        prefix: ctx.state_prefix.clone(),
+                        var: var.clone(),
+                        sched,
+                    })
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            if matches!(
+                value.kind,
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            ) {
+                let dest = sync_dest.unwrap_or_else(|| Dest::Assign(emit_expr(target, ctx)));
+                return emit_dest_expr(value, ctx, &dest, indent);
+            }
+            let rhs = emit_expr(value, ctx);
+            if let Some(Dest::SyncStateAssign { prefix, var, sched }) = sync_dest {
+                return format!("{}{}.{} = {}; {}();\n", indent, prefix, var, rhs, sched);
             }
             format!("{}{} = {};\n", indent, emit_expr(target, ctx), rhs)
         }
         Stmt::Return { value, .. } => match value {
+            Some(v)
+                if matches!(
+                    v.kind,
+                    ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+                ) =>
+            {
+                emit_dest_expr(v, ctx, &Dest::Return, indent)
+            }
             Some(v) => format!("{}return {};\n", indent, emit_expr(v, ctx)),
             None => format!("{}return;\n", indent),
         },
@@ -341,12 +568,12 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             s
         }
         Stmt::Expr(e) => {
-            // Emit statement-level `if` and `match` as native JS statements so early `return` works!
-            if matches!(e.kind, ExprKind::If { .. }) {
-                return emit_if_stmt(e, ctx, false, indent);
-            }
-            if matches!(e.kind, ExprKind::Match { .. }) {
-                return emit_match_stmt(e, ctx, false, indent);
+            // Emit statement-level `if`, `match`, and blocks as native JS statements so early `return` works!
+            if matches!(
+                e.kind,
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            ) {
+                return emit_dest_expr(e, ctx, &Dest::Discard, indent);
             }
             // Handle state.push(...) mutation cleanly for SyncState
             if let ExprKind::Call { callee, args } = &e.kind {
@@ -444,8 +671,8 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 BinaryOp::Mul => "*",
                 BinaryOp::Div => "/",
                 BinaryOp::Mod => "%",
-                BinaryOp::Eq => "===",
-                BinaryOp::Neq => "!==",
+                BinaryOp::Eq => return format!("__ae_eq({}, {})", l, r),
+                BinaryOp::Neq => return format!("(!__ae_eq({}, {}))", l, r),
                 BinaryOp::Lt => "<",
                 BinaryOp::LtEq => "<=",
                 BinaryOp::Gt => ">",
@@ -468,7 +695,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             format!("{}[{}]", emit_expr(object, ctx), emit_expr(index, ctx))
         }
         ExprKind::Try(inner) => {
-            format!("__ae_unwrap({})", emit_expr(inner, ctx))
+            format!("__ae_try({})", emit_expr(inner, ctx))
         }
         ExprKind::Lambda { params, body } => {
             let mut inner_ctx = ctx.clone();
@@ -551,37 +778,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             out.push_str(&format!("  const __m = {};\n", emit_expr(subject, ctx)));
             for (idx, arm) in arms.iter().enumerate() {
                 let kw = if idx == 0 { "if" } else { "else if" };
-                let (cond, binding_stmt, bound_var) = match &arm.pattern {
-                    Pattern::Wildcard(_) => ("true".to_string(), String::new(), None),
-                    Pattern::None(_) => {
-                        ("__m && __m._tag === \"None\"".to_string(), String::new(), None)
-                    }
-                    Pattern::Variant { tag, binding, .. } => {
-                        let cond = format!("__m && __m._tag === {}", escape_str(tag));
-                        let field = if tag == "Err" { "error" } else { "value" };
-                        let stmt = match binding {
-                            Some(b) => format!("const {} = __m.{}; ", b, field),
-                            None => String::new(),
-                        };
-                        (cond, stmt, binding.clone())
-                    }
-                    Pattern::Ident(b, _) => (
-                        "true".to_string(),
-                        format!("const {} = __m; ", b),
-                        Some(b.clone()),
-                    ),
-                    Pattern::Int(n, _) => (format!("__m === {}", n), String::new(), None),
-                    Pattern::Bool(b, _) => (
-                        format!("__m === {}", if *b { "true" } else { "false" }),
-                        String::new(),
-                        None,
-                    ),
-                    Pattern::Str(s, _) => (
-                        format!("__m === {}", escape_str(s)),
-                        String::new(),
-                        None,
-                    ),
-                };
+                let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern, "__m", ctx);
 
                 let mut arm_ctx = ctx.clone();
                 if let Some(bv) = bound_var {
@@ -598,6 +795,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     kw, cond, binding_stmt, body_js
                 ));
             }
+            if !arms.is_empty() {
+                out.push_str("  else { throw new Error(\"Non-exhaustive match\"); }\n");
+            }
             out.push_str("})()");
             out
         }
@@ -611,7 +811,21 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     "is_some" if args.is_empty() => return format!("__ae_is_some({})", obj_js),
                     "is_none" if args.is_empty() => return format!("__ae_is_none({})", obj_js),
                     "unwrap" if args.is_empty() => return format!("__ae_unwrap({})", obj_js),
+                    "ok_or" if args.len() == 1 => {
+                        return format!(
+                            "__ae_ok_or({}, {})",
+                            obj_js,
+                            emit_expr(&args[0].value, ctx)
+                        );
+                    }
                     "len" if args.is_empty() => return format!("__ae_len({})", obj_js),
+                    "includes" if args.len() == 1 => {
+                        return format!(
+                            "__ae_includes({}, {})",
+                            obj_js,
+                            emit_expr(&args[0].value, ctx)
+                        );
+                    }
                     "sorted" if args.len() == 1 => {
                         return format!(
                             "[...({})].sort({})",
@@ -738,6 +952,59 @@ pub fn expr_contains_service_call(expr: &Expr, ctx: &EmitCtx) -> bool {
         }
         ExprKind::Template(parts) => parts.iter().any(|p| match p {
             TemplatePart::Expr(e) => expr_contains_service_call(e, ctx),
+            TemplatePart::Literal(_) => false,
+        }),
+        ExprKind::Lambda { .. }
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Ident(_)
+        | ExprKind::Bind(_) => false,
+    }
+}
+
+pub fn block_contains_try(block: &Block) -> bool {
+    block.stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. } => expr_contains_try(value),
+        Stmt::Assign { target, value, .. } => {
+            expr_contains_try(target) || expr_contains_try(value)
+        }
+        Stmt::Return { value, .. } => value.as_ref().map_or(false, expr_contains_try),
+        Stmt::Assert { cond, message, .. } => {
+            expr_contains_try(cond) || message.as_ref().map_or(false, expr_contains_try)
+        }
+        Stmt::For { iter, body, .. } => expr_contains_try(iter) || block_contains_try(body),
+        Stmt::Expr(e) => expr_contains_try(e),
+    })
+}
+
+pub fn expr_contains_try(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Try(_) => true,
+        ExprKind::Call { callee, args } => {
+            expr_contains_try(callee) || args.iter().any(|a| expr_contains_try(&a.value))
+        }
+        ExprKind::Unary { expr, .. } => expr_contains_try(expr),
+        ExprKind::Binary { left, right, .. } => expr_contains_try(left) || expr_contains_try(right),
+        ExprKind::Field { object, .. } => expr_contains_try(object),
+        ExprKind::Index { object, index } => expr_contains_try(object) || expr_contains_try(index),
+        ExprKind::List(items) => items.iter().any(expr_contains_try),
+        ExprKind::Block(blk) => block_contains_try(blk),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            expr_contains_try(cond)
+                || block_contains_try(then_block)
+                || else_block.as_ref().map_or(false, block_contains_try)
+        }
+        ExprKind::Match { subject, arms } => {
+            expr_contains_try(subject) || arms.iter().any(|a| expr_contains_try(&a.body))
+        }
+        ExprKind::Template(parts) => parts.iter().any(|p| match p {
+            TemplatePart::Expr(e) => expr_contains_try(e),
             TemplatePart::Literal(_) => false,
         }),
         ExprKind::Lambda { .. }

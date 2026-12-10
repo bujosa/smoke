@@ -10,6 +10,7 @@ use crate::span::SourceFile;
 
 pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
     let mut models = Vec::new();
+    let mut enums = Vec::new();
     let mut services = Vec::new();
     let mut views = Vec::new();
     let mut functions = Vec::new();
@@ -40,6 +41,32 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                     ("fields", Json::Arr(fields)),
                 ]));
             }
+            Item::Enum(e) => {
+                let start = file.line_col(e.span.start).line;
+                let end = file.line_col(e.span.end).line;
+                let variants = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        Json::obj(vec![
+                            ("name", Json::s(&v.name)),
+                            (
+                                "payload",
+                                match &v.payload {
+                                    Some(ty) => Json::s(ty.display()),
+                                    None => Json::Null,
+                                },
+                            ),
+                        ])
+                    })
+                    .collect();
+                enums.push(Json::obj(vec![
+                    ("name", Json::s(&e.name)),
+                    ("target", Json::s("shared")),
+                    ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
+                    ("variants", Json::Arr(variants)),
+                ]));
+            }
             Item::Service(s) => {
                 let start = file.line_col(s.span.start).line;
                 let end = file.line_col(s.span.end).line;
@@ -63,6 +90,16 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                     .iter()
                     .any(|e| effect_realm(&e.name) == EffectRealm::MobileOnly);
                 let target = if has_mobile { "mobile" } else { "web+mobile" };
+                let params = v
+                    .params
+                    .iter()
+                    .map(|p| {
+                        Json::obj(vec![
+                            ("name", Json::s(&p.name)),
+                            ("type", Json::s(p.ty.display())),
+                        ])
+                    })
+                    .collect();
                 let states = v
                     .states
                     .iter()
@@ -88,7 +125,9 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                 views.push(Json::obj(vec![
                     ("name", Json::s(&v.name)),
                     ("target", Json::s(target)),
+                    ("is_component", Json::Bool(!v.params.is_empty())),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
+                    ("params", Json::Arr(params)),
                     (
                         "uses",
                         Json::Arr(v.uses.iter().map(|u| Json::s(&u.name)).collect()),
@@ -123,6 +162,7 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
     Json::obj(vec![
         ("file", Json::s(&file.name)),
         ("models", Json::Arr(models)),
+        ("enums", Json::Arr(enums)),
         ("services", Json::Arr(services)),
         ("views", Json::Arr(views)),
         ("functions", Json::Arr(functions)),
@@ -210,6 +250,21 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
                     fields.join(", ")
                 ));
             }
+            Item::Enum(e) => {
+                let variants: Vec<String> = e
+                    .variants
+                    .iter()
+                    .map(|v| match &v.payload {
+                        Some(ty) => format!("{}({})", v.name, ty.display()),
+                        None => v.name.clone(),
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "  [shared] enum {} {{ {} }}\n",
+                    e.name,
+                    variants.join(", ")
+                ));
+            }
             Item::Service(s) => {
                 out.push_str(&format!("  [server] service {}\n", s.name));
                 for m in &s.methods {
@@ -236,13 +291,27 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
             }
             Item::View(v) => {
                 let uses: Vec<String> = v.uses.iter().map(|u| u.name.clone()).collect();
-                let states: Vec<String> = v.states.iter().map(|s| s.name.clone()).collect();
-                out.push_str(&format!(
-                    "  [web+mobile] view {} uses [{}] state [{}]\n",
-                    v.name,
-                    uses.join(", "),
-                    states.join(", ")
-                ));
+                if !v.params.is_empty() {
+                    let params: Vec<String> = v
+                        .params
+                        .iter()
+                        .map(|p| format!("{}: {}", p.name, p.ty.display()))
+                        .collect();
+                    out.push_str(&format!(
+                        "  [web+mobile] component view {}({}) uses [{}]\n",
+                        v.name,
+                        params.join(", "),
+                        uses.join(", ")
+                    ));
+                } else {
+                    let states: Vec<String> = v.states.iter().map(|s| s.name.clone()).collect();
+                    out.push_str(&format!(
+                        "  [web+mobile] view {} uses [{}] state [{}]\n",
+                        v.name,
+                        uses.join(", "),
+                        states.join(", ")
+                    ));
+                }
             }
             Item::Route(r) => {
                 out.push_str(&format!("  [route] \"{}\" -> {}\n", r.path, r.view_name));

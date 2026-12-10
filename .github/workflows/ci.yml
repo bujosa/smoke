@@ -24,6 +24,11 @@ jobs:
           ./target/release/aether test examples/tasks.ae
           ./target/release/aether check apps/todo.ae
           ./target/release/aether test apps/todo.ae
-          ./target/release/aether build apps/todo.ae --target all --out dist
-          node --check dist/server/server.mjs
-          node --check dist/web/app.js
+          ./target/release/aether check apps/shop.ae --json
+          ./target/release/aether test apps/shop.ae
+          ./target/release/aether build apps/todo.ae --target all --out dist-todo
+          node --check dist-todo/server/server.mjs
+          node --check dist-todo/web/app.js
+          ./target/release/aether build apps/shop.ae --target all --out dist-shop
+          node --check dist-shop/server/server.mjs
+          node --check dist-shop/web/app.js

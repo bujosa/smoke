@@ -101,6 +101,11 @@ impl Parser {
                         items.push(Item::Model(m));
                     }
                 }
+                TokenKind::Enum => {
+                    if let Some(e) = self.parse_enum() {
+                        items.push(Item::Enum(e));
+                    }
+                }
                 TokenKind::Service => {
                     if let Some(s) = self.parse_service() {
                         items.push(Item::Service(s));
@@ -133,13 +138,13 @@ impl Parser {
                             "E0012",
                             "syntax",
                             format!(
-                                "Unexpected top-level token {:?}. Expected 'model', 'service', 'view', 'route', 'fn', or 'test'",
+                                "Unexpected top-level token {:?}. Expected 'model', 'enum', 'service', 'view', 'route', 'fn', or 'test'",
                                 tok.kind
                             ),
                             tok.span,
                         )
                         .with_hint(
-                            "Top-level declarations in Aether must be model, service, view, route, fn, or test.",
+                            "Top-level declarations in Aether must be model, enum, service, view, route, fn, or test.",
                         ),
                     );
                 }
@@ -193,6 +198,44 @@ impl Parser {
             name,
             name_span,
             fields,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_enum(&mut self) -> Option<EnumDecl> {
+        let start = self.expect(&TokenKind::Enum, "'enum'")?.span;
+        let (name, name_span) = self.expect_ident("enum name")?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut variants = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let (vname, vspan) = match self.expect_ident("enum variant name") {
+                Some(v) => v,
+                None => {
+                    self.advance();
+                    continue;
+                }
+            };
+            let mut end = vspan;
+            let payload = if !self.peek().newline_before && self.eat(&TokenKind::LParen).is_some() {
+                let ty = self.parse_type()?;
+                end = self.expect(&TokenKind::RParen, "')'")?.span;
+                Some(ty)
+            } else {
+                None
+            };
+            self.eat(&TokenKind::Comma);
+            variants.push(EnumVariant {
+                name: vname,
+                name_span: vspan,
+                payload,
+                span: vspan.merge(end),
+            });
+        }
+        let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+        Some(EnumDecl {
+            name,
+            name_span,
+            variants,
             span: start.merge(end),
         })
     }
@@ -703,17 +746,18 @@ impl Parser {
                         let pstart = self.peek().span;
                         let is_named = matches!(self.peek_kind(), TokenKind::Ident(_))
                             && matches!(self.peek_nth(1).kind, TokenKind::Colon);
-                        let name = if is_named {
-                            let (n, _) = self.expect_ident("prop name")?;
+                        let (name, name_span) = if is_named {
+                            let (n, ns) = self.expect_ident("prop name")?;
                             self.expect(&TokenKind::Colon, "':'")?;
-                            Some(n)
+                            (Some(n), Some(ns))
                         } else {
-                            None
+                            (None, None)
                         };
                         let value = self.parse_expr()?;
                         let pspan = pstart.merge(value.span);
                         props.push(UiProp {
                             name,
+                            name_span,
                             value,
                             span: pspan,
                         });
@@ -946,23 +990,24 @@ impl Parser {
                     },
                     span,
                 };
-            } else if self.eat(&TokenKind::LParen).is_some() {
+            } else if !self.peek().newline_before && self.eat(&TokenKind::LParen).is_some() {
                 let mut args = Vec::new();
                 while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
                     let astart = self.peek().span;
                     let is_named = matches!(self.peek_kind(), TokenKind::Ident(_))
                         && matches!(self.peek_nth(1).kind, TokenKind::Colon);
-                    let name = if is_named {
-                        let (n, _) = self.expect_ident("argument name")?;
+                    let (name, name_span) = if is_named {
+                        let (n, ns) = self.expect_ident("argument name")?;
                         self.expect(&TokenKind::Colon, "':'")?;
-                        Some(n)
+                        (Some(n), Some(ns))
                     } else {
-                        None
+                        (None, None)
                     };
                     let value = self.parse_expr()?;
                     let aspan = astart.merge(value.span);
                     args.push(CallArg {
                         name,
+                        name_span,
                         value,
                         span: aspan,
                     });
@@ -979,7 +1024,7 @@ impl Parser {
                     },
                     span,
                 };
-            } else if self.eat(&TokenKind::LBracket).is_some() {
+            } else if !self.peek().newline_before && self.eat(&TokenKind::LBracket).is_some() {
                 let index = self.parse_expr()?;
                 let end = self.expect(&TokenKind::RBracket, "']'")?.span;
                 let span = expr.span.merge(end);
@@ -1052,7 +1097,7 @@ impl Parser {
             }
             TokenKind::StringLit(s) => {
                 self.advance();
-                Some(self.build_string_or_template(s, tok.span))
+                Some(self.build_string_or_template(s, tok.span, tok.has_escapes))
             }
             TokenKind::Ident(s) => {
                 self.advance();
@@ -1247,7 +1292,29 @@ impl Parser {
             }
             TokenKind::Ident(s) => {
                 self.advance();
-                if self.eat(&TokenKind::LParen).is_some() {
+                if self.eat(&TokenKind::Dot).is_some() {
+                    let (variant, vspan) = self.expect_ident("enum variant name")?;
+                    let mut end = vspan;
+                    let (binding, has_parens) = if self.eat(&TokenKind::LParen).is_some() {
+                        let b = if self.check(&TokenKind::RParen) {
+                            None
+                        } else {
+                            let (bn, _) = self.expect_ident("pattern binding")?;
+                            if bn == "_" { None } else { Some(bn) }
+                        };
+                        end = self.expect(&TokenKind::RParen, "')'")?.span;
+                        (b, true)
+                    } else {
+                        (None, false)
+                    };
+                    Some(Pattern::EnumVariant {
+                        enum_name: s,
+                        variant,
+                        binding,
+                        has_parens,
+                        span: tok.span.merge(end),
+                    })
+                } else if self.eat(&TokenKind::LParen).is_some() {
                     let binding = if self.check(&TokenKind::RParen) {
                         None
                     } else {
@@ -1266,6 +1333,25 @@ impl Parser {
                     })
                 } else {
                     Some(Pattern::Ident(s, tok.span))
+                }
+            }
+            TokenKind::Minus => {
+                let start = self.advance().span;
+                match self.peek_kind().clone() {
+                    TokenKind::IntLit(n) => {
+                        let end = self.advance().span;
+                        Some(Pattern::Int(-n, start.merge(end)))
+                    }
+                    _ => {
+                        let next_tok = self.peek().clone();
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0019",
+                            "syntax",
+                            format!("Expected integer literal after '-' in match pattern, found {:?}", next_tok.kind),
+                            next_tok.span,
+                        ));
+                        None
+                    }
                 }
             }
             TokenKind::IntLit(n) => {
@@ -1296,8 +1382,8 @@ impl Parser {
         }
     }
 
-    fn build_string_or_template(&mut self, raw: String, span: Span) -> Expr {
-        if !raw.contains('{') {
+    fn build_string_or_template(&mut self, raw: String, span: Span, has_escapes: bool) -> Expr {
+        if !raw.contains('{') && !raw.contains('\u{E000}') {
             return Expr {
                 kind: ExprKind::Str(raw),
                 span,
@@ -1305,42 +1391,60 @@ impl Parser {
         }
         let mut parts = Vec::new();
         let mut lit = String::new();
-        let chars: Vec<char> = raw.chars().collect();
-        let mut i = 0;
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
         let mut has_expr = false;
 
-        while i < chars.len() {
-            if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '{' {
+        while i < bytes.len() {
+            let ch = raw[i..].chars().next().unwrap();
+            if ch == '\u{E000}' {
                 lit.push('{');
-                i += 2;
+                i += ch.len_utf8();
                 continue;
             }
-            if chars[i] == '{' {
-                let start = i + 1;
-                let mut depth = 1;
+            if bytes[i] == b'{' {
+                let expr_start = i + 1;
+                let mut depth = 1usize;
                 i += 1;
-                while i < chars.len() && depth > 0 {
-                    if chars[i] == '{' {
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'{' {
                         depth += 1;
-                    } else if chars[i] == '}' {
+                    } else if bytes[i] == b'}' {
                         depth -= 1;
                     }
                     if depth > 0 {
-                        i += 1;
+                        let c2 = raw[i..].chars().next().unwrap();
+                        i += c2.len_utf8();
                     }
                 }
                 if depth == 0 {
                     if !lit.is_empty() {
                         parts.push(TemplatePart::Literal(std::mem::take(&mut lit)));
                     }
-                    let expr_src: String = chars[start..i].iter().collect();
-                    let (sub_tokens, sub_lex_diags) = Lexer::new(&expr_src).tokenize();
+                    let expr_src = &raw[expr_start..i];
+                    let diag_span = if !has_escapes {
+                        let offset = span.start + 1 + expr_start;
+                        Span::new(offset, offset + expr_src.len())
+                    } else {
+                        span
+                    };
+                    let (mut sub_tokens, sub_lex_diags) = Lexer::new(expr_src).tokenize();
+                    if !has_escapes {
+                        let offset = span.start + 1 + expr_start;
+                        for t in &mut sub_tokens {
+                            t.span = Span::new(t.span.start + offset, t.span.end + offset);
+                        }
+                    } else {
+                        for t in &mut sub_tokens {
+                            t.span = span;
+                        }
+                    }
                     if !sub_lex_diags.is_empty() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0020",
                             "syntax",
                             format!("Invalid interpolation expression '{{{}}}'", expr_src),
-                            span,
+                            diag_span,
                         ));
                     } else {
                         let mut sub = Parser {
@@ -1348,27 +1452,40 @@ impl Parser {
                             pos: 0,
                             diagnostics: Vec::new(),
                         };
-                        if let Some(expr) = sub.parse_expr() {
-                            parts.push(TemplatePart::Expr(expr));
-                            has_expr = true;
-                        } else {
-                            self.diagnostics.push(Diagnostic::error(
-                                "E0020",
-                                "syntax",
-                                format!("Failed to parse interpolation '{{{}}}'", expr_src),
-                                span,
-                            ));
+                        match sub.parse_expr() {
+                            Some(expr)
+                                if sub.diagnostics.is_empty() && sub.check(&TokenKind::Eof) =>
+                            {
+                                parts.push(TemplatePart::Expr(expr));
+                                has_expr = true;
+                            }
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0020",
+                                        "syntax",
+                                        format!(
+                                            "Invalid interpolation expression '{{{}}}' (syntax error or unexpected trailing tokens)",
+                                            expr_src
+                                        ),
+                                        diag_span,
+                                    )
+                                    .with_hint(
+                                        "String interpolations must contain a single valid Aether expression, or escape braces with '\\{'.",
+                                    ),
+                                );
+                            }
                         }
                     }
                     i += 1; // skip '}'
                 } else {
                     lit.push('{');
-                    lit.extend(&chars[start..]);
+                    lit.push_str(&raw[expr_start..]);
                     break;
                 }
             } else {
-                lit.push(chars[i]);
-                i += 1;
+                lit.push(ch);
+                i += ch.len_utf8();
             }
         }
 
@@ -1393,6 +1510,7 @@ fn pattern_span(p: &Pattern) -> Span {
         Pattern::Wildcard(s)
         | Pattern::None(s)
         | Pattern::Variant { span: s, .. }
+        | Pattern::EnumVariant { span: s, .. }
         | Pattern::Ident(_, s)
         | Pattern::Int(_, s)
         | Pattern::Bool(_, s)

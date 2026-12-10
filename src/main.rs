@@ -34,7 +34,7 @@ fn main() {
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
         "--version" | "-v" => {
-            println!("aether 0.2.0");
+            println!("aether 0.3.0");
             0
         }
         other => {
@@ -48,7 +48,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.2.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.3.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference

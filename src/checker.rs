@@ -5,7 +5,78 @@ use crate::diagnostic::Diagnostic;
 use crate::span::{SourceFile, Span};
 
 const BUILTIN_TYPES: &[&str] = &[
-    "String", "Int", "Float", "Bool", "Void", "List", "Option", "Result", "Map", "Id",
+    "String", "Int", "Float", "Bool", "Void", "List", "Option", "Result", "Map", "Id", "Action",
+];
+
+const UI_COMPONENTS: &[(&str, &[&str])] = &[
+    ("Page", &["title", "theme", "key"]),
+    ("Column", &["gap", "padding", "key"]),
+    ("Grid", &["columns", "gap", "padding", "key"]),
+    ("Split", &["gap", "padding", "key"]),
+    ("Image", &["src", "alt", "height", "key"]),
+    ("Price", &["cents", "size", "key"]),
+    ("Row", &["gap", "align", "justify", "compact", "key"]),
+    ("Card", &["padding", "variant", "key"]),
+    ("Heading", &["text", "key"]),
+    ("Subheading", &["text", "key"]),
+    ("Text", &["text", "strike", "muted", "key"]),
+    ("Badge", &["text", "tone", "control_id", "key"]),
+    ("Stat", &["label", "value", "tone", "key"]),
+    ("ProgressBar", &["value", "max", "label", "key"]),
+    ("Banner", &["text", "tone", "key"]),
+    ("EmptyState", &["title", "subtitle", "key"]),
+    ("Divider", &["key"]),
+    (
+        "Input",
+        &[
+            "value",
+            "placeholder",
+            "label",
+            "disabled",
+            "control_id",
+            "grow",
+            "on_submit",
+            "on_cancel",
+            "key",
+        ],
+    ),
+    (
+        "Select",
+        &[
+            "value",
+            "options",
+            "label",
+            "disabled",
+            "control_id",
+            "on_cancel",
+            "key",
+        ],
+    ),
+    (
+        "Button",
+        &[
+            "label",
+            "variant",
+            "size",
+            "active",
+            "disabled",
+            "control_id",
+            "on_click",
+            "on_cancel",
+            "key",
+        ],
+    ),
+    (
+        "Checkbox",
+        &[
+            "checked",
+            "label",
+            "disabled",
+            "control_id",
+            "on_change",
+            "key",
+        ],
+    ),
 ];
 
 const KNOWN_EFFECTS: &[&str] = &[
@@ -35,6 +106,13 @@ const KNOWN_EFFECTS: &[&str] = &[
 const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage",
+];
+
+const JS_RESERVED_WORDS: &[&str] = &[
+    "break", "case", "catch", "class", "continue", "debugger", "default", "delete", "do",
+    "export", "extends", "finally", "import", "instanceof", "new", "super", "switch", "this",
+    "throw", "try", "typeof", "void", "while", "with", "yield", "implements", "interface",
+    "package", "private", "protected", "public", "static", "arguments", "eval",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,9 +165,17 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
     let mut checker = Checker {
         source,
         models: HashMap::new(),
+        enums: HashMap::new(),
         services: HashMap::new(),
         views: HashMap::new(),
         functions: HashMap::new(),
+        current_view_reactive: None,
+        current_view_methods: HashSet::new(),
+        sync_only_context: None,
+        view_renders: HashMap::new(),
+        current_fn_ret: None,
+        in_lambda: false,
+        iife_depth: 0,
         diagnostics: Vec::new(),
     };
     checker.run(program);
@@ -101,9 +187,17 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
 struct Checker<'a> {
     source: &'a SourceFile,
     models: HashMap<String, ModelDecl>,
+    enums: HashMap<String, EnumDecl>,
     services: HashMap<String, ServiceDecl>,
     views: HashMap<String, ViewDecl>,
     functions: HashMap<String, FnDecl>,
+    current_view_reactive: Option<(String, HashSet<String>)>,
+    current_view_methods: HashSet<String>,
+    sync_only_context: Option<&'static str>,
+    view_renders: HashMap<String, Vec<(String, Span)>>,
+    current_fn_ret: Option<String>,
+    in_lambda: bool,
+    iife_depth: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -121,6 +215,7 @@ impl<'a> Checker<'a> {
         for item in &program.items {
             match item {
                 Item::Model(m) => {
+                    self.check_not_reserved(&m.name, m.name_span);
                     if self.models.insert(m.name.clone(), m.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -130,7 +225,19 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
+                Item::Enum(e) => {
+                    self.check_not_reserved(&e.name, e.name_span);
+                    if self.enums.insert(e.name.clone(), e.clone()).is_some() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0100",
+                            "semantic",
+                            format!("Duplicate enum declaration '{}'", e.name),
+                            e.name_span,
+                        ));
+                    }
+                }
                 Item::Service(s) => {
+                    self.check_not_reserved(&s.name, s.name_span);
                     if self.services.insert(s.name.clone(), s.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -141,6 +248,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::View(v) => {
+                    self.check_not_reserved(&v.name, v.name_span);
                     if self.views.insert(v.name.clone(), v.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -151,6 +259,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Fn(f) => {
+                    self.check_not_reserved(&f.name, f.name_span);
                     if self.functions.insert(f.name.clone(), f.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -168,6 +277,7 @@ impl<'a> Checker<'a> {
         for item in &program.items {
             match item {
                 Item::Model(m) => self.check_model(m),
+                Item::Enum(e) => self.check_enum(e),
                 Item::Service(s) => self.check_service(s),
                 Item::View(v) => self.check_view(v),
                 Item::Route(r) => self.check_route(r),
@@ -175,16 +285,84 @@ impl<'a> Checker<'a> {
                 Item::Test(t) => self.check_test(t),
             }
         }
+
+        // Pass 3: Detect indirect component render cycles (A -> B -> A)
+        self.check_view_cycles();
+    }
+
+    fn check_not_reserved(&mut self, name: &str, span: Span) {
+        if JS_RESERVED_WORDS.contains(&name) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0036",
+                    "syntax",
+                    format!(
+                        "Identifier '{}' is a reserved keyword and cannot be used as a name",
+                        name
+                    ),
+                    span,
+                )
+                .with_hint(format!(
+                    "Rename '{}' (for example '{}_val') to avoid colliding with JavaScript target keywords.",
+                    name, name
+                )),
+            );
+        }
+    }
+
+    fn check_view_cycles(&mut self) {
+        let edges = self.view_renders.clone();
+        let mut reported = HashSet::new();
+        for start in edges.keys() {
+            let mut stack: Vec<(String, Vec<String>, Span)> = Vec::new();
+            if let Some(children) = edges.get(start) {
+                for (child, span) in children {
+                    if child != start {
+                        stack.push((child.clone(), vec![start.clone(), child.clone()], *span));
+                    }
+                }
+            }
+            while let Some((curr, path, first_span)) = stack.pop() {
+                if let Some(nexts) = edges.get(&curr) {
+                    for (next, _) in nexts {
+                        if next == start {
+                            if reported.insert(start.clone()) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0135",
+                                        "component",
+                                        format!(
+                                            "Cyclic view rendering detected: {} -> {}",
+                                            path.join(" -> "),
+                                            start
+                                        ),
+                                        first_span,
+                                    )
+                                    .with_hint("Views cannot render each other recursively."),
+                                );
+                            }
+                        } else if !path.contains(next) {
+                            let mut next_path = path.clone();
+                            next_path.push(next.clone());
+                            stack.push((next.clone(), next_path, first_span));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn all_type_names(&self) -> Vec<String> {
         let mut names: Vec<String> = BUILTIN_TYPES.iter().map(|s| s.to_string()).collect();
         names.extend(self.models.keys().cloned());
+        names.extend(self.enums.keys().cloned());
         names
     }
 
     fn check_type(&mut self, ty: &TypeExpr) {
-        let valid = BUILTIN_TYPES.contains(&ty.name.as_str()) || self.models.contains_key(&ty.name);
+        let valid = BUILTIN_TYPES.contains(&ty.name.as_str())
+            || self.models.contains_key(&ty.name)
+            || self.enums.contains_key(&ty.name);
         if !valid {
             let candidates = self.all_type_names();
             let mut diag = Diagnostic::error(
@@ -205,9 +383,28 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_enum(&mut self, en: &EnumDecl) {
+        let mut seen = HashSet::new();
+        for variant in &en.variants {
+            self.check_not_reserved(&variant.name, variant.name_span);
+            if !seen.insert(variant.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate variant '{}' in enum '{}'", variant.name, en.name),
+                    variant.name_span,
+                ));
+            }
+            if let Some(payload) = &variant.payload {
+                self.check_type(payload);
+            }
+        }
+    }
+
     fn check_model(&mut self, model: &ModelDecl) {
         let mut seen = HashSet::new();
         for field in &model.fields {
+            self.check_not_reserved(&field.name, field.name_span);
             if !seen.insert(field.name.clone()) {
                 self.diagnostics.push(Diagnostic::error(
                     "E0100",
@@ -237,7 +434,22 @@ impl<'a> Checker<'a> {
     }
 
     fn check_route(&mut self, route: &RouteDecl) {
-        if !self.views.contains_key(&route.view_name) {
+        if let Some(view) = self.views.get(&route.view_name) {
+            if !view.params.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0132",
+                        "component",
+                        format!(
+                            "Route '{}' cannot target parameterized component view '{}'",
+                            route.path, route.view_name
+                        ),
+                        route.view_span,
+                    )
+                    .with_hint("Routes must target a root view that takes no parameters."),
+                );
+            }
+        } else {
             let candidates: Vec<String> = self.views.keys().cloned().collect();
             let mut diag = Diagnostic::error(
                 "E0104",
@@ -295,14 +507,94 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // Enforce stateless component rules for parameterized views (v0.3)
+        if !view.params.is_empty() {
+            for s in &view.states {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0133",
+                        "component",
+                        format!(
+                            "Component view '{}' has parameters and cannot declare 'state {}'",
+                            view.name, s.name
+                        ),
+                        s.span,
+                    )
+                    .with_hint("Parameterized views are stateless components in v0.3; lift state to the parent view and pass values and Action callbacks as props."),
+                );
+            }
+            if let Some(om) = &view.on_mount {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0133",
+                        "component",
+                        format!(
+                            "Component view '{}' has parameters and cannot declare 'on_mount'",
+                            view.name
+                        ),
+                        om.span,
+                    )
+                    .with_hint("Run mount effects in the root view and pass loaded data as props."),
+                );
+            }
+            for m in &view.methods {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0133",
+                        "component",
+                        format!(
+                            "Component view '{}' has parameters and cannot declare method 'fn {}'",
+                            view.name, m.name
+                        ),
+                        m.span,
+                    )
+                    .with_hint("Pass event callbacks via 'Action' props or extract pure top-level helper functions."),
+                );
+            }
+        }
+
         let mut scope = HashSet::new();
         let mut state_names = HashSet::new();
+        let mut reactive_names = HashSet::new();
+        for s in &view.states {
+            reactive_names.insert(s.name.clone());
+        }
+        for d in &view.deriveds {
+            reactive_names.insert(d.name.clone());
+        }
+        let prev_reactive = self
+            .current_view_reactive
+            .replace((view.name.clone(), reactive_names));
+        let view_method_names: HashSet<String> =
+            view.methods.iter().map(|m| m.name.clone()).collect();
+        let prev_view_methods =
+            std::mem::replace(&mut self.current_view_methods, view_method_names);
 
+        let mut seen_params = HashSet::new();
         for p in &view.params {
+            self.check_not_reserved(&p.name, p.name_span);
+            if !seen_params.insert(p.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate parameter '{}' in view '{}'", p.name, view.name),
+                    p.name_span,
+                ));
+            }
             self.check_type(&p.ty);
             scope.insert(p.name.clone());
         }
+        let mut seen_members = HashSet::new();
         for s in &view.states {
+            self.check_not_reserved(&s.name, s.name_span);
+            if !seen_members.insert(s.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate state/member '{}' in view '{}'", s.name, view.name),
+                    s.name_span,
+                ));
+            }
             if let Some(ty) = &s.ty {
                 self.check_type(ty);
             }
@@ -311,12 +603,25 @@ impl<'a> Checker<'a> {
             scope.insert(s.name.clone());
             state_names.insert(s.name.clone());
         }
+        let prev_sync = self.sync_only_context;
+        self.sync_only_context = Some("derived");
         for d in &view.deriveds {
+            self.check_not_reserved(&d.name, d.name_span);
+            if !seen_members.insert(d.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate derived/member '{}' in view '{}'", d.name, view.name),
+                    d.name_span,
+                ));
+            }
             let mut d_effects = BTreeMap::new();
             self.check_expr(&d.expr, &scope, ContextKind::View, &state_names, &mut d_effects);
             scope.insert(d.name.clone());
         }
+        self.sync_only_context = prev_sync;
         for m in &view.methods {
+            self.check_not_reserved(&m.name, m.name_span);
             scope.insert(m.name.clone());
         }
 
@@ -341,9 +646,15 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let prev_sync_render = self.sync_only_context;
+        self.sync_only_context = Some("render");
         for node in &view.render {
             self.check_ui_node(node, &scope, &state_names, &mut view_used_effects);
         }
+        self.sync_only_context = prev_sync_render;
+
+        self.current_view_reactive = prev_reactive;
+        self.current_view_methods = prev_view_methods;
 
         self.verify_effect_declarations(
             &format!("view '{}'", view.name),
@@ -355,6 +666,28 @@ impl<'a> Checker<'a> {
         );
     }
 
+    fn check_no_state_shadowing(&mut self, name: &str, span: Span) {
+        if let Some((view_name, reactive)) = &self.current_view_reactive {
+            if reactive.contains(name) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0109",
+                        "semantic",
+                        format!(
+                            "Binding '{}' shadows state/derived variable '{}' in view '{}'",
+                            name, name, view_name
+                        ),
+                        span,
+                    )
+                    .with_hint(format!(
+                        "Rename '{}' so it does not collide with reactive state/derived '{}' in view '{}'.",
+                        name, name, view_name
+                    )),
+                );
+            }
+        }
+    }
+
     fn check_ui_node(
         &mut self,
         node: &UiNode,
@@ -364,8 +697,199 @@ impl<'a> Checker<'a> {
     ) {
         match node {
             UiNode::Element {
-                props, children, ..
+                tag,
+                tag_span,
+                props,
+                children,
+                span,
             } => {
+                // Validate UI tag and props (builtin UI -> custom view component -> E0130)
+                if let Some((_, allowed_props)) =
+                    UI_COMPONENTS.iter().find(|(t, _)| *t == tag.as_str())
+                {
+                    let allowed_vec: Vec<String> =
+                        allowed_props.iter().map(|s| s.to_string()).collect();
+                    for prop in props {
+                        if let Some(pname) = &prop.name {
+                            if !allowed_props.contains(&pname.as_str()) {
+                                let pspan = prop.name_span.unwrap_or(prop.span);
+                                let mut diag = Diagnostic::error(
+                                    "E0131",
+                                    "ui",
+                                    format!("UI component '{}' has no prop '{}'", tag, pname),
+                                    pspan,
+                                );
+                                if let Some(best) = closest_match(pname, &allowed_vec) {
+                                    diag = diag
+                                        .with_hint(format!("Did you mean prop '{}'?", best))
+                                        .with_fix(
+                                            format!("Replace prop '{}' with '{}'", pname, best),
+                                            pspan,
+                                            best,
+                                        );
+                                } else {
+                                    diag = diag.with_hint(format!(
+                                        "Supported props for '{}': {}.",
+                                        tag,
+                                        allowed_props.join(", ")
+                                    ));
+                                }
+                                self.diagnostics.push(diag);
+                            }
+                        }
+                    }
+                } else if let Some(comp) = self.views.get(tag).cloned() {
+                    if let Some((cur_view, _)) = &self.current_view_reactive {
+                        if cur_view == &comp.name {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0135",
+                                    "component",
+                                    format!("View '{}' cannot render itself recursively", comp.name),
+                                    *tag_span,
+                                )
+                                .with_hint("Break the self-reference or render items iteratively with 'for'."),
+                            );
+                        } else {
+                            self.view_renders
+                                .entry(cur_view.clone())
+                                .or_default()
+                                .push((comp.name.clone(), *tag_span));
+                        }
+                    }
+                    if comp.params.is_empty()
+                        && (!comp.states.is_empty()
+                            || comp.on_mount.is_some()
+                            || !comp.methods.is_empty())
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0133",
+                                "component",
+                                format!(
+                                    "View '{}' cannot be rendered as a child component because it declares state, on_mount, or methods",
+                                    comp.name
+                                ),
+                                *tag_span,
+                            )
+                            .with_hint("Child components must be stateless in v0.3; keep state in the root view."),
+                        );
+                    }
+                    let mut allowed_vec: Vec<String> =
+                        comp.params.iter().map(|p| p.name.clone()).collect();
+                    allowed_vec.push("key".to_string());
+                    let mut provided = HashSet::new();
+                    for prop in props {
+                        if let Some(pname) = &prop.name {
+                            if pname == "key" {
+                                continue;
+                            }
+                            if comp.params.iter().any(|p| p.name == *pname) {
+                                provided.insert(pname.clone());
+                            } else {
+                                let pspan = prop.name_span.unwrap_or(prop.span);
+                                let mut diag = Diagnostic::error(
+                                    "E0131",
+                                    "component",
+                                    format!("Component view '{}' has no prop '{}'", tag, pname),
+                                    pspan,
+                                );
+                                if let Some(best) = closest_match(pname, &allowed_vec) {
+                                    diag = diag
+                                        .with_hint(format!("Did you mean prop '{}'?", best))
+                                        .with_fix(
+                                            format!("Replace prop '{}' with '{}'", pname, best),
+                                            pspan,
+                                            best,
+                                        );
+                                } else {
+                                    diag = diag.with_hint(format!(
+                                        "Props for '{}': {}.",
+                                        tag,
+                                        allowed_vec.join(", ")
+                                    ));
+                                }
+                                self.diagnostics.push(diag);
+                            }
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0131",
+                                    "component",
+                                    format!(
+                                        "Component view '{}' requires named props (positional argument not allowed)",
+                                        tag
+                                    ),
+                                    prop.span,
+                                )
+                                .with_hint(format!(
+                                    "Pass props by name, e.g. {}({}: ...).",
+                                    tag,
+                                    comp.params
+                                        .first()
+                                        .map(|p| p.name.as_str())
+                                        .unwrap_or("prop")
+                                )),
+                            );
+                        }
+                    }
+                    for param in &comp.params {
+                        if !provided.contains(&param.name) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0136",
+                                    "component",
+                                    format!(
+                                        "Missing required prop '{}' when rendering component '{}'",
+                                        param.name, tag
+                                    ),
+                                    *span,
+                                )
+                                .with_hint(format!(
+                                    "Pass '{}: <{}>' to {}().",
+                                    param.name,
+                                    param.ty.display(),
+                                    tag
+                                )),
+                            );
+                        }
+                    }
+                    if !children.is_empty() {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0134",
+                                "component",
+                                format!("Component view '{}' does not accept a children block", tag),
+                                *span,
+                            )
+                            .with_hint("Pass data via named props instead of nested children in v0.3."),
+                        );
+                    }
+                    for eff in &comp.uses {
+                        effects.entry(eff.name.clone()).or_insert(*tag_span);
+                    }
+                } else {
+                    let mut candidates: Vec<String> =
+                        UI_COMPONENTS.iter().map(|(t, _)| t.to_string()).collect();
+                    candidates.extend(self.views.keys().cloned());
+                    let mut diag = Diagnostic::error(
+                        "E0130",
+                        "ui",
+                        format!("Unknown UI component '{}'", tag),
+                        *tag_span,
+                    );
+                    if let Some(best) = closest_match(tag, &candidates) {
+                        diag = diag
+                            .with_hint(format!("Did you mean '{}'?", best))
+                            .with_fix(format!("Replace with '{}'", best), *tag_span, best);
+                    } else {
+                        diag = diag.with_hint(
+                            "Use a built-in UI primitive (Page, Column, Row, Card, Button, Text, ...) or a declared 'view'.",
+                        );
+                    }
+                    self.diagnostics.push(diag);
+                }
+
                 for prop in props {
                     self.check_expr(&prop.value, scope, ContextKind::View, state_names, effects);
                 }
@@ -388,9 +912,14 @@ impl<'a> Checker<'a> {
                 }
             }
             UiNode::For {
-                var, iter, body, ..
+                var,
+                iter,
+                body,
+                span,
             } => {
                 self.check_expr(iter, scope, ContextKind::View, state_names, effects);
+                self.check_not_reserved(var, *span);
+                self.check_no_state_shadowing(var, *span);
                 let mut inner_scope = scope.clone();
                 inner_scope.insert(var.clone());
                 for n in body {
@@ -450,8 +979,19 @@ impl<'a> Checker<'a> {
         }
 
         let mut scope = outer_scope.clone();
+        let mut param_declared = HashSet::new();
         for p in &f.params {
+            self.check_not_reserved(&p.name, p.name_span);
+            if !param_declared.insert(p.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate parameter '{}' in function '{}'", p.name, f.name),
+                    p.name_span,
+                ));
+            }
             self.check_type(&p.ty);
+            self.check_no_state_shadowing(&p.name, p.name_span);
             scope.insert(p.name.clone());
         }
         if let Some(ret) = &f.return_type {
@@ -468,7 +1008,25 @@ impl<'a> Checker<'a> {
             self.check_expr(ens, &ens_scope, ctx, &HashSet::new(), &mut used_effects);
         }
 
-        self.check_block(&f.body, &mut scope, ctx, &HashSet::new(), &mut used_effects);
+        let prev_fn_ret = self.current_fn_ret.take();
+        let prev_in_lambda = self.in_lambda;
+        let prev_iife_depth = self.iife_depth;
+        self.current_fn_ret = f.return_type.as_ref().map(|t| t.name.clone());
+        self.in_lambda = false;
+        self.iife_depth = 0;
+
+        self.check_block_with_declared(
+            &f.body,
+            &mut scope,
+            param_declared,
+            ctx,
+            &HashSet::new(),
+            &mut used_effects,
+        );
+
+        self.current_fn_ret = prev_fn_ret;
+        self.in_lambda = prev_in_lambda;
+        self.iife_depth = prev_iife_depth;
 
         let label = match owner {
             Some(o) => format!("function '{}.{}'", o, f.name),
@@ -619,25 +1177,69 @@ impl<'a> Checker<'a> {
         state_names: &HashSet<String>,
         effects: &mut BTreeMap<String, Span>,
     ) {
+        self.check_block_with_declared(block, scope, HashSet::new(), ctx, state_names, effects);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_block_with_declared(
+        &mut self,
+        block: &Block,
+        scope: &mut HashSet<String>,
+        mut block_declared: HashSet<String>,
+        ctx: ContextKind,
+        state_names: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
         let mut local = scope.clone();
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let {
-                    name, ty, value, ..
+                    name,
+                    name_span,
+                    ty,
+                    value,
+                    ..
                 } => {
                     if let Some(t) = ty {
                         self.check_type(t);
                     }
-                    self.check_expr(value, &local, ctx, state_names, effects);
+                    self.check_expr_lowered(value, &local, ctx, state_names, effects);
+                    self.check_not_reserved(name, *name_span);
+                    self.check_no_state_shadowing(name, *name_span);
+                    if !block_declared.insert(name.clone()) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0100",
+                                "semantic",
+                                format!("Variable '{}' is already declared in this scope", name),
+                                *name_span,
+                            )
+                            .with_hint(format!(
+                                "Rename '{}' or declare the first binding with 'let mut' and reassign it.",
+                                name
+                            )),
+                        );
+                    }
                     local.insert(name.clone());
                 }
                 Stmt::Assign { target, value, .. } => {
                     self.check_expr(target, &local, ctx, state_names, effects);
-                    self.check_expr(value, &local, ctx, state_names, effects);
+                    self.check_expr_lowered(value, &local, ctx, state_names, effects);
                 }
-                Stmt::Return { value, .. } => {
+                Stmt::Return { value, span } => {
+                    if self.iife_depth > 0 {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0404",
+                                "control-flow",
+                                "Cannot use 'return' inside an expression-position 'if', 'match', or block",
+                                *span,
+                            )
+                            .with_hint("Bind the 'if'/'match' with 'let' or write it as a statement before using 'return', or use '?' for early propagation."),
+                        );
+                    }
                     if let Some(v) = value {
-                        self.check_expr(v, &local, ctx, state_names, effects);
+                        self.check_expr_lowered(v, &local, ctx, state_names, effects);
                     }
                 }
                 Stmt::Assert { cond, message, .. } => {
@@ -647,16 +1249,426 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Stmt::For {
-                    var, iter, body, ..
+                    var,
+                    iter,
+                    body,
+                    span,
                 } => {
                     self.check_expr(iter, &local, ctx, state_names, effects);
+                    self.check_not_reserved(var, *span);
+                    self.check_no_state_shadowing(var, *span);
                     let mut loop_scope = local.clone();
                     loop_scope.insert(var.clone());
-                    self.check_block(body, &mut loop_scope, ctx, state_names, effects);
+                    let mut loop_declared = HashSet::new();
+                    loop_declared.insert(var.clone());
+                    self.check_block_with_declared(
+                        body,
+                        &mut loop_scope,
+                        loop_declared,
+                        ctx,
+                        state_names,
+                        effects,
+                    );
                 }
                 Stmt::Expr(e) => {
-                    self.check_expr(e, &local, ctx, state_names, effects);
+                    self.check_expr_lowered(e, &local, ctx, state_names, effects);
                 }
+            }
+        }
+    }
+
+    fn check_expr_lowered(
+        &mut self,
+        expr: &Expr,
+        scope: &HashSet<String>,
+        ctx: ContextKind,
+        state_names: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match &expr.kind {
+            ExprKind::Block(blk) => {
+                let mut inner = scope.clone();
+                self.check_block(blk, &mut inner, ctx, state_names, effects);
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                self.check_expr(cond, scope, ctx, state_names, effects);
+                let mut s1 = scope.clone();
+                self.check_block(then_block, &mut s1, ctx, state_names, effects);
+                if let Some(eb) = else_block {
+                    let mut s2 = scope.clone();
+                    self.check_block(eb, &mut s2, ctx, state_names, effects);
+                }
+            }
+            ExprKind::Match { subject, arms } => {
+                self.check_match_arms(expr.span, subject, arms, scope, ctx, state_names, effects, true);
+            }
+            _ => self.check_expr(expr, scope, ctx, state_names, effects),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_match_arms(
+        &mut self,
+        match_span: Span,
+        subject: &Expr,
+        arms: &[MatchArm],
+        scope: &HashSet<String>,
+        ctx: ContextKind,
+        state_names: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+        lowered: bool,
+    ) {
+        self.check_expr(subject, scope, ctx, state_names, effects);
+        let mut has_ok = false;
+        let mut has_err = false;
+        let mut has_some = false;
+        let mut has_none = false;
+        let mut has_wildcard = false;
+        let mut has_literal = false;
+        let mut has_true = false;
+        let mut has_false = false;
+        let mut covered_enums: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+
+        // Build reverse map variant_name -> enum names to detect unqualified enum patterns
+        let mut variant_to_enums: HashMap<String, Vec<String>> = HashMap::new();
+        for (ename, ed) in &self.enums {
+            for v in &ed.variants {
+                variant_to_enums
+                    .entry(v.name.clone())
+                    .or_default()
+                    .push(ename.clone());
+            }
+        }
+
+        if !lowered {
+            self.iife_depth += 1;
+        }
+        for arm in arms {
+            let mut arm_scope = scope.clone();
+            let mut arm_declared = HashSet::new();
+            match &arm.pattern {
+                Pattern::Wildcard(_) => has_wildcard = true,
+                Pattern::None(_) => has_none = true,
+                Pattern::Variant {
+                    tag,
+                    binding,
+                    span,
+                } => {
+                    if tag == "Ok" {
+                        has_ok = true;
+                    } else if tag == "Err" {
+                        has_err = true;
+                    } else if tag == "Some" {
+                        has_some = true;
+                    } else if let Some(en_list) = variant_to_enums.get(tag) {
+                        let mut diag = Diagnostic::error(
+                            "E0124",
+                            "ai-habit",
+                            format!(
+                                "Unqualified enum pattern '{}' must be qualified with its enum name",
+                                tag
+                            ),
+                            *span,
+                        );
+                        if en_list.len() == 1 {
+                            let ename = &en_list[0];
+                            let qual = match binding {
+                                Some(b) => format!("{}.{}({})", ename, tag, b),
+                                None => format!("{}.{}(_)", ename, tag),
+                            };
+                            diag = diag
+                                .with_hint(format!("Write '{}' instead of '{}'.", qual, tag))
+                                .with_fix(format!("Qualify as '{}'", qual), *span, qual);
+                        } else {
+                            diag = diag.with_hint(format!(
+                                "Qualify with the enum name, e.g. '{}.{}'.",
+                                en_list[0], tag
+                            ));
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                    if let Some(b) = binding {
+                        self.check_not_reserved(b, *span);
+                        self.check_no_state_shadowing(b, *span);
+                        arm_scope.insert(b.clone());
+                        arm_declared.insert(b.clone());
+                    }
+                }
+                Pattern::EnumVariant {
+                    enum_name,
+                    variant,
+                    binding,
+                    has_parens,
+                    span,
+                } => {
+                    if let Some(ed) = self.enums.get(enum_name).cloned() {
+                        covered_enums
+                            .entry(enum_name.clone())
+                            .or_default()
+                            .insert(variant.clone());
+                        if let Some(ev) = ed.variants.iter().find(|v| v.name == *variant) {
+                            if ev.payload.is_none() && *has_parens {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "Unit variant '{}.{}' carries no payload and cannot be matched with '(...)'",
+                                            enum_name, variant
+                                        ),
+                                        *span,
+                                    )
+                                    .with_hint(format!("Match '{}.{}' without parentheses.", enum_name, variant)),
+                                );
+                            } else if ev.payload.is_some() && !*has_parens {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "Variant '{}.{}' carries a payload and must be matched with '(x)' or '(_)'",
+                                            enum_name, variant
+                                        ),
+                                        *span,
+                                    )
+                                    .with_hint(format!(
+                                        "Write '{}.{}(value)' or '{}.{}(_)'.",
+                                        enum_name, variant, enum_name, variant
+                                    )),
+                                );
+                            }
+                        } else {
+                            let vnames: Vec<String> =
+                                ed.variants.iter().map(|v| v.name.clone()).collect();
+                            let mut diag = Diagnostic::error(
+                                "E0121",
+                                "semantic",
+                                format!("Enum '{}' has no variant '{}'", enum_name, variant),
+                                *span,
+                            );
+                            if let Some(best) = closest_match(variant, &vnames) {
+                                let replacement = if *has_parens {
+                                    match binding {
+                                        Some(b) => format!("{}.{}({})", enum_name, best, b),
+                                        None => format!("{}.{}(_)", enum_name, best),
+                                    }
+                                } else {
+                                    format!("{}.{}", enum_name, best)
+                                };
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", replacement))
+                                    .with_fix(
+                                        format!("Replace with '{}'", replacement),
+                                        *span,
+                                        replacement,
+                                    );
+                            } else {
+                                diag = diag.with_hint(format!(
+                                    "Valid variants for '{}' are: {}.",
+                                    enum_name,
+                                    vnames.join(", ")
+                                ));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                    } else {
+                        let enames: Vec<String> = self.enums.keys().cloned().collect();
+                        let mut diag = Diagnostic::error(
+                            "E0101",
+                            "type",
+                            format!("Unknown enum '{}' in match pattern", enum_name),
+                            *span,
+                        );
+                        if let Some(best) = closest_match(enum_name, &enames) {
+                            diag = diag.with_hint(format!("Did you mean enum '{}'?", best));
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                    if let Some(b) = binding {
+                        self.check_not_reserved(b, *span);
+                        self.check_no_state_shadowing(b, *span);
+                        arm_scope.insert(b.clone());
+                        arm_declared.insert(b.clone());
+                    }
+                }
+                Pattern::Ident(b, span) => {
+                    if let Some(en_list) = variant_to_enums.get(b) {
+                        let mut diag = Diagnostic::error(
+                            "E0124",
+                            "ai-habit",
+                            format!(
+                                "Unqualified pattern '{}' matches an enum variant — qualify with the enum name",
+                                b
+                            ),
+                            *span,
+                        );
+                        if en_list.len() == 1 {
+                            let qual = format!("{}.{}", en_list[0], b);
+                            diag = diag
+                                .with_hint(format!(
+                                    "Write '{}' to match the enum variant, or use '_' for a catch-all.",
+                                    qual
+                                ))
+                                .with_fix(format!("Qualify as '{}'", qual), *span, qual);
+                        } else {
+                            diag = diag.with_hint(format!(
+                                "Qualify with the enum name, e.g. '{}.{}'.",
+                                en_list[0], b
+                            ));
+                        }
+                        self.diagnostics.push(diag);
+                    } else {
+                        has_wildcard = true;
+                        self.check_not_reserved(b, *span);
+                        self.check_no_state_shadowing(b, *span);
+                        arm_declared.insert(b.clone());
+                    }
+                    arm_scope.insert(b.clone());
+                }
+                Pattern::Int(_, _) | Pattern::Str(_, _) => {
+                    has_literal = true;
+                }
+                Pattern::Bool(v, _) => {
+                    if *v {
+                        has_true = true;
+                    } else {
+                        has_false = true;
+                    }
+                }
+            }
+            if let ExprKind::Block(blk) = &arm.body.kind {
+                self.check_block_with_declared(
+                    blk,
+                    &mut arm_scope,
+                    arm_declared,
+                    ctx,
+                    state_names,
+                    effects,
+                );
+            } else if lowered {
+                self.check_expr_lowered(&arm.body, &arm_scope, ctx, state_names, effects);
+            } else {
+                self.check_expr(&arm.body, &arm_scope, ctx, state_names, effects);
+            }
+        }
+        if !lowered {
+            self.iife_depth -= 1;
+        }
+        if !has_wildcard {
+            for (ename, covered) in &covered_enums {
+                if let Some(ed) = self.enums.get(ename) {
+                    let missing: Vec<String> = ed
+                        .variants
+                        .iter()
+                        .filter(|v| !covered.contains(&v.name))
+                        .map(|v| {
+                            if v.payload.is_some() {
+                                format!("{}.{}(_)", ename, v.name)
+                            } else {
+                                format!("{}.{}", ename, v.name)
+                            }
+                        })
+                        .collect();
+                    if !missing.is_empty() {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0120",
+                                "exhaustiveness",
+                                format!(
+                                    "Non-exhaustive match on enum '{}': missing variant(s) {}",
+                                    ename,
+                                    missing.join(", ")
+                                ),
+                                match_span,
+                            )
+                            .with_hint(format!(
+                                "Add the missing arm(s): {} (or a '_ => ...' catch-all).",
+                                missing.join(", ")
+                            )),
+                        );
+                    }
+                }
+            }
+            if has_ok && !has_err {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Result: missing 'Err(_)' arm",
+                        match_span,
+                    )
+                    .with_hint("Add an 'Err(e) => ...' arm so errors are handled explicitly."),
+                );
+            }
+            if has_err && !has_ok {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Result: missing 'Ok(_)' arm",
+                        match_span,
+                    )
+                    .with_hint("Add an 'Ok(v) => ...' arm."),
+                );
+            }
+            if has_some && !has_none {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Option: missing 'None' arm",
+                        match_span,
+                    )
+                    .with_hint("Add a 'None => ...' arm to handle empty Option values safely."),
+                );
+            }
+            if has_none && !has_some {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Option: missing 'Some(_)' arm",
+                        match_span,
+                    )
+                    .with_hint("Add a 'Some(v) => ...' arm."),
+                );
+            }
+            if has_true && !has_false {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Bool: missing 'false' arm",
+                        match_span,
+                    )
+                    .with_hint("Add a 'false => ...' arm."),
+                );
+            }
+            if has_false && !has_true {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on Bool: missing 'true' arm",
+                        match_span,
+                    )
+                    .with_hint("Add a 'true => ...' arm."),
+                );
+            }
+            if has_literal {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0120",
+                        "exhaustiveness",
+                        "Non-exhaustive match on literal patterns: missing wildcard '_' arm",
+                        match_span,
+                    )
+                    .with_hint("Add a '_ => ...' catch-all arm to handle all other values."),
+                );
             }
         }
     }
@@ -674,7 +1686,15 @@ impl<'a> Checker<'a> {
             ExprKind::Template(parts) => {
                 for p in parts {
                     if let TemplatePart::Expr(e) = p {
+                        let diag_start = self.diagnostics.len();
                         self.check_expr(e, scope, ctx, state_names, effects);
+                        // When a string literal contained escapes, interpolation sub-spans
+                        // fell back to the whole string span; strip fixes to avoid corruption.
+                        if e.span == expr.span {
+                            for d in &mut self.diagnostics[diag_start..] {
+                                d.suggested_fixes.clear();
+                            }
+                        }
                     }
                 }
             }
@@ -682,12 +1702,14 @@ impl<'a> Checker<'a> {
                 let known = scope.contains(name)
                     || BUILTIN_GLOBALS.contains(&name.as_str())
                     || self.models.contains_key(name)
+                    || self.enums.contains_key(name)
                     || self.services.contains_key(name)
                     || self.views.contains_key(name)
                     || self.functions.contains_key(name);
                 if !known {
                     let mut candidates: Vec<String> = scope.iter().cloned().collect();
                     candidates.extend(self.models.keys().cloned());
+                    candidates.extend(self.enums.keys().cloned());
                     candidates.extend(self.services.keys().cloned());
                     candidates.extend(self.functions.keys().cloned());
                     candidates.extend(BUILTIN_GLOBALS.iter().map(|s| s.to_string()));
@@ -740,8 +1762,57 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Field { object, field } => {
                 self.check_expr(object, scope, ctx, state_names, effects);
-                // Check capability access like auth.user or device.camera
+                // Check enum variant access: Enum.Variant
                 if let ExprKind::Ident(root) = &object.kind {
+                    if let Some(ed) = self.enums.get(root).cloned() {
+                        if let Some(ev) = ed.variants.iter().find(|v| v.name == *field) {
+                            if let Some(payload) = &ev.payload {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "Enum variant '{}.{}' requires a payload argument of type '{}'",
+                                            ed.name, ev.name, payload.display()
+                                        ),
+                                        expr.span,
+                                    )
+                                    .with_hint(format!(
+                                        "Construct it with a payload: '{}.{}(...)'.",
+                                        ed.name, ev.name
+                                    )),
+                                );
+                            }
+                        } else {
+                            let vnames: Vec<String> =
+                                ed.variants.iter().map(|v| v.name.clone()).collect();
+                            let mut diag = Diagnostic::error(
+                                "E0121",
+                                "semantic",
+                                format!("Enum '{}' has no variant '{}'", ed.name, field),
+                                expr.span,
+                            );
+                            if let Some(best) = closest_match(field, &vnames) {
+                                let replacement = format!("{}.{}", ed.name, best);
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", replacement))
+                                    .with_fix(
+                                        format!("Replace with '{}'", replacement),
+                                        expr.span,
+                                        replacement,
+                                    );
+                            } else {
+                                diag = diag.with_hint(format!(
+                                    "Valid variants for '{}' are: {}.",
+                                    ed.name,
+                                    vnames.join(", ")
+                                ));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                        return;
+                    }
+                    // Check capability access like auth.user or device.camera
                     if root == "auth" && (field == "user" || field == "admin") {
                         effects
                             .entry(format!("auth.{}", field))
@@ -756,18 +1827,68 @@ impl<'a> Checker<'a> {
                 self.check_expr(index, scope, ctx, state_names, effects);
             }
             ExprKind::Try(inner) => {
+                if self.in_lambda {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0402",
+                            "control-flow",
+                            "Cannot use '?' operator inside a lambda",
+                            expr.span,
+                        )
+                        .with_hint("Handle the Result/Option explicitly with 'match' inside the lambda, or use a 'for' loop in the enclosing function."),
+                    );
+                } else if !matches!(
+                    self.current_fn_ret.as_deref(),
+                    Some("Result") | Some("Option")
+                ) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0401",
+                            "control-flow",
+                            "Cannot use '?' operator in a function that does not return Result or Option",
+                            expr.span,
+                        )
+                        .with_hint("Declare a 'Result<T, String>' or 'Option<T>' return type on the enclosing function, or handle the value with 'match'."),
+                    );
+                }
                 self.check_expr(inner, scope, ctx, state_names, effects);
             }
             ExprKind::Lambda { params, body } => {
                 let mut inner_scope = scope.clone();
+                let mut seen_lp = HashSet::new();
                 for p in params {
+                    self.check_not_reserved(p, expr.span);
+                    if !seen_lp.insert(p.clone()) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0100",
+                            "semantic",
+                            format!("Duplicate lambda parameter '{}'", p),
+                            expr.span,
+                        ));
+                    }
+                    self.check_no_state_shadowing(p, expr.span);
                     inner_scope.insert(p.clone());
                 }
-                self.check_expr(body, &inner_scope, ctx, state_names, effects);
+                let prev_in_lambda = self.in_lambda;
+                let prev_iife = self.iife_depth;
+                let prev_sync = self.sync_only_context;
+                self.in_lambda = true;
+                self.iife_depth = 0;
+                self.sync_only_context = None;
+                if matches!(body.kind, ExprKind::Block(_)) {
+                    self.check_expr_lowered(body, &inner_scope, ctx, state_names, effects);
+                } else {
+                    self.check_expr(body, &inner_scope, ctx, state_names, effects);
+                }
+                self.in_lambda = prev_in_lambda;
+                self.iife_depth = prev_iife;
+                self.sync_only_context = prev_sync;
             }
             ExprKind::Block(blk) => {
+                self.iife_depth += 1;
                 let mut inner = scope.clone();
                 self.check_block(blk, &mut inner, ctx, state_names, effects);
+                self.iife_depth -= 1;
             }
             ExprKind::If {
                 cond,
@@ -775,67 +1896,17 @@ impl<'a> Checker<'a> {
                 else_block,
             } => {
                 self.check_expr(cond, scope, ctx, state_names, effects);
+                self.iife_depth += 1;
                 let mut s1 = scope.clone();
                 self.check_block(then_block, &mut s1, ctx, state_names, effects);
                 if let Some(eb) = else_block {
                     let mut s2 = scope.clone();
                     self.check_block(eb, &mut s2, ctx, state_names, effects);
                 }
+                self.iife_depth -= 1;
             }
             ExprKind::Match { subject, arms } => {
-                self.check_expr(subject, scope, ctx, state_names, effects);
-                let mut has_ok = false;
-                let mut has_err = false;
-                let mut has_some = false;
-                let mut has_none = false;
-                let mut has_wildcard = false;
-                for arm in arms {
-                    let mut arm_scope = scope.clone();
-                    match &arm.pattern {
-                        Pattern::Wildcard(_) => has_wildcard = true,
-                        Pattern::None(_) => has_none = true,
-                        Pattern::Variant {
-                            tag,
-                            binding,
-                            ..
-                        } => {
-                            if tag == "Ok" { has_ok = true; }
-                            if tag == "Err" { has_err = true; }
-                            if tag == "Some" { has_some = true; }
-                            if let Some(b) = binding {
-                                arm_scope.insert(b.clone());
-                            }
-                        }
-                        Pattern::Ident(b, _) => {
-                            has_wildcard = true;
-                            arm_scope.insert(b.clone());
-                        }
-                        _ => {}
-                    }
-                    self.check_expr(&arm.body, &arm_scope, ctx, state_names, effects);
-                }
-                if !has_wildcard && has_ok && !has_err {
-                    self.diagnostics.push(
-                        Diagnostic::warning(
-                            "W0101",
-                            "exhaustiveness",
-                            "Match handles 'Ok(...)' but does not handle 'Err(...)'",
-                            expr.span,
-                        )
-                        .with_hint("Add an 'Err(e) => ...' arm so errors are never silently ignored."),
-                    );
-                }
-                if !has_wildcard && has_some && !has_none {
-                    self.diagnostics.push(
-                        Diagnostic::warning(
-                            "W0101",
-                            "exhaustiveness",
-                            "Match handles 'Some(...)' but does not handle 'None'",
-                            expr.span,
-                        )
-                        .with_hint("Add a 'None => ...' arm to handle empty Option values safely."),
-                    );
-                }
+                self.check_match_arms(expr.span, subject, arms, scope, ctx, state_names, effects, false);
             }
             ExprKind::Call { callee, args } => {
                 for arg in args {
@@ -884,6 +1955,23 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
+                // Calling a view method directly inside synchronous 'derived' or 'render' emits invalid `await`
+                if let Some(sync_ctx) = self.sync_only_context {
+                    if self.current_view_methods.contains(name) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0304",
+                                "boundary",
+                                format!(
+                                    "Cannot call view action '{}' directly inside '{}' (view methods are async)",
+                                    name, sync_ctx
+                                ),
+                                call_span,
+                            )
+                            .with_hint("Use a pure top-level 'fn' for computations, or invoke view methods inside 'on_mount' or an event handler like 'on_click: () => ...'."),
+                        );
+                    }
+                }
                 // Otherwise validate identifier exists (e.g. view method, builtin, lambda)
                 self.check_expr(callee, scope, ctx, state_names, effects);
             }
@@ -926,8 +2014,105 @@ impl<'a> Checker<'a> {
                         return;
                     }
 
+                    // Enum variant constructor or Enum.values()
+                    if let Some(ed) = self.enums.get(root).cloned() {
+                        if field == "values" {
+                            if !args.is_empty() {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        format!(
+                                            "'{}.values()' expects 0 arguments, got {}",
+                                            ed.name,
+                                            args.len()
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!("Call '{}.values()' with no arguments.", ed.name)),
+                                );
+                            }
+                            return;
+                        }
+                        if let Some(ev) = ed.variants.iter().find(|v| v.name == *field) {
+                            if ev.payload.is_none() {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "Unit enum variant '{}.{}' takes no payload arguments",
+                                            ed.name, ev.name
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!("Use '{}.{}' without parentheses.", ed.name, ev.name)),
+                                );
+                            } else if args.len() != 1 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "Enum variant '{}.{}' expects 1 payload argument, got {}",
+                                            ed.name,
+                                            ev.name,
+                                            args.len()
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Pass exactly 1 value: '{}.{}(value)'.",
+                                        ed.name, ev.name
+                                    )),
+                                );
+                            }
+                        } else {
+                            let vnames: Vec<String> =
+                                ed.variants.iter().map(|v| v.name.clone()).collect();
+                            let mut diag = Diagnostic::error(
+                                "E0121",
+                                "semantic",
+                                format!("Enum '{}' has no variant '{}'", ed.name, field),
+                                callee.span,
+                            );
+                            if let Some(best) = closest_match(field, &vnames) {
+                                let replacement = format!("{}.{}", ed.name, best);
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", replacement))
+                                    .with_fix(
+                                        format!("Replace with '{}'", replacement),
+                                        callee.span,
+                                        replacement,
+                                    );
+                            } else {
+                                diag = diag.with_hint(format!(
+                                    "Valid variants for '{}' are: {}.",
+                                    ed.name,
+                                    vnames.join(", ")
+                                ));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                        return;
+                    }
+
                     // Service RPC call: Tasks.create(...)
                     if let Some(service) = self.services.get(root).cloned() {
+                        if let Some(sync_ctx) = self.sync_only_context {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0304",
+                                    "boundary",
+                                    format!(
+                                        "Cannot call backend service '{}.{}' directly inside '{}'",
+                                        service.name, field, sync_ctx
+                                    ),
+                                    call_span,
+                                )
+                                .with_hint("RPC service calls are asynchronous; call them in 'on_mount', a view method ('fn'), or an event handler lambda like 'on_click: () => ...'."),
+                            );
+                        }
                         if let Some(method) = service.methods.iter().find(|m| m.name == *field) {
                             if args.len() != method.params.len() {
                                 self.diagnostics.push(Diagnostic::error(
@@ -1010,14 +2195,17 @@ impl<'a> Checker<'a> {
         for arg in args {
             if let Some(name) = &arg.name {
                 if !model.fields.iter().any(|f| f.name == *name) {
+                    let fspan = arg.name_span.unwrap_or(arg.span);
                     let mut diag = Diagnostic::error(
                         "E0107",
                         "type",
                         format!("Model '{}' has no field '{}'", model.name, name),
-                        arg.span,
+                        fspan,
                     );
                     if let Some(best) = closest_match(name, &field_names) {
-                        diag = diag.with_hint(format!("Did you mean field '{}'?", best));
+                        diag = diag
+                            .with_hint(format!("Did you mean field '{}'?", best))
+                            .with_fix(format!("Replace with '{}'", best), fspan, best);
                     }
                     self.diagnostics.push(diag);
                 } else {
@@ -1062,7 +2250,7 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-fn closest_match(target: &str, candidates: &[String]) -> Option<String> {
+pub(crate) fn closest_match(target: &str, candidates: &[String]) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
     for cand in candidates {
         let dist = levenshtein(target, cand);

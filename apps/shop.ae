@@ -1,6 +1,31 @@
-// Aether Store — Full-Stack Mini E-Commerce Stress Test (.ae)
-// Multi-entity models (Product, CartItem, Order), server-side pricing & coupons,
-// real atomic inventory decrements, idempotent checkout, order history, and inline tests.
+// Aether Store v0.3 — Full-Stack Mini E-Commerce Showcase (.ae)
+// Showcases v0.3 typed enums + exhaustive match, real `?` + `.ok_or()` error propagation,
+// gradual type checking, composable stateless view components, server-side pricing & coupons,
+// atomic inventory decrements, idempotent checkout, and 10 inline tests.
+
+enum Tab {
+  Shop
+  Orders
+}
+
+enum SortOrder {
+  Featured
+  PriceAsc
+  PriceDesc
+}
+
+enum OrderStatus {
+  Confirmed
+  Shipped
+  Cancelled(String)
+}
+
+enum CheckoutState {
+  Idle
+  Submitting
+  Failed(String)
+  Done(String)
+}
 
 model Product {
   id: String
@@ -39,7 +64,7 @@ model Order {
   shipping_cents: Int
   total_cents: Int
   coupon_code: String = ""
-  status: String = "Confirmado"
+  status: OrderStatus = OrderStatus.Confirmed
   created_at: Int = 0
 }
 
@@ -124,6 +149,49 @@ fn default_products() -> List<Product> {
   ]
 }
 
+fn status_label(s: OrderStatus) -> String {
+  match s {
+    OrderStatus.Confirmed => "Confirmado"
+    OrderStatus.Shipped => "Enviado"
+    OrderStatus.Cancelled(reason) => "Cancelado: {reason}"
+  }
+}
+
+fn status_tone(s: OrderStatus) -> String {
+  match s {
+    OrderStatus.Confirmed => "success"
+    OrderStatus.Shipped => "accent"
+    OrderStatus.Cancelled(_) => "danger"
+  }
+}
+
+fn is_submitting(cs: CheckoutState) -> Bool {
+  match cs {
+    CheckoutState.Submitting => true
+    CheckoutState.Idle => false
+    CheckoutState.Failed(_) => false
+    CheckoutState.Done(_) => false
+  }
+}
+
+fn checkout_error_msg(cs: CheckoutState) -> String {
+  match cs {
+    CheckoutState.Failed(msg) => msg
+    CheckoutState.Idle => ""
+    CheckoutState.Submitting => ""
+    CheckoutState.Done(_) => ""
+  }
+}
+
+fn checkout_done_msg(cs: CheckoutState) -> String {
+  match cs {
+    CheckoutState.Done(msg) => msg
+    CheckoutState.Idle => ""
+    CheckoutState.Submitting => ""
+    CheckoutState.Failed(_) => ""
+  }
+}
+
 fn calc_totals(items: List<CartItem>, coupon_raw: String) -> CartTotals {
   let mut item_count = 0
   let mut subtotal = 0
@@ -167,19 +235,18 @@ fn is_valid_coupon(coupon_raw: String) -> Bool {
   code == "" || code == "AETHER10" || code == "AETHER20" || code == "ENVIOGRATIS"
 }
 
-fn filter_products(products: List<Product>, category: String, query: String, sort: String) -> List<Product> {
+fn filter_products(products: List<Product>, category: String, query: String, sort: SortOrder) -> List<Product> {
   let q = query.trim().toLowerCase()
   let filtered = products.filter((p) => {
     let cat_ok = category == "Todo" || p.category == category
     let q_ok = len(q) == 0 || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)
     cat_ok && q_ok
   })
-  if sort == "Menor precio" {
-    return filtered.sorted((a, b) => a.price_cents - b.price_cents)
-  } else if sort == "Mayor precio" {
-    return filtered.sorted((a, b) => b.price_cents - a.price_cents)
+  match sort {
+    SortOrder.Featured => filtered
+    SortOrder.PriceAsc => filtered.sorted((a, b) => a.price_cents - b.price_cents)
+    SortOrder.PriceDesc => filtered.sorted((a, b) => b.price_cents - a.price_cents)
   }
-  filtered
 }
 
 fn badge_tone(badge: String) -> String {
@@ -223,6 +290,53 @@ fn update_cart_qty(items: List<CartItem>, product_id: String, delta: Int) -> Lis
     .filter((i) => i.qty > 0)
 }
 
+// ---- Shared customer validation & server-only stock verification ----
+
+fn validate_customer(name: String, email: String) -> Result<Bool, String> {
+  let clean_name = name.trim()
+  let clean_email = email.trim().toLowerCase()
+  if len(clean_name) < 2 {
+    return err("Escribe tu nombre completo para confirmar el pedido.")
+  }
+  if !clean_email.includes("@") || !clean_email.includes(".") {
+    return err("Ingresa un correo electrónico válido.")
+  }
+  ok(true)
+}
+
+fn merge_cart_items(items: List<CartItem>) -> Result<List<CartItem>, String> {
+  let mut merged: List<CartItem> = []
+  for req in items {
+    if req.qty < 1 {
+      return err("Cantidad inválida en el carrito.")
+    }
+    let already = merged.some((m) => m.product_id == req.product_id)
+    if already {
+      merged = merged.map((m) => if m.product_id == req.product_id { m.with(qty: m.qty + req.qty) } else { m })
+    } else {
+      merged.push(req)
+    }
+  }
+  ok(merged)
+}
+
+// Server-only helper (uses [db.read]): stripped from Web and Mobile bundles automatically
+fn verify_line(req: CartItem) -> Result<CartItem, String> uses [db.read] {
+  if req.qty < 1 {
+    return err("Cantidad inválida en el carrito.")
+  }
+  let prod = db.find("Product", req.product_id).ok_or("Producto no encontrado: {req.name}")?
+  if prod.stock < req.qty {
+    return err("Stock insuficiente para {prod.name} (disponibles: {prod.stock}).")
+  }
+  ok(CartItem(
+    product_id: prod.id,
+    name: prod.name,
+    unit_price_cents: prod.price_cents,
+    qty: req.qty
+  ))
+}
+
 service Store {
   fn catalog() -> Result<List<Product>, String> uses [db.read, db.write, net] {
     let existing = db.all("Product")
@@ -253,14 +367,7 @@ service Store {
       None => {}
     }
 
-    let clean_name = customer_name.trim()
-    let clean_email = customer_email.trim().toLowerCase()
-    if len(clean_name) < 2 {
-      return err("Escribe tu nombre completo para confirmar el pedido.")
-    }
-    if !clean_email.includes("@") || !clean_email.includes(".") {
-      return err("Ingresa un correo electrónico válido.")
-    }
+    validate_customer(customer_name, customer_email)?
     if len(items) == 0 {
       return err("Tu carrito está vacío.")
     }
@@ -268,56 +375,36 @@ service Store {
       return err("Cupón no válido. Prueba AETHER10, AETHER20 o ENVIOGRATIS.")
     }
 
-    // Verify stock and build authoritative server-side line items
+    let consolidated = merge_cart_items(items)?
     let mut verified_items: List<CartItem> = []
     let mut summary_text = ""
-    for req in items {
-      if req.qty < 1 {
-        return err("Cantidad inválida en el carrito.")
-      }
-      match db.find("Product", req.product_id) {
-        None => return err("Producto no encontrado: {req.name}")
-        Some(prod) => {
-          if prod.stock < req.qty {
-            return err("Stock insuficiente para {prod.name} (disponibles: {prod.stock}).")
-          }
-          verified_items.push(CartItem(
-            product_id: prod.id,
-            name: prod.name,
-            unit_price_cents: prod.price_cents,
-            qty: req.qty
-          ))
-          if len(summary_text) > 0 {
-            summary_text = "{summary_text}, {req.qty}× {prod.name}"
-          } else {
-            summary_text = "{req.qty}× {prod.name}"
-          }
-        }
+    for req in consolidated {
+      let line = verify_line(req)?
+      verified_items.push(line)
+      if len(summary_text) > 0 {
+        summary_text = "{summary_text}, {line.qty}× {line.name}"
+      } else {
+        summary_text = "{line.qty}× {line.name}"
       }
     }
 
-    // Deduct stock using clean .with() immutable update!
     for line in verified_items {
-      match db.find("Product", line.product_id) {
-        Some(prod) => {
-          db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
-        }
-        None => {}
-      }
+      let prod = db.find("Product", line.product_id).ok_or("Producto no encontrado: {line.name}")?
+      db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
     }
 
     let totals = calc_totals(verified_items, coupon_code)
     let order = Order(
       id: safe_id,
-      customer_name: clean_name,
-      customer_email: clean_email,
+      customer_name: customer_name.trim(),
+      customer_email: customer_email.trim().toLowerCase(),
       items_summary: summary_text,
       subtotal_cents: totals.subtotal_cents,
       discount_cents: totals.discount_cents,
       shipping_cents: totals.shipping_cents,
       total_cents: totals.total_cents,
       coupon_code: coupon_code.trim().toUpperCase(),
-      status: "Confirmado",
+      status: OrderStatus.Confirmed,
       created_at: now()
     )
     db.insert("Order", order)
@@ -335,15 +422,124 @@ service Store {
   }
 }
 
+// ---- Composable Stateless View Components (v0.3) ----
+
+view ProductCard(product: Product, disabled: Bool, on_add: Action) uses [ui] {
+  render {
+    Card(padding: 14, variant: "product") {
+      Column(gap: 10, padding: 0) {
+        Image(src: product.image_url, alt: product.name, height: 136)
+        Row(gap: 6, align: "center", justify: "between", compact: "wrap") {
+          Badge(text: product.category, tone: "neutral")
+          if product.badge != "" {
+            Badge(text: product.badge, tone: badge_tone(product.badge))
+          }
+        }
+        Column(gap: 4, padding: 0) {
+          Text(product.name)
+          Subheading(product.description)
+        }
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Column(gap: 2, padding: 0) {
+            Price(cents: product.price_cents, size: "lg")
+            if product.stock > 0 {
+              Subheading("Stock: {product.stock}")
+            } else {
+              Badge(text: "Agotado", tone: "danger")
+            }
+          }
+          Button(
+            label: if product.stock == 0 { "Agotado" } else { "+ Agregar" },
+            variant: "primary",
+            size: "sm",
+            disabled: product.stock == 0 || disabled,
+            control_id: "add-{product.id}",
+            on_click: on_add
+          )
+        }
+      }
+    }
+  }
+}
+
+view CartLine(item: CartItem, disabled: Bool, on_dec: Action, on_inc: Action) uses [ui] {
+  render {
+    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+      Column(gap: 2, padding: 0) {
+        Text(item.name)
+        Price(cents: item.unit_price_cents * item.qty, size: "sm")
+      }
+      Row(gap: 4, align: "center", justify: "end", compact: "keep") {
+        Button(label: "−", variant: "secondary", size: "sm", disabled: disabled, on_click: on_dec)
+        Text("{item.qty}")
+        Button(label: "+", variant: "secondary", size: "sm", disabled: disabled, on_click: on_inc)
+      }
+    }
+  }
+}
+
+view OrderRow(order: Order) uses [ui] {
+  render {
+    Card(padding: 16, variant: "item") {
+      Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
+        Column(gap: 4, padding: 0) {
+          Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
+            Text(order.id)
+            Badge(text: status_label(order.status), tone: status_tone(order.status))
+            if order.coupon_code != "" {
+              Badge(text: order.coupon_code, tone: "accent")
+            }
+          }
+          Text(order.items_summary, muted: true)
+          Subheading("{order.customer_name} · {order.customer_email}")
+        }
+        Price(cents: order.total_cents, size: "lg")
+      }
+    }
+  }
+}
+
+view TotalsPanel(totals: CartTotals) uses [ui] {
+  render {
+    Column(gap: 6, padding: 0) {
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Subheading("Subtotal")
+        Price(cents: totals.subtotal_cents, size: "sm")
+      }
+      if totals.discount_cents > 0 {
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Subheading("Descuento")
+          Badge(text: "-${(totals.discount_cents / 100).toFixed(2)}", tone: "success")
+        }
+      }
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Subheading("Envío")
+        if totals.shipping_cents == 0 {
+          Badge(text: "Gratis", tone: "success")
+        } else {
+          Price(cents: totals.shipping_cents, size: "sm")
+        }
+      }
+      Divider()
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Text("Total")
+        Price(cents: totals.total_cents, size: "lg")
+      }
+    }
+  }
+}
+
+// ---- Root Application View ----
+
 view ShopApp() uses [ui, net] {
   state products: List<Product> = []
   state orders: List<Order> = []
   state cart: List<CartItem> = []
-  state active_tab: String = "Tienda"
+  state active_tab: Tab = Tab.Shop
 
   state category_filter: String = "Todo"
   state search_query: String = ""
-  state sort_order: String = "Destacados"
+  state sort_order: SortOrder = SortOrder.Featured
 
   state coupon_input: String = ""
   state applied_coupon: String = ""
@@ -351,13 +547,14 @@ view ShopApp() uses [ui, net] {
 
   state customer_name: String = ""
   state customer_email: String = ""
-  state checkout_error: String = ""
-  state last_order_msg: String = ""
-  state busy: Bool = false
+  state checkout_state: CheckoutState = CheckoutState.Idle
 
   derived visible_products = filter_products(products, category_filter, search_query, sort_order)
   derived totals = calc_totals(cart, applied_coupon)
   derived order_count = len(orders)
+  derived busy = is_submitting(checkout_state)
+  derived checkout_error = checkout_error_msg(checkout_state)
+  derived last_order_msg = checkout_done_msg(checkout_state)
 
   on_mount {
     load_store()
@@ -367,26 +564,26 @@ view ShopApp() uses [ui, net] {
     if busy {
       return
     }
-    busy = true
+    checkout_state = CheckoutState.Submitting
+    let mut load_err = ""
     match Store.catalog() {
       Ok(items) => { products = items }
-      Err(msg) => { checkout_error = msg }
+      Err(msg) => { load_err = msg }
     }
     match Store.orders() {
       Ok(list) => { orders = list }
       Err(_) => {}
     }
-    busy = false
+    checkout_state = if load_err != "" { CheckoutState.Failed(load_err) } else { CheckoutState.Idle }
   }
 
   fn add_to_cart(product: Product) uses [ui] {
     let in_cart = cart_qty_for(cart, product.id)
     if in_cart >= product.stock {
-      checkout_error = "No quedan más unidades disponibles de {product.name}."
+      checkout_state = CheckoutState.Failed("No quedan más unidades disponibles de {product.name}.")
       return
     }
-    checkout_error = ""
-    last_order_msg = ""
+    checkout_state = CheckoutState.Idle
     cart = add_or_inc_cart(cart, product)
     ui.burst("add-{product.id}", "+1")
     ui.pulse("cart-count-badge")
@@ -401,16 +598,16 @@ view ShopApp() uses [ui, net] {
       }
     }
     if cart_qty_for(cart, product_id) >= max_stock {
-      checkout_error = "Alcanzaste el stock máximo disponible."
+      checkout_state = CheckoutState.Failed("Alcanzaste el stock máximo disponible.")
       return
     }
-    checkout_error = ""
+    checkout_state = CheckoutState.Idle
     cart = update_cart_qty(cart, product_id, 1)
     ui.pulse("cart-count-badge")
   }
 
   fn dec_cart_item(product_id: String) uses [ui] {
-    checkout_error = ""
+    checkout_state = CheckoutState.Idle
     cart = update_cart_qty(cart, product_id, -1)
     ui.pulse("cart-count-badge")
   }
@@ -441,9 +638,7 @@ view ShopApp() uses [ui, net] {
     if busy {
       return
     }
-    busy = true
-    checkout_error = ""
-    last_order_msg = ""
+    checkout_state = CheckoutState.Submitting
 
     let order_id = "ORD-{uid()}"
     match Store.checkout(order_id, customer_name, customer_email, applied_coupon, cart) {
@@ -452,7 +647,7 @@ view ShopApp() uses [ui, net] {
         applied_coupon = ""
         coupon_input = ""
         coupon_error = ""
-        last_order_msg = "✦ Pedido {order.id} confirmado para {order.customer_name}."
+        checkout_state = CheckoutState.Done("✦ Pedido {order.id} confirmado para {order.customer_name}.")
         ui.celebrate()
         ui.toast("¡Compra confirmada! Pedido {order.id}")
         ui.pulse("tab-orders")
@@ -464,11 +659,9 @@ view ShopApp() uses [ui, net] {
           Ok(list) => { orders = list }
           Err(_) => {}
         }
-        busy = false
       }
       Err(msg) => {
-        checkout_error = msg
-        busy = false
+        checkout_state = CheckoutState.Failed(msg)
       }
     }
   }
@@ -477,19 +670,19 @@ view ShopApp() uses [ui, net] {
     if busy {
       return
     }
-    busy = true
+    checkout_state = CheckoutState.Submitting
     match Store.restock_demo() {
       Ok(items) => {
         products = items
+        checkout_state = CheckoutState.Idle
         ui.toast("Inventario repuesto al 100%")
       }
-      Err(msg) => { checkout_error = msg }
+      Err(msg) => { checkout_state = CheckoutState.Failed(msg) }
     }
-    busy = false
   }
 
-  fn set_tab(tab: String) {
-    active_tab = tab
+  fn set_tab(next_tab: Tab) {
+    active_tab = next_tab
   }
 
   fn set_category(cat: String) {
@@ -501,72 +694,31 @@ view ShopApp() uses [ui, net] {
       Column(gap: 20, padding: 0) {
         Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
           Column(gap: 2, padding: 0) {
-            Subheading("Aether Store · Full-Stack .ae")
+            Subheading("Aether Store · Full-Stack .ae v0.3")
             Heading("Catálogo minimalista")
           }
           Row(gap: 8, align: "center", justify: "end", compact: "wrap") {
-            Button(
-              label: "Tienda",
-              variant: "ghost",
-              active: active_tab == "Tienda",
-              control_id: "tab-store",
-              on_click: () => set_tab("Tienda")
-            )
-            Button(
-              label: "Pedidos ({order_count})",
-              variant: "ghost",
-              active: active_tab == "Pedidos",
-              control_id: "tab-orders",
-              on_click: () => set_tab("Pedidos")
-            )
-            Button(
-              label: "Reponer stock",
-              variant: "secondary",
-              size: "sm",
-              disabled: busy,
-              on_click: reset_inventory
-            )
+            Button(label: "Tienda", variant: "ghost", active: active_tab == Tab.Shop, control_id: "tab-store", on_click: () => set_tab(Tab.Shop))
+            Button(label: "Pedidos ({order_count})", variant: "ghost", active: active_tab == Tab.Orders, control_id: "tab-orders", on_click: () => set_tab(Tab.Orders))
+            Button(label: "Reponer stock", variant: "secondary", size: "sm", disabled: busy, on_click: reset_inventory)
           }
         }
 
         if last_order_msg != "" {
           Banner(tone: "success", text: last_order_msg) {
-            Button(
-              label: "Ver pedidos",
-              variant: "secondary",
-              size: "sm",
-              on_click: () => set_tab("Pedidos")
-            )
+            Button(label: "Ver pedidos", variant: "secondary", size: "sm", on_click: () => set_tab(Tab.Orders))
           }
         }
 
-        if active_tab == "Pedidos" {
+        if active_tab == Tab.Orders {
           if len(orders) == 0 {
-            EmptyState(
-              title: "Aún no hay pedidos",
-              subtitle: "Agrega productos al carrito y completa una compra para ver tu recibo aquí"
-            ) {
-              Button(label: "Ir a la tienda", variant: "primary", on_click: () => set_tab("Tienda"))
+            EmptyState(title: "Aún no hay pedidos", subtitle: "Agrega productos al carrito y completa una compra para ver tu recibo aquí") {
+              Button(label: "Ir a la tienda", variant: "primary", on_click: () => set_tab(Tab.Shop))
             }
           } else {
             Card(padding: 0, variant: "list") {
               for ord in orders {
-                Card(padding: 16, variant: "item", key: ord.id) {
-                  Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
-                    Column(gap: 4, padding: 0) {
-                      Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
-                        Text(ord.id)
-                        Badge(text: ord.status, tone: "success")
-                        if ord.coupon_code != "" {
-                          Badge(text: ord.coupon_code, tone: "accent")
-                        }
-                      }
-                      Text(ord.items_summary, muted: true)
-                      Subheading("{ord.customer_name} · {ord.customer_email}")
-                    }
-                    Price(cents: ord.total_cents, size: "lg")
-                  }
-                }
+                OrderRow(order: ord, key: ord.id)
               }
             }
           }
@@ -582,48 +734,15 @@ view ShopApp() uses [ui, net] {
                 }
                 Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
                   Input(value: bind search_query, placeholder: "Buscar producto...", label: "Buscar producto", grow: true)
-                  Select(value: bind sort_order, options: ["Destacados", "Menor precio", "Mayor precio"], label: "Ordenar catálogo")
+                  Select(value: bind sort_order, options: SortOrder.values(), label: "Ordenar catálogo")
                 }
               }
-
               if len(visible_products) == 0 {
                 EmptyState(title: "Sin productos", subtitle: "Prueba otra búsqueda o categoría")
               } else {
                 Grid(columns: 2, gap: 14) {
                   for product in visible_products {
-                    Card(padding: 14, variant: "product", key: product.id) {
-                      Column(gap: 10, padding: 0) {
-                        Image(src: product.image_url, alt: product.name, height: 136)
-                        Row(gap: 6, align: "center", justify: "between", compact: "wrap") {
-                          Badge(text: product.category, tone: "neutral")
-                          if product.badge != "" {
-                            Badge(text: product.badge, tone: badge_tone(product.badge))
-                          }
-                        }
-                        Column(gap: 4, padding: 0) {
-                          Text(product.name)
-                          Subheading(product.description)
-                        }
-                        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                          Column(gap: 2, padding: 0) {
-                            Price(cents: product.price_cents, size: "lg")
-                            if product.stock > 0 {
-                              Subheading("Stock: {product.stock}")
-                            } else {
-                              Badge(text: "Agotado", tone: "danger")
-                            }
-                          }
-                          Button(
-                            label: if product.stock == 0 { "Agotado" } else { "+ Agregar" },
-                            variant: "primary",
-                            size: "sm",
-                            disabled: product.stock == 0 || busy,
-                            control_id: "add-{product.id}",
-                            on_click: () => add_to_cart(product)
-                          )
-                        }
-                      }
-                    }
+                    ProductCard(product: product, disabled: busy, on_add: () => add_to_cart(product), key: product.id)
                   }
                 }
               }
@@ -635,52 +754,24 @@ view ShopApp() uses [ui, net] {
                   Text("Tu carrito")
                   Badge(text: "{totals.item_count} art.", tone: "accent", control_id: "cart-count-badge")
                 }
-
                 if totals.subtotal_cents > 0 {
                   if totals.shipping_cents == 0 {
                     ProgressBar(value: 15000, max: 15000, label: "✦ ¡Envío gratis desbloqueado!")
                   } else {
-                    ProgressBar(
-                      value: totals.subtotal_cents,
-                      max: 15000,
-                      label: "Faltan ${((15000 - totals.subtotal_cents) / 100).toFixed(2)} para envío gratis"
-                    )
+                    ProgressBar(value: totals.subtotal_cents, max: 15000, label: "Faltan ${((15000 - totals.subtotal_cents) / 100).toFixed(2)} para envío gratis")
                   }
                 }
-
                 if len(cart) == 0 {
-                  EmptyState(
-                    title: "Carrito vacío",
-                    subtitle: "Envío gratis a partir de $150 o usando el cupón ENVIOGRATIS"
-                  )
+                  EmptyState(title: "Carrito vacío", subtitle: "Envío gratis a partir de $150 o usando el cupón ENVIOGRATIS")
                 } else {
                   Column(gap: 10, padding: 0) {
                     for item in cart {
-                      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                        Column(gap: 2, padding: 0) {
-                          Text(item.name)
-                          Price(cents: item.unit_price_cents * item.qty, size: "sm")
-                        }
-                        Row(gap: 4, align: "center", justify: "end", compact: "keep") {
-                          Button(label: "−", variant: "secondary", size: "sm", disabled: busy, on_click: () => dec_cart_item(item.product_id))
-                          Text("{item.qty}")
-                          Button(label: "+", variant: "secondary", size: "sm", disabled: busy, on_click: () => inc_cart_item(item.product_id))
-                        }
-                      }
+                      CartLine(item: item, disabled: busy, on_dec: () => dec_cart_item(item.product_id), on_inc: () => inc_cart_item(item.product_id), key: item.product_id)
                     }
                   }
-
                   Divider()
-
                   Row(gap: 6, align: "center", justify: "between", compact: "keep") {
-                    Input(
-                      value: bind coupon_input,
-                      placeholder: "Cupón (AETHER10)",
-                      label: "Código de cupón",
-                      control_id: "coupon-input",
-                      grow: true,
-                      on_submit: apply_coupon
-                    )
+                    Input(value: bind coupon_input, placeholder: "Cupón (AETHER10)", label: "Código de cupón", control_id: "coupon-input", grow: true, on_submit: apply_coupon)
                     Button(label: "Aplicar", variant: "secondary", size: "sm", control_id: "apply-coupon", on_click: apply_coupon)
                   }
                   Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
@@ -693,35 +784,8 @@ view ShopApp() uses [ui, net] {
                   if totals.coupon_label != "" {
                     Banner(tone: "info", text: "Cupón activo: {totals.coupon_label}")
                   }
-
-                  Column(gap: 6, padding: 0) {
-                    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                      Subheading("Subtotal")
-                      Price(cents: totals.subtotal_cents, size: "sm")
-                    }
-                    if totals.discount_cents > 0 {
-                      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                        Subheading("Descuento")
-                        Badge(text: "-${(totals.discount_cents / 100).toFixed(2)}", tone: "success")
-                      }
-                    }
-                    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                      Subheading("Envío")
-                      if totals.shipping_cents == 0 {
-                        Badge(text: "Gratis", tone: "success")
-                      } else {
-                        Price(cents: totals.shipping_cents, size: "sm")
-                      }
-                    }
-                    Divider()
-                    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                      Text("Total")
-                      Price(cents: totals.total_cents, size: "lg")
-                    }
-                  }
-
+                  TotalsPanel(totals: totals)
                   Divider()
-
                   Column(gap: 8, padding: 0) {
                     Subheading("Datos de entrega")
                     Input(value: bind customer_name, placeholder: "Tu nombre", label: "Nombre completo", control_id: "checkout-name", grow: true)
@@ -729,13 +793,7 @@ view ShopApp() uses [ui, net] {
                     if checkout_error != "" {
                       Banner(tone: "error", text: checkout_error)
                     }
-                    Button(
-                      label: if busy { "Procesando…" } else { "Confirmar pedido" },
-                      variant: "primary",
-                      disabled: busy,
-                      control_id: "checkout-btn",
-                      on_click: place_order
-                    )
+                    Button(label: if busy { "Procesando…" } else { "Confirmar pedido" }, variant: "primary", disabled: busy, control_id: "checkout-btn", on_click: place_order)
                   }
                 }
               }
@@ -749,7 +807,7 @@ view ShopApp() uses [ui, net] {
 
 route "/" -> ShopApp
 
-// ---- Inline Tests (Backend Pricing, Coupons, Stock & Idempotent Checkout) ----
+// ---- Inline Tests (Pricing, Coupons, Stock, Idempotency, `?`, Enums) ----
 
 test "catalog siembra 6 productos iniciales" {
   let items = Store.catalog().unwrap()
@@ -799,6 +857,7 @@ test "checkout descuenta stock atómicamente con .with() y guarda recibo" {
   assert ord.subtotal_cents == 29000
   assert ord.discount_cents == 2900
   assert ord.total_cents == 26100
+  assert ord.status == OrderStatus.Confirmed
   assert len(Store.orders().unwrap()) == 1
 
   let updated = Store.catalog().unwrap().filter((p) => p.id == "p-desk-1")[0]
@@ -814,4 +873,71 @@ test "checkout es idempotente por order_id y no descuenta stock dos veces" {
   assert len(Store.orders().unwrap()) == 1
   let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
   assert prod.stock == 2
+}
+
+test "checkout propaga error exacto Producto no encontrado via ?" {
+  Store.catalog()
+  let missing = [CartItem(product_id: "p-ghost", name: "Fantasma", unit_price_cents: 1000, qty: 1)]
+  let res = Store.checkout("ord-missing", "Ana López", "ana@mail.com", "", missing)
+  assert res.is_err()
+  let msg = match res {
+    Ok(_) => ""
+    Err(e) => e
+  }
+  assert msg == "Producto no encontrado: Fantasma"
+}
+
+test "OrderStatus hace round-trip en DB con variante unitaria y con payload" {
+  let o1 = Order(
+    id: "ord-st-1",
+    customer_name: "Ana",
+    customer_email: "ana@mail.com",
+    items_summary: "1× Taza",
+    subtotal_cents: 3200,
+    discount_cents: 0,
+    shipping_cents: 900,
+    total_cents: 4100,
+    status: OrderStatus.Confirmed,
+    created_at: 1
+  )
+  let o2 = Order(
+    id: "ord-st-2",
+    customer_name: "Luis",
+    customer_email: "luis@mail.com",
+    items_summary: "1× Teclado",
+    subtotal_cents: 14500,
+    discount_cents: 0,
+    shipping_cents: 900,
+    total_cents: 15400,
+    status: OrderStatus.Cancelled("Cliente cambió de dirección"),
+    created_at: 2
+  )
+  db.insert("Order", o1)
+  db.insert("Order", o2)
+
+  let loaded1 = db.find("Order", "ord-st-1").unwrap()
+  let loaded2 = db.find("Order", "ord-st-2").unwrap()
+  assert loaded1.status == OrderStatus.Confirmed
+  assert status_label(loaded2.status) == "Cancelado: Cliente cambió de dirección"
+}
+
+test "status_label cubre las 3 variantes de OrderStatus" {
+  assert status_label(OrderStatus.Confirmed) == "Confirmado"
+  assert status_label(OrderStatus.Shipped) == "Enviado"
+  assert status_label(OrderStatus.Cancelled("Sin stock")) == "Cancelado: Sin stock"
+  assert status_tone(OrderStatus.Confirmed) == "success"
+  assert status_tone(OrderStatus.Shipped) == "accent"
+  assert status_tone(OrderStatus.Cancelled("x")) == "danger"
+}
+
+test "checkout rechaza sobreventa cuando el mismo producto aparece en dos líneas" {
+  Store.catalog()
+  let dup_lines = [
+    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2),
+    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2)
+  ]
+  let res = Store.checkout("ord-dup-over", "Ana López", "ana@mail.com", "", dup_lines)
+  assert res.is_err()
+  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
+  assert prod.stock == 3
 }
