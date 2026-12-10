@@ -1,0 +1,9 @@
+[package]
+name = "aether"
+version = "0.1.0"
+edition = "2021"
+description = "Aether — AI-agent-first full-stack programming language for Backend, Web, and Mobile"
+
+[[bin]]
+name = "aether"
+path = "src/main.rs"

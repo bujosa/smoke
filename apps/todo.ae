@@ -1,0 +1,283 @@
+model Todo {
+  id: String
+  title: String where len(title) >= 1
+  priority: String = "Media"
+  done: Bool = false
+}
+
+fn priority_tone(priority: String) -> String {
+  if priority == "Alta" {
+    return "danger"
+  } else if priority == "Media" {
+    return "warning"
+  } else {
+    return "success"
+  }
+}
+
+fn matches_todo(todo: Todo, filter: String, query: String) -> Bool {
+  if filter == "pending" && todo.done {
+    return false
+  }
+  if filter == "completed" && !todo.done {
+    return false
+  }
+  let q = query.trim().toLowerCase()
+  if len(q) == 0 {
+    return true
+  }
+  todo.title.toLowerCase().includes(q)
+}
+
+service Todos {
+  fn list() -> List<Todo> uses [db.read, net] {
+    db.all("Todo")
+  }
+
+  fn create(title: String, priority: String) -> Result<Todo, String>
+    uses [db.write, net]
+    requires len(title.trim()) > 0
+  {
+    let clean_title = title.trim()
+    let mut clean_priority = "Media"
+    if priority == "Alta" || priority == "Media" || priority == "Baja" {
+      clean_priority = priority
+    }
+    let todo = Todo(
+      id: uid(),
+      title: clean_title,
+      priority: clean_priority,
+      done: false
+    )
+    db.insert("Todo", todo)
+    ok(todo)
+  }
+
+  fn toggle(id: String) -> Result<Todo, String> uses [db.read, db.write, net] {
+    match db.find("Todo", id) {
+      Some(existing) => {
+        let updated = Todo(
+          id: existing.id,
+          title: existing.title,
+          priority: existing.priority,
+          done: !existing.done
+        )
+        db.update("Todo", id, updated)
+        ok(updated)
+      }
+      None => err("Tarea no encontrada")
+    }
+  }
+
+  fn remove(id: String) -> Bool uses [db.write, net] {
+    db.delete("Todo", id)
+  }
+
+  fn clear_completed() -> Int uses [db.read, db.write, net] {
+    let items = db.all("Todo")
+    let mut removed = 0
+    for item in items {
+      if item.done {
+        db.delete("Todo", item.id)
+        removed = removed + 1
+      }
+    }
+    removed
+  }
+}
+
+view TodoApp() uses [ui, net] {
+  state todos: List<Todo> = []
+  state new_title: String = ""
+  state new_priority: String = "Media"
+  state active_filter: String = "all"
+  state search_query: String = ""
+  state error_msg: String = ""
+
+  derived total_count = len(todos)
+  derived completed_count = len(todos.filter((t) => t.done))
+  derived pending_count = total_count - completed_count
+  derived filtered_todos = todos.filter((t) => matches_todo(t, active_filter, search_query))
+
+  on_mount {
+    todos = Todos.list()
+  }
+
+  fn add_todo() uses [net] {
+    match Todos.create(new_title, new_priority) {
+      Ok(created) => {
+        todos = Todos.list()
+        new_title = ""
+        error_msg = ""
+      }
+      Err(reason) => {
+        error_msg = "El título no puede estar vacío ({reason})"
+      }
+    }
+  }
+
+  fn toggle_todo(id: String) uses [net] {
+    match Todos.toggle(id) {
+      Ok(updated) => {
+        todos = Todos.list()
+        error_msg = ""
+      }
+      Err(reason) => {
+        error_msg = "No se pudo actualizar la tarea: {reason}"
+      }
+    }
+  }
+
+  fn remove_todo(id: String) uses [net] {
+    Todos.remove(id)
+    todos = Todos.list()
+  }
+
+  fn clear_completed_todos() uses [net] {
+    Todos.clear_completed()
+    todos = Todos.list()
+  }
+
+  fn set_filter(next: String) {
+    active_filter = next
+  }
+
+  render {
+    Page(title: "Aether Todo") {
+      Column(gap: 16, padding: 24) {
+        Column(gap: 4, padding: 0) {
+          Heading("Aether Todo")
+          Subheading("Backend + Web + Mobile desde un solo archivo .ae")
+        }
+
+        Row(gap: 12, align: "center", justify: "between") {
+          Stat(label: "Total", value: total_count)
+          Stat(label: "Pendientes", value: pending_count)
+          Stat(label: "Completadas", value: completed_count)
+        }
+
+        Card(padding: 16) {
+          Column(gap: 12, padding: 0) {
+            Row(gap: 8, align: "center", justify: "between") {
+              Input(value: bind new_title, placeholder: "¿Qué necesitas hacer hoy?", on_submit: add_todo)
+              Select(value: bind new_priority, options: ["Alta", "Media", "Baja"])
+              Button(label: "Agregar", variant: "primary", on_click: add_todo)
+            }
+
+            if error_msg != "" {
+              Banner(tone: "error", text: error_msg)
+            }
+          }
+        }
+
+        Row(gap: 8, align: "center", justify: "between") {
+          Row(gap: 8, align: "center", justify: "start") {
+            Button(label: "Todas", variant: "ghost", active: active_filter == "all", on_click: () => set_filter("all"))
+            Button(label: "Pendientes", variant: "ghost", active: active_filter == "pending", on_click: () => set_filter("pending"))
+            Button(label: "Completadas", variant: "ghost", active: active_filter == "completed", on_click: () => set_filter("completed"))
+          }
+
+          Row(gap: 8, align: "center", justify: "end") {
+            Input(value: bind search_query, placeholder: "Buscar tareas...")
+            if completed_count > 0 {
+              Button(label: "Limpiar completadas", variant: "danger", on_click: clear_completed_todos)
+            }
+          }
+        }
+
+        Divider()
+
+        if len(filtered_todos) == 0 {
+          EmptyState(
+            title: "Sin tareas",
+            subtitle: "Agrega tu primera tarea arriba o ajusta los filtros"
+          )
+        } else {
+          Column(gap: 8, padding: 0) {
+            for todo in filtered_todos {
+              Card(padding: 12) {
+                Row(gap: 12, align: "center", justify: "between") {
+                  Row(gap: 12, align: "center", justify: "start") {
+                    Checkbox(checked: todo.done, on_change: () => toggle_todo(todo.id))
+                    Text(todo.title, strike: todo.done, muted: todo.done)
+                  }
+                  Row(gap: 8, align: "center", justify: "end") {
+                    Badge(text: todo.priority, tone: priority_tone(todo.priority))
+                    Button(label: "Eliminar", variant: "danger", on_click: () => remove_todo(todo.id))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> TodoApp
+
+test "rechaza titulo vacio o con solo espacios" {
+  let empty_res = Todos.create("", "Alta")
+  assert empty_res.is_err()
+
+  let spaces_res = Todos.create("   ", "Media")
+  assert spaces_res.is_err()
+
+  assert len(Todos.list()) == 0
+}
+
+test "crea tareas y las lista persistidas" {
+  let res = Todos.create("  Comprar cafe  ", "Alta")
+  assert res.is_ok()
+
+  let created = res.unwrap()
+  assert created.title == "Comprar cafe"
+  assert created.priority == "Alta"
+  assert created.done == false
+
+  let all = Todos.list()
+  assert len(all) == 1
+  assert all[0].id == created.id
+}
+
+test "alterna el estado completado de una tarea" {
+  let created = Todos.create("Escribir tests", "Media").unwrap()
+
+  let toggled = Todos.toggle(created.id)
+  assert toggled.is_ok()
+  assert toggled.unwrap().done == true
+
+  let reverted = Todos.toggle(created.id)
+  assert reverted.is_ok()
+  assert reverted.unwrap().done == false
+}
+
+test "elimina una tarea existente" {
+  let first = Todos.create("Primera tarea", "Alta").unwrap()
+  let second = Todos.create("Segunda tarea", "Baja").unwrap()
+  assert len(Todos.list()) == 2
+
+  let deleted = Todos.remove(first.id)
+  assert deleted == true
+
+  let remaining = Todos.list()
+  assert len(remaining) == 1
+  assert remaining[0].id == second.id
+}
+
+test "limpia solamente las tareas completadas" {
+  let keep = Todos.create("Mantener pendiente", "Media").unwrap()
+  let done1 = Todos.create("Terminada uno", "Alta").unwrap()
+  let done2 = Todos.create("Terminada dos", "Baja").unwrap()
+
+  Todos.toggle(done1.id)
+  Todos.toggle(done2.id)
+
+  let removed = Todos.clear_completed()
+  assert removed == 2
+
+  let remaining = Todos.list()
+  assert len(remaining) == 1
+  assert remaining[0].id == keep.id
+}

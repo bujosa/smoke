@@ -1,0 +1,319 @@
+use crate::span::Span;
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Model(ModelDecl),
+    Service(ServiceDecl),
+    View(ViewDecl),
+    Route(RouteDecl),
+    Fn(FnDecl),
+    Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<ModelField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelField {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeExpr,
+    pub constraint: Option<Expr>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServiceDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub uses: Vec<EffectRef>,
+    pub uses_span: Option<Span>,
+    pub header_end_span: Span,
+    pub states: Vec<StateDecl>,
+    pub deriveds: Vec<DerivedDecl>,
+    pub on_mount: Option<Block>,
+    pub methods: Vec<FnDecl>,
+    pub render: Vec<UiNode>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StateDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<TypeExpr>,
+    pub init: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct DerivedDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub expr: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct RouteDecl {
+    pub path: String,
+    pub view_name: String,
+    pub view_span: Span,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub uses: Vec<EffectRef>,
+    pub uses_span: Option<Span>,
+    pub header_end_span: Span,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectRef {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeExpr {
+    pub name: String,
+    pub args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+impl TypeExpr {
+    pub fn display(&self) -> String {
+        if self.args.is_empty() {
+            self.name.clone()
+        } else {
+            let inner: Vec<String> = self.args.iter().map(|a| a.display()).collect();
+            format!("{}<{}>", self.name, inner.join(", "))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        mutable: bool,
+        name: String,
+        name_span: Span,
+        ty: Option<TypeExpr>,
+        value: Expr,
+        span: Span,
+    },
+    Assign {
+        target: Expr,
+        value: Expr,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Assert {
+        cond: Expr,
+        message: Option<Expr>,
+        span: Span,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Block,
+        span: Span,
+    },
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TemplatePart {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Wildcard(Span),
+    None(Span),
+    Variant {
+        tag: String,
+        binding: Option<String>,
+        span: Span,
+    },
+    Ident(String, Span),
+    Int(i64, Span),
+    Bool(bool, Span),
+    Str(String, Span),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Neq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    And,
+    Or,
+    Range,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Template(Vec<TemplatePart>),
+    Ident(String),
+    List(Vec<Expr>),
+    Bind(String),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        left: Box<Expr>,
+        op: BinaryOp,
+        right: Box<Expr>,
+    },
+    Field {
+        object: Box<Expr>,
+        field: String,
+    },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+    },
+    Try(Box<Expr>),
+    Lambda {
+        params: Vec<String>,
+        body: Box<Expr>,
+    },
+    Block(Block),
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum UiNode {
+    Element {
+        tag: String,
+        tag_span: Span,
+        props: Vec<UiProp>,
+        children: Vec<UiNode>,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_nodes: Vec<UiNode>,
+        else_nodes: Vec<UiNode>,
+        span: Span,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Vec<UiNode>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct UiProp {
+    pub name: Option<String>,
+    pub value: Expr,
+    pub span: Span,
+}
