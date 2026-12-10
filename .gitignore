@@ -3,5 +3,6 @@
 /.aether-dev
 /.aether-data
 /apps/todo-dist
+/apps/shop-dist
 /repos
 Cargo.lock

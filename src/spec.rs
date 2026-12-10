@@ -42,6 +42,7 @@ Aether compiles ONE `.ae` file into:
 - Result/Option methods: `.is_ok()`, `.is_err()`, `.is_some()`, `.is_none()`, `.unwrap()`
 - String methods: `.trim()`, `.len()`, `.toLowerCase()`, `.toUpperCase()`, `.includes(sub)`, `.startsWith(p)`
 - List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.sorted((a, b) => Int)` (stable non-mutating sort), `.some((x) => ...)`, `.find((x) => ...)`, `list[0]`
+- Record update: `record.with(field1: val1, field2: val2)` returns a shallow copy with updated fields (zero boilerplate!)
 - Client UI helper (requires `ui` effect): `ui.focus(control_id)` focuses the control with matching `control_id` after render.
 - String interpolation: `"Pending: {count} of {total}"`
 - Match patterns (newline-separated): `Ok(v) => ...`, `Ok(_) => ...`, `Err(e) => ...`, `Some(v) => ...`, `None => ...`, `_ => ...`, literals.
@@ -53,10 +54,11 @@ Aether compiles ONE `.ae` file into:
 
 ## Declarative UI Components (inside `render { ... }`)
 Supports nested `if cond { ... } else { ... }` and `for item in list { ... }`.
-- `Page(title: "...", theme: "focus"|"dark") { ... }` — Responsive page container (`"focus"` uses light ivory/forest editorial theme)
-- `Column(gap: 16, padding: 24) { ... }` — Vertical flex container
+- `Page(title: "...", theme: "focus"|"store"|"dark") { ... }` — Responsive page container (`"focus"` 880px, `"store"` 1120px light editorial theme)
+- `Column(gap: 16, padding: 24) { ... }` / `Grid(columns: 3, gap: 16) { ... }` / `Split(gap: 20) { ... }`
 - `Row(gap: 8, align: "center", justify: "between", compact: "wrap"|"stack"|"keep") { ... }` — Horizontal flex container (`<640px` breakpoint)
 - `Card(padding: 16, variant: "default"|"elevated"|"list"|"item", key: expr) { ... }` — Surface card (`key` preserves DOM identity across reorders)
+- `Image(src: "...", alt: "...", height: 150)` / `Price(cents: 12900, size: "lg"|"md"|"sm")`
 - `Heading("Title")` / `Subheading("Subtitle")` / `Text("Body", strike: Bool, muted: Bool)`
 - `Badge(text: "Alta", tone: "neutral"|"accent"|"success"|"warning"|"danger")`
 - `Stat(label: "Pendientes", value: count, tone: "neutral"|"accent"|"warning"|"success"|"danger")` — KPI tile

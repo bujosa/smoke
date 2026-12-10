@@ -328,6 +328,38 @@ fn emit_element_web(
                 indent, target, gap, pad, children_arg, key_js
             ));
         }
+        "Grid" => {
+            let cols = opt_expr(props, "columns", ctx, "3");
+            let gap = opt_expr(props, "gap", ctx, "16");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-grid\", style: `--ae-cols:${{{}}};gap:${{{}}}px` }}, {}, {}));\n",
+                indent, target, cols, gap, children_arg, key_js
+            ));
+        }
+        "Split" => {
+            let gap = opt_expr(props, "gap", ctx, "20");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-split\", style: `gap:${{{}}}px` }}, {}, {}));\n",
+                indent, target, gap, children_arg, key_js
+            ));
+        }
+        "Image" => {
+            let src = opt_expr(props, "src", ctx, "\"\"");
+            let alt = opt_expr(props, "alt", ctx, "\"\"");
+            let height = opt_expr(props, "height", ctx, "150");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"img\", {{ className: \"ae-image\", src: String({}), alt: String({}), style: `height:${{{}}}px` }}, [], {}));\n",
+                indent, target, src, alt, height, key_js
+            ));
+        }
+        "Price" => {
+            let cents = opt_expr(props, "cents", ctx, "0");
+            let size = opt_expr(props, "size", ctx, "\"md\"");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"span\", {{ className: `ae-price ae-price-${{{}}}` }}, [`$${{(Number({}) / 100).toFixed(2)}}`], {}));\n",
+                indent, target, size, cents, key_js
+            ));
+        }
         "Row" => {
             let gap = opt_expr(props, "gap", ctx, "8");
             let align = opt_expr(props, "align", ctx, "\"center\"");
@@ -514,6 +546,7 @@ fn emit_element_web(
                 .map(|e| emit_expr(e, ctx))
                 .unwrap_or_else(|| "\"Button\"".to_string());
             let variant = opt_expr(props, "variant", ctx, "\"primary\"");
+            let size = opt_expr(props, "size", ctx, "\"md\"");
             let has_active = get_prop(props, "active").is_some();
             let active = opt_expr(props, "active", ctx, "false");
             let disabled = opt_expr(props, "disabled", ctx, "false");
@@ -532,8 +565,8 @@ fn emit_element_web(
                 "null".to_string()
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"button\", {{ type: \"button\", className: `ae-btn ae-btn-${{{}}}${{({}) ? \" ae-btn-active\" : \"\"}}`, \"aria-pressed\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onClick: {}, onKeyDown: {} }}, [String({})], {}));\n",
-                indent, target, variant, active, aria_pressed, disabled, control_id, on_click, on_keydown_js, label, key_js
+                "{}{}.push(__ae_h(\"button\", {{ type: \"button\", className: `ae-btn ae-btn-${{{}}} ae-btn-size-${{{}}}${{({}) ? \" ae-btn-active\" : \"\"}}`, \"aria-pressed\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onClick: {}, onKeyDown: {} }}, [String({})], {}));\n",
+                indent, target, variant, size, active, aria_pressed, disabled, control_id, on_click, on_keydown_js, label, key_js
             ));
         }
         "Checkbox" => {
@@ -800,7 +833,8 @@ const WEB_STYLES_CSS: &str = r##":root {
   --focus-ring: #6366f1;
 }
 
-:root[data-ae-theme="focus"] {
+:root[data-ae-theme="focus"],
+:root[data-ae-theme="store"] {
   --bg: #F5F6F1;
   --surface: #FFFFFF;
   --surface-2: #EEF1EB;
@@ -840,9 +874,42 @@ body {
   margin: 0 auto;
   padding: 24px;
 }
+.ae-page-store {
+  max-width: 1120px;
+}
 .ae-col { display: flex; flex-direction: column; }
 .ae-row { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; }
 .ae-row-compact-keep { flex-wrap: nowrap; }
+.ae-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--ae-cols, 3), minmax(0, 1fr));
+  align-items: stretch;
+}
+.ae-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  align-items: start;
+}
+.ae-split > :last-child {
+  position: sticky;
+  top: 20px;
+}
+.ae-image {
+  width: 100%;
+  object-fit: cover;
+  border-radius: 9px;
+  display: block;
+  background: var(--surface-2);
+}
+.ae-price {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+.ae-price-lg { font-size: 20px; }
+.ae-price-md { font-size: 16px; }
+.ae-price-sm { font-size: 14px; color: var(--muted); }
 
 .ae-heading {
   margin: 0;
@@ -969,11 +1036,11 @@ body {
 .ae-badge-warning { background: #FFF1D2; color: #6E4A0D; }
 .ae-badge-danger { background: #FBE9E6; color: #8B302B; }
 
-:root:not([data-ae-theme="focus"]) .ae-badge-neutral { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
-:root:not([data-ae-theme="focus"]) .ae-badge-accent { background: rgba(99, 102, 241, 0.2); color: #c7d2fe; }
-:root:not([data-ae-theme="focus"]) .ae-badge-success { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
-:root:not([data-ae-theme="focus"]) .ae-badge-warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-:root:not([data-ae-theme="focus"]) .ae-badge-danger { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-neutral { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-accent { background: rgba(99, 102, 241, 0.2); color: #c7d2fe; }
+:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-success { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-danger { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
 
 .ae-input, .ae-select {
   min-height: 44px;
@@ -987,7 +1054,10 @@ body {
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 .ae-input::placeholder { color: var(--muted); }
-.ae-input-grow { flex: 1 1 200px; min-width: 160px; }
+.ae-input-grow { flex: 1 1 120px; min-width: 0; width: 100%; }
+.ae-col > .ae-input,
+.ae-col > .ae-input-grow,
+.ae-col > .ae-select { flex: 0 0 auto; width: 100%; }
 .ae-input:disabled, .ae-select:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .ae-btn {
@@ -1004,6 +1074,11 @@ body {
   justify-content: center;
   white-space: nowrap;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.ae-btn-size-sm {
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 13px;
 }
 .ae-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .ae-btn-primary { background: var(--accent); color: #FFFFFF; }
@@ -1111,7 +1186,22 @@ body {
 .ae-empty-sub { font-size: 14px; color: var(--muted); margin-top: 4px; }
 .ae-empty-actions { margin-top: 14px; display: flex; justify-content: center; gap: 8px; }
 
+@media (max-width: 860px) {
+  .ae-split {
+    grid-template-columns: 1fr;
+  }
+  .ae-split > :last-child {
+    position: static;
+  }
+  .ae-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 639px) {
+  .ae-grid {
+    grid-template-columns: 1fr;
+  }
   .ae-page { padding: 16px; }
   .ae-heading { font-size: 26px; }
   .ae-row-compact-stack {

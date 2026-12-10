@@ -619,6 +619,15 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             emit_expr(&args[0].value, ctx)
                         );
                     }
+                    "with" => {
+                        let mut pairs = Vec::new();
+                        for arg in args {
+                            if let Some(name) = &arg.name {
+                                pairs.push(format!("{}: {}", name, emit_expr(&arg.value, ctx)));
+                            }
+                        }
+                        return format!("({{ ...({}), {} }})", obj_js, pairs.join(", "));
+                    }
                     _ => {}
                 }
 
