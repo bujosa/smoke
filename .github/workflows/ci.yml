@@ -41,6 +41,10 @@ jobs:
           ./target/release/aether build apps/shop.ae --target all --out dist-shop --minify
           node --check dist-shop/server/server.mjs
           node --check dist-shop/web/app.js
+          ./target/release/aether build apps/shop.ae --target edge --out dist-shop-edge --minify
+          node --check dist-shop-edge/edge/worker.mjs
+          ! grep -q "node:" dist-shop-edge/edge/worker.mjs
+          bash scripts/pack-vsix.sh /tmp/aether-ci.vsix
           node --check editors/vscode/extension.js
           for tmpl in fullstack api minimal; do
             ./target/release/aether new "/tmp/ci-aether-$tmpl" --template "$tmpl"

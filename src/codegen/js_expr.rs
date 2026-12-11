@@ -778,7 +778,7 @@ fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
             collect_refs_in_expr(index, out);
         }
         ExprKind::Lambda { body, .. } => collect_refs_in_expr(body, out),
-        ExprKind::Block(blk) => collect_refs_in_block(blk, out),
+        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => collect_refs_in_block(blk, out),
         ExprKind::If {
             cond,
             then_block,
@@ -1039,6 +1039,9 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
                 }
                 for ol in &v.on_live {
                     collect_refs_in_block(&ol.body, &mut seeds);
+                }
+                for oc in &v.on_channel {
+                    collect_refs_in_block(&oc.body, &mut seeds);
                 }
                 for m in &v.methods {
                     collect_fn_refs(m, &mut seeds);
@@ -1724,6 +1727,15 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             let aw = if is_async { "await (async () => {\n" } else { "(() => {\n" };
             format!("{}{}}})()", aw, emit_block_body(blk, ctx, true, "  "))
         }
+        ExprKind::Optimistic(blk) => {
+            let is_async = block_contains_async_call(blk, ctx);
+            let aw = if is_async { "await (async () => {\n" } else { "(() => {\n" };
+            let inner = emit_block_body(blk, ctx, true, "    ");
+            format!(
+                "{}  const __aeSnap = typeof __ae_snapshotState === \"function\" ? __ae_snapshotState() : null;\n  const __aeOptRes = {}  {}  }})();\n  if (__aeSnap && __aeOptRes && typeof __aeOptRes === \"object\" && __aeOptRes._tag === \"Err\" && typeof __ae_restoreState === \"function\") {{\n    __ae_restoreState(__aeSnap);\n  }}\n  return __aeOptRes;\n}})()",
+                aw, aw, inner
+            )
+        }
         ExprKind::If {
             cond,
             then_block,
@@ -2018,6 +2030,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             emit_positional_then_options(args, ctx)
                         );
                     }
+                    if root == "realtime" && (field == "publish" || field == "presence") {
+                        let rendered_args: Vec<String> =
+                            args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
+                        return format!("(await realtime.{}({}))", field, rendered_args.join(", "));
+                    }
                     if root == "db"
                         && matches!(
                             field.as_str(),
@@ -2227,6 +2244,9 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 if root == "net" && (field == "get" || field == "post") {
                     return true;
                 }
+                if root == "realtime" && (field == "publish" || field == "presence") {
+                    return true;
+                }
                 if ctx.services.contains(root) {
                     return ctx.service_call_is_async(root, field);
                 }
@@ -2312,7 +2332,7 @@ pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
         ExprKind::Map(entries) => entries
             .iter()
             .any(|(k, v)| expr_contains_async_call(k, ctx) || expr_contains_async_call(v, ctx)),
-        ExprKind::Block(blk) => block_contains_async_call(blk, ctx),
+        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => block_contains_async_call(blk, ctx),
         ExprKind::If {
             cond,
             then_block,
@@ -2373,7 +2393,7 @@ pub fn expr_contains_try(expr: &Expr) -> bool {
         ExprKind::Map(entries) => entries
             .iter()
             .any(|(k, v)| expr_contains_try(k) || expr_contains_try(v)),
-        ExprKind::Block(blk) => block_contains_try(blk),
+        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => block_contains_try(blk),
         ExprKind::If {
             cond,
             then_block,

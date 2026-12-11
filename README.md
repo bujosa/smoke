@@ -4,11 +4,11 @@
 
 **An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-*`.ae` modules → Backend HTTP REST/Webhooks + OpenAPI 3.1 + Cache/RateLimit + Gzip/ETag + RPC + Cron + SQLite FKs + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
+*`.ae` modules & packages → Backend (HTTP REST/Webhooks + RFC 6455 WebSockets + OpenAPI 3.1 + Cache/RateLimit + Gzip/ETag + Cron + Live SSE + SQLite FKs + Auth) · Reactive Web (DOM + Optimistic UI) · Mobile (React Native / Expo) · Edge Workers (`--target edge`)*
 
-[![Version](https://img.shields.io/badge/version-0.10.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-1.0.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
-[![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
+[![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile%20%7C%20Edge-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square)](LICENSE)
 
@@ -24,6 +24,7 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Optimistic UI, WebSockets & Edge Workers (`v1.0`)** | Declarative `optimistic { ... }` view blocks with automatic state rollback on `Err` (`E0310`), zero-dep **bidirectional RFC 6455 WebSockets** & presence rooms (`on_channel "room" (msg) {}`, `realtime.publish`/`presence`, `GET /_aether/ws`) on both Bun & Node 24, **Web-Standard Edge Worker target (`--target edge` → `worker.mjs` + `wrangler.toml`, 0 `node:*` imports)**, installable `.vsix` packager (`scripts/pack-vsix.sh`), and `install.sh`. |
 | **Capability-Sandboxed Package System (`v0.10`)** | Share & reuse `.ae` packages via `aether new --template package`, `aether add <pkg> --path\|--git`, `aether install`, `aether.lock` (SHA-256), `aether pkg audit\|pack`, bare imports (`import "pkg"`, `import { X } from "pkg"`), and **compile-time capability sandboxing (`E0309`)** enforcing `aether.json` `"permissions"` (zero `postinstall` scripts!). |
 | **Relational Preloads & SQL Migrations (`v0.10`)** | Typed `@ref` traversal helpers (`db.children("Child", "fk", id)` & `db.parent("Parent", fk_id)`) plus deterministic, topologically ordered SQLite DDL migrations via `aether migrate <file.ae> [--out migrations/]` (SHA-256 schema fingerprint) and MCP `aether_migrate` / `aether_pkg_audit` (**12 MCP tools**). |
 | **AI-Agent Context Engine (`v0.9`)** | Single-call ~400-token project snapshot (`aether context <file> [--json]` & MCP `aether_context`) returning multi-file graph, installed packages & permissions, diagnostics health + fixable count, models, services, views, routes, `on_live`, and tests — plus `CodeBlock`, `ui.copy()` & `theme: "docs"` (`v0.9.1`). |
@@ -136,7 +137,7 @@ route "/" -> TodoApp
 | `aether openapi <file> [--out ...]` | Generates OpenAPI 3.1.0 JSON schema for all REST & RPC endpoints | `~1ms` |
 | `aether migrate <file> [--out ...]` | Generates topologically ordered SQLite DDL migration + SHA-256 hash | `~1ms` |
 | `aether test <file> [--json]` | Runs inline `test` blocks with isolated DB per test | `~1ms` |
-| `aether build <file> --target all --out dist [--minify]` | Compiles tree-shaken Backend + Web + Mobile bundles | `~2ms` |
+| `aether build <file> --target all\|server\|web\|mobile\|edge --out dist [--minify]` | Compiles tree-shaken Backend, Web, Expo Mobile, or Web-Standard Edge bundles | `~2ms` |
 | `aether dev <file> --port 3123` | Live-reloading full-stack dev server (watcher + `.env` + SSE HMR) | `<50ms` |
 | `aether new <name> [--template fullstack\|api\|minimal\|package]` | Scaffolds a new app or capability-sandboxed package | `<10ms` |
 | `aether add <pkg> --path\|--git ...` | Installs a package & pins SHA-256 / commit in `aether.json` + `aether.lock` | `<50ms` |
@@ -154,7 +155,7 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite (94 Rust tests)
+# 2. Run the compiler test suite (97 Rust tests)
 cargo test
 
 # 3. Check, test, and run the included full-stack apps (Todo + Store)

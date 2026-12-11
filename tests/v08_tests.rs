@@ -215,7 +215,7 @@ service Notes {
     // 1. Health + security headers
     let (hs, hhead, hbody) = srv.request("GET", "/_aether/health", "", &[]);
     assert_eq!(hs, 200);
-    assert!(hbody.contains("\"runtime\":\"aether-v0."), "{}", hbody);
+    assert!(hbody.contains("\"runtime\":\"aether-v"), "{}", hbody);
     assert!(hbody.contains("\"openapi\":\"/_aether/openapi.json\""), "{}", hbody);
     assert!(hbody.contains("\"docs\":\"/_aether/docs\""), "{}", hbody);
     assert!(hhead.to_lowercase().contains("x-content-type-options: nosniff"), "{}", hhead);

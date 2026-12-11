@@ -351,6 +351,9 @@ impl<'a> Rewriter<'a> {
                     }
                     self.block(&mut hook.body);
                 }
+                for ch in &mut v.on_channel {
+                    self.block(&mut ch.body);
+                }
                 for m in &mut v.methods {
                     self.binding(&m.name, m.name_span);
                     self.func(m);
@@ -564,7 +567,7 @@ impl<'a> Rewriter<'a> {
                 }
                 self.expr(body);
             }
-            ExprKind::Block(b) => self.block(b),
+            ExprKind::Block(b) | ExprKind::Optimistic(b) => self.block(b),
             ExprKind::If {
                 cond,
                 then_block,

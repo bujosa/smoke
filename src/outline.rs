@@ -165,6 +165,10 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                                 .collect(),
                         ),
                     ),
+                    (
+                        "on_channel",
+                        Json::Arr(v.on_channel.iter().map(|c| Json::s(&c.channel)).collect()),
+                    ),
                     ("actions", Json::Arr(methods)),
                 ]));
             }

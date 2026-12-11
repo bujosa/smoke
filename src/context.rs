@@ -207,6 +207,10 @@ pub fn build_context_markdown(
             if !live.is_empty() {
                 tags.push(format!("on_live:[{}]", live.join(",")));
             }
+            let channels: Vec<&str> = v.on_channel.iter().map(|c| c.channel.as_str()).collect();
+            if !channels.is_empty() {
+                tags.push(format!("on_channel:[{}]", channels.join(",")));
+            }
             let extra = if tags.is_empty() {
                 String::new()
             } else {

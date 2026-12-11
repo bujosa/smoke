@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.10)
+# Aether Language Specification (v1.0)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.10)
+## 2. Primitivas Full-Stack del Lenguaje (v1.0)
 
 ### `import` & Sistema de Paquetes con Sandboxing de Capacidades (`v0.10`)
 ```aether
@@ -170,8 +170,9 @@ service Api {
 
 ---
 
-## 3. Roadmap hacia v1.0
+## 3. Características v1.0 (UI Optimista, WebSockets, Edge Workers y Distribución)
 
-1. **Consultas relacionales avanzadas:** `JOIN`/preload tipado sobre `@ref(Model)` y migraciones SQL versionadas.
-2. **UI Optimista y WebSockets bidireccionales:** bloques `optimistic { ... }` con rollback visual automático y canales de presencia en tiempo real.
-3. **Distribución & Ecosistema:** empaquetado `.vsix` oficial de la extensión VS Code, instalador multiplataforma y compilación a WebAssembly / Edge workers.
+1. **UI Optimista declarativa (`optimistic { ... }`):** captura instantáneamente el estado reactivo de la vista (`view`), aplica los cambios en `0ms`, y revierte automáticamente el estado ante cualquier `Err` (`E0310` impide su uso fuera de `view`).
+2. **WebSockets bidireccionales y presencia (`on_channel` + `realtime.*`):** motor RFC 6455 sin dependencias en Node 24 y `Bun.serve` nativo en Bun en el mismo puerto (`/_aether/ws?channel=...`, `/_aether/ws/publish`, `/_aether/ws/stats`), con `realtime.publish(ch, msg)`, `realtime.presence(ch)` y `on_channel "room" (msg: String) { ... }` en Web y Mobile.
+3. **Target Web-Standard Edge (`--target edge`):** compila servicios, REST, OpenAPI 3.1, `@cache`, `@rate_limit` y relaciones `@ref` a `edge/worker.mjs` + `wrangler.toml` con **cero imports `node:*`** listo para Cloudflare Workers, Deno Deploy y Vercel Edge.
+4. **Distribución oficial:** empaquetador `.vsix` sin npm ([scripts/pack-vsix.sh](scripts/pack-vsix.sh)), instalador universal ([install.sh](install.sh)) y Playground interactivo en vivo dentro del portal de docs escrito en Aether (`aether-docs`).

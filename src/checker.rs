@@ -133,7 +133,7 @@ const KNOWN_EFFECTS: &[&str] = &[
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http",
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime",
 ];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
@@ -1374,6 +1374,32 @@ impl<'a> Checker<'a> {
             );
         }
 
+        for ch in &view.on_channel {
+            if ch.channel.trim().is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0022",
+                        "syntax",
+                        "'on_channel' requires a non-empty channel name",
+                        ch.channel_span,
+                    )
+                    .with_hint("Write: on_channel \"lobby\" (msg: String) { ... }"),
+                );
+            }
+            view_used_effects
+                .entry("net".to_string())
+                .or_insert(ch.span);
+            let mut ch_scope = scope.clone();
+            ch_scope.insert(ch.param.clone());
+            self.check_block(
+                &ch.body,
+                &mut ch_scope,
+                ContextKind::View,
+                &state_names,
+                &mut view_used_effects,
+            );
+        }
+
         for m in &view.methods {
             self.check_fn(m, ContextKind::View, Some(&view.name), &scope);
             for eff in &m.uses {
@@ -2233,6 +2259,21 @@ impl<'a> Checker<'a> {
                 let mut inner = scope.clone();
                 self.check_block(blk, &mut inner, ctx, state_names, effects);
             }
+            ExprKind::Optimistic(blk) => {
+                if ctx != ContextKind::View {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0310",
+                            "boundary",
+                            "'optimistic { ... }' can only be used inside a 'view'",
+                            expr.span,
+                        )
+                        .with_hint("Move optimistic UI mutations into a 'view' method."),
+                    );
+                }
+                let mut inner = scope.clone();
+                self.check_block(blk, &mut inner, ctx, state_names, effects);
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -3036,6 +3077,23 @@ impl<'a> Checker<'a> {
                 self.check_block(blk, &mut inner, ctx, state_names, effects);
                 self.iife_depth -= 1;
             }
+            ExprKind::Optimistic(blk) => {
+                if ctx != ContextKind::View {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0310",
+                            "boundary",
+                            "'optimistic { ... }' can only be used inside a 'view'",
+                            expr.span,
+                        )
+                        .with_hint("Move optimistic UI mutations into a 'view' method."),
+                    );
+                }
+                self.iife_depth += 1;
+                let mut inner = scope.clone();
+                self.check_block(blk, &mut inner, ctx, state_names, effects);
+                self.iife_depth -= 1;
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -3249,6 +3307,23 @@ impl<'a> Checker<'a> {
                             return;
                         }
                         effects.entry("rand".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "realtime" {
+                        let valid_rt = &["publish", "presence"];
+                        if !valid_rt.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "realtime",
+                                field,
+                                valid_rt,
+                                &[("send", "publish"), ("broadcast", "publish"), ("count", "presence")],
+                                callee,
+                            );
+                            return;
+                        }
+                        let expected = if field == "publish" { 2 } else { 1 };
+                        self.expect_arg_count(&format!("realtime.{}", field), expected, args, call_span);
+                        effects.entry("net".to_string()).or_insert(call_span);
                         return;
                     }
                     if root == "http" {

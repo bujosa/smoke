@@ -55,7 +55,7 @@ fn main() {
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.10.0");
+            println!("aether 1.0.0");
             0
         }
         other => {
@@ -69,7 +69,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.10.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v1.0.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -81,8 +81,8 @@ USAGE:
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
   aether migrate <file.ae> [--out migrations/] [--json]       Generate deterministic SQLite DDL migration + SHA-256 hash
   aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
-  aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--minify] [--json]
-                                                              Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
+  aether build   <file.ae> [--target all|web|server|mobile|edge] [--out dist] [--minify] [--json]
+                                                              Compile to Backend, Web, Mobile (Expo), or Edge Worker
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
   aether dev     <file.ae> [--port 3000]                      Live-reloading full-stack dev server (watch + SSE HMR)
   aether new     <name> [--template fullstack|api|minimal|package]
@@ -270,8 +270,9 @@ fn cmd_build(args: &[String]) -> i32 {
         "server" | "backend" => BuildTarget::Server,
         "web" | "frontend" => BuildTarget::Web,
         "mobile" => BuildTarget::Mobile,
+        "edge" => BuildTarget::Edge,
         other => {
-            eprintln!("Unknown target '{}'. Expected all, server, web, or mobile.", other);
+            eprintln!("Unknown target '{}'. Expected all, server, web, mobile, or edge.", other);
             return 1;
         }
     };
@@ -551,7 +552,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             "{}",
             Json::obj(vec![
                 ("ok", Json::Bool(has_runtime)),
-                ("compiler_version", Json::s("0.10.0")),
+                ("compiler_version", Json::s("1.0.0")),
                 ("bun", bun_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("node", node_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("sqlite_bun", Json::Bool(bun_sqlite)),
@@ -561,7 +562,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             .to_pretty()
         );
     } else {
-        println!("Aether Doctor (v0.10.0)");
+        println!("Aether Doctor (v1.0.0)");
         println!("  Bun runtime:   {}", bun_ver.as_deref().unwrap_or("not found"));
         println!("  Node runtime:  {}", node_ver.as_deref().unwrap_or("not found"));
         println!("  SQLite (Bun):  {}", if bun_sqlite { "ready" } else { "unavailable" });

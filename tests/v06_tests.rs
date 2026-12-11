@@ -493,7 +493,7 @@ route "/" -> LiveNotes
     // Health endpoint reports aether-v0.6 and live_clients >= 1
     let (hs, hbody) = srv.request("GET", "/_aether/health", "");
     assert_eq!(hs, 200);
-    assert!(hbody.contains("\"runtime\":\"aether-v0."), "{}", hbody);
+    assert!(hbody.contains("\"runtime\":\"aether-v"), "{}", hbody);
     assert!(hbody.contains("\"live_clients\":1"), "{}", hbody);
 
     // A rolled-back transaction MUST NOT emit an SSE event, then a committed insert MUST emit seq:1!
@@ -601,7 +601,7 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
     )
     .unwrap();
     let spec_resp = mcp.handle_message(&spec_call).unwrap();
-    assert!(spec_resp.contains("Aether (.ae) v0.") && spec_resp.contains("\"isError\":false"));
+    assert!(spec_resp.contains("Aether (.ae) v") && spec_resp.contains("\"isError\":false"));
 
     // tools/call: aether_check + aether_symbol on apps/shop.ae
     let chk_call = parse_json(

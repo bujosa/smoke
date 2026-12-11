@@ -166,6 +166,16 @@ pub struct LiveHook {
 }
 
 #[derive(Debug, Clone)]
+pub struct ChannelHook {
+    pub channel: String,
+    pub channel_span: Span,
+    pub param: String,
+    pub param_span: Span,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct ViewDecl {
     pub name: String,
     pub name_span: Span,
@@ -177,6 +187,7 @@ pub struct ViewDecl {
     pub deriveds: Vec<DerivedDecl>,
     pub on_mount: Option<Block>,
     pub on_live: Vec<LiveHook>,
+    pub on_channel: Vec<ChannelHook>,
     pub methods: Vec<FnDecl>,
     pub render: Vec<UiNode>,
     pub span: Span,
@@ -449,6 +460,7 @@ pub enum ExprKind {
         body: Box<Expr>,
     },
     Block(Block),
+    Optimistic(Block),
     If {
         cond: Box<Expr>,
         then_block: Block,

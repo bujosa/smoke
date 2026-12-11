@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod edge;
 pub mod js_expr;
 pub mod minify;
 pub mod mobile;
@@ -47,6 +48,7 @@ pub enum BuildTarget {
     Server,
     Web,
     Mobile,
+    Edge,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +180,29 @@ fn build_program_inner(
             path: expo_cfg_path,
         });
         copy_extern_modules(program, files, &mobile_dir, "mobile", &mut artifacts)?;
+    }
+
+    if matches!(target, BuildTarget::Edge) {
+        let edge_dir = out_dir.join("edge");
+        fs::create_dir_all(&edge_dir).map_err(|e| e.to_string())?;
+        let worker_path = edge_dir.join("worker.mjs");
+        let mut code = edge::emit_edge_worker(program);
+        if options.minify {
+            code = minify::minify_js(&code);
+        }
+        fs::write(&worker_path, code).map_err(|e| e.to_string())?;
+        let wrangler_path = edge_dir.join("wrangler.toml");
+        fs::write(&wrangler_path, edge::emit_edge_wrangler_toml(program))
+            .map_err(|e| e.to_string())?;
+        artifacts.push(BuildArtifact {
+            target: "edge".to_string(),
+            path: worker_path,
+        });
+        artifacts.push(BuildArtifact {
+            target: "edge".to_string(),
+            path: wrangler_path,
+        });
+        copy_extern_modules(program, files, &edge_dir, "server", &mut artifacts)?;
     }
 
     Ok(artifacts)

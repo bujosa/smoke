@@ -185,7 +185,7 @@ fn tools_manifest() -> Json {
                 ("file", str_prop("Path to the entry .ae file")),
                 (
                     "target",
-                    str_prop("Build target: 'all' (default), 'server', 'web', or 'mobile'"),
+                    str_prop("Build target: 'all' (default), 'server', 'web', 'mobile', or 'edge'"),
                 ),
                 ("out", str_prop("Output directory (default: 'dist')")),
             ],
@@ -316,6 +316,7 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                 "server" | "backend" => BuildTarget::Server,
                 "web" | "frontend" => BuildTarget::Web,
                 "mobile" => BuildTarget::Mobile,
+                "edge" => BuildTarget::Edge,
                 other => {
                     return Err(format!(
                         "Unknown target '{}'. Expected all, server, web, or mobile.",

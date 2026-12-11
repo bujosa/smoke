@@ -844,6 +844,7 @@ impl Parser {
         let mut deriveds = Vec::new();
         let mut on_mount = None;
         let mut on_live = Vec::new();
+        let mut on_channel = Vec::new();
         let mut methods = Vec::new();
         let mut render = Vec::new();
 
@@ -908,6 +909,48 @@ impl Parser {
                         on_live.push(LiveHook { models, body, span });
                     }
                 }
+                TokenKind::OnChannel => {
+                    let c_start = self.advance().span;
+                    let (channel, channel_span) = match self.peek_kind().clone() {
+                        TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                            let sp = self.advance().span;
+                            (s, sp)
+                        }
+                        _ => {
+                            let tok = self.advance();
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Expected channel name string after 'on_channel'",
+                                    tok.span,
+                                )
+                                .with_hint("Write: on_channel \"lobby\" (msg: String) { ... }"),
+                            );
+                            continue;
+                        }
+                    };
+                    self.expect(&TokenKind::LParen, "'('")?;
+                    let (param, param_span) = match self.expect_ident("message parameter name") {
+                        Some(p) => p,
+                        None => continue,
+                    };
+                    if self.eat(&TokenKind::Colon).is_some() {
+                        let _ = self.parse_type();
+                    }
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    if let Some(body) = self.parse_block() {
+                        let span = c_start.merge(body.span);
+                        on_channel.push(ChannelHook {
+                            channel,
+                            channel_span,
+                            param,
+                            param_span,
+                            body,
+                            span,
+                        });
+                    }
+                }
                 TokenKind::Fn => {
                     if let Some(m) = self.parse_fn() {
                         methods.push(m);
@@ -945,6 +988,7 @@ impl Parser {
             deriveds,
             on_mount,
             on_live,
+            on_channel,
             methods,
             render,
             span: start.merge(end),
@@ -2016,6 +2060,15 @@ impl Parser {
                         then_block,
                         else_block,
                     },
+                    span: start.merge(end),
+                })
+            }
+            TokenKind::Optimistic => {
+                let start = self.advance().span;
+                let blk = self.parse_block()?;
+                let end = blk.span;
+                Some(Expr {
+                    kind: ExprKind::Optimistic(blk),
                     span: start.merge(end),
                 })
             }

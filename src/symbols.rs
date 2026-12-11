@@ -420,6 +420,10 @@ impl SymbolIndex {
                     ("warn", "method", "log.warn(msg: String)"),
                     ("error", "method", "log.error(msg: String)"),
                 ],
+                "realtime" => &[
+                    ("publish", "method", "realtime.publish(channel: String, payload: String) -> Bool"),
+                    ("presence", "method", "realtime.presence(channel: String) -> Int"),
+                ],
                 "device" => &[
                     ("haptics", "module", "device.haptics.impact(style?: \"light\"|\"medium\"|\"heavy\")"),
                     ("camera", "module", "device.camera.capture() -> Result<String, String>"),
@@ -474,7 +478,7 @@ impl SymbolIndex {
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device"] {
+        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime"] {
             out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
         }
         for ui_el in [

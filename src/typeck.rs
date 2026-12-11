@@ -396,6 +396,14 @@ impl TypeChecker {
             self.current_fn_ret = prev_ret;
         }
 
+        for ch in &view.on_channel {
+            let prev_ret = self.current_fn_ret.take();
+            let mut c_env = env.clone();
+            c_env.insert(ch.param.clone(), Binding::immutable(Ty::Str));
+            self.check_block(&ch.body, &mut c_env);
+            self.current_fn_ret = prev_ret;
+        }
+
         for m in &view.methods {
             self.check_fn(m, &env);
         }
@@ -1221,7 +1229,7 @@ impl TypeChecker {
                 self.current_fn_ret = prev_ret;
                 Ty::Action(Some(params.len()))
             }
-            ExprKind::Block(blk) => {
+            ExprKind::Block(blk) | ExprKind::Optimistic(blk) => {
                 let mut inner = env.clone();
                 self.check_block(blk, &mut inner)
             }
@@ -1462,6 +1470,17 @@ impl TypeChecker {
                                 Some(Ty::List(elem)) => Ty::Option(elem.clone()),
                                 _ => Ty::Option(Box::new(Ty::Unknown)),
                             },
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "realtime" {
+                        for a in args {
+                            let aty = self.infer_expr(&a.value, env);
+                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'realtime.{}'", field));
+                        }
+                        return match field.as_str() {
+                            "publish" => Ty::Bool,
+                            "presence" => Ty::Int,
                             _ => Ty::Unknown,
                         };
                     }
@@ -2687,7 +2706,7 @@ fn expr_produces_value(expr: &Expr) -> bool {
         ExprKind::Match { arms, .. } => {
             !arms.is_empty() && arms.iter().all(|a| expr_produces_value(&a.body))
         }
-        ExprKind::Block(blk) => block_always_returns(blk),
+        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => block_always_returns(blk),
         _ => true,
     }
 }
