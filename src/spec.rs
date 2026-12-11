@@ -22,14 +22,14 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + Typed R
 ## Declarations
 - `import "./m.ae"` | `import "./m.ae" as m` | `import { A, B as C } from "./m.ae"`
 - `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`.
-- `model M { id: String; @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `rec.with(f: v)` updates immutably.
+- `model M { id: String; @ref(Parent, cascade) @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `@ref(Target[, restrict|cascade|set_null])` enforces SQLite & JSON FKs; `rec.with(f: v)` updates immutably.
 - `fn f(a: T) -> R [uses [...]] [requires expr] { ... }` | `extern fn f(...) -> R from "./mod.mjs" uses [...]`
 - `service S { @get "/api/x/:id" fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete` with `:params`, query, raw `body: String`, or decoded JSON model, automatic `auth.user`/`auth.admin` 401/403 & `Result` 200/400/404 mapping), and zero-arg background jobs (`@every N` / `@cron "m h dom mon dow"`).
 - `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} fn act() {} render { ... Slot() ... } }`
 - `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`).
 
 ## Backend APIs
-- `db` (`db.read`/`db.write`): `db.all("M")`, `db.find("M", id)->Option<M>`, `db.where("M", f: v, f_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int)->List<M>`, `db.first(...)`, `db.count(...)`, `db.insert("M", r)` (strict), `db.upsert("M", r)`, `db.update("M", id, r)`, `db.delete("M", id)->Bool`, `db.transaction(() => { ... ok(v) })` (rolls back on `err`/`?`, emits live SSE only on commit).
+- `db` (`db.read`/`db.write`): `db.all("M")`, `db.find("M", id)->Option<M>`, `db.exists("M", id)->Bool`, `db.where("M", f: v, f_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int)->List<M>`, `db.first(...)`, `db.count(...)`, `db.insert("M", r)` (strict), `db.upsert("M", r)`, `db.update("M", id, r)`, `db.patch("M", id, f: v, ...)->Option<M>`, `db.delete("M", id)->Bool`, `db.delete_where("M", f: v, ...)->Int`, `db.transaction(() => { ... ok(v) })` (rolls back on `err`/`?`, emits live SSE only on commit).
 - `auth`: `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.hash_password(pwd)`, `auth.verify_password(pwd, hash)`, `auth.hmac_sha256(secret, payload)`, `auth.timing_safe_eq(a, b)` (`uses [secrets]`); `auth.user`, `auth.admin`; `auth.act_as(id, role)` (test-only).
 - `http` (server-only): `http.header(name)->Option<String>`, `http.method()`, `http.path()`, `http.ip()`; `http.set_header(k, v)` (test-only).
 - `fs` (`fs.read`/`fs.write`, sandboxed): `fs.read_text(p)->Result<String,String>`, `fs.write_text(p, s)->Result<Bool,String>`, `fs.exists(p)->Bool`, `fs.delete(p)->Result<Bool,String>`.

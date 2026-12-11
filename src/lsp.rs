@@ -548,6 +548,7 @@ impl LspServer {
                 vec![
                     ("index".to_string(), "keyword", "Create SQLite secondary index on this model field".to_string()),
                     ("unique".to_string(), "keyword", "Create SQLite UNIQUE index on this model field".to_string()),
+                    ("ref".to_string(), "keyword", "@ref(Model[, cascade|restrict|set_null]) — foreign key constraint".to_string()),
                     ("get".to_string(), "keyword", "@get \"/api/...\" — expose service method as HTTP GET endpoint".to_string()),
                     ("post".to_string(), "keyword", "@post \"/api/...\" — expose service method as HTTP POST / webhook endpoint".to_string()),
                     ("put".to_string(), "keyword", "@put \"/api/...\" — expose service method as HTTP PUT endpoint".to_string()),

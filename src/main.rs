@@ -41,7 +41,7 @@ fn main() {
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.7.1");
+            println!("aether 0.7.2");
             0
         }
         other => {
@@ -55,7 +55,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.7.1 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.7.2 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference

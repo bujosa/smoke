@@ -45,6 +45,11 @@ service Store {
 
   @get "/api/products/:product_id/reviews"
   fn reviews(product_id: String) -> Result<List<Review>, String> uses [db.read, db.write, net] {
+    if db.count("Product") == 0 {
+      for p in default_products() {
+        db.insert("Product", p)
+      }
+    }
     if db.count("Review") == 0 {
       for r in default_reviews() {
         db.insert("Review", r)

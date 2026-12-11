@@ -394,15 +394,75 @@ impl Parser {
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let mut indexed = false;
             let mut unique = false;
+            let mut foreign_key: Option<ForeignKeyRef> = None;
             let mut attr_start: Option<Span> = None;
             while let Some(at_tok) = self.eat(&TokenKind::At) {
                 if attr_start.is_none() {
                     attr_start = Some(at_tok.span);
                 }
-                if let Some((attr, attr_span)) = self.expect_ident("field attribute ('index' or 'unique')") {
+                if let Some((attr, attr_span)) =
+                    self.expect_ident("field attribute ('index', 'unique', or 'ref')")
+                {
                     match attr.as_str() {
                         "index" => indexed = true,
                         "unique" => unique = true,
+                        "ref" => {
+                            if self.expect(&TokenKind::LParen, "'(' after '@ref'").is_none() {
+                                continue;
+                            }
+                            let Some((first, first_span)) =
+                                self.expect_ident("referenced model name")
+                            else {
+                                continue;
+                            };
+                            let (target_model, target_span) =
+                                self.parse_dotted_tail(first, first_span);
+                            let mut on_delete = OnDeletePolicy::Restrict;
+                            if self.eat(&TokenKind::Comma).is_some() {
+                                if let Some((pol, pol_span)) = self.expect_ident(
+                                    "on-delete policy ('restrict', 'cascade', or 'set_null')",
+                                ) {
+                                    match pol.as_str() {
+                                        "restrict" => on_delete = OnDeletePolicy::Restrict,
+                                        "cascade" => on_delete = OnDeletePolicy::Cascade,
+                                        "set_null" => on_delete = OnDeletePolicy::SetNull,
+                                        other => {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E0022",
+                                                    "syntax",
+                                                    format!("Unknown @ref delete policy '{}'", other),
+                                                    pol_span,
+                                                )
+                                                .with_hint("Use 'restrict', 'cascade', or 'set_null', e.g. @ref(Product, cascade)."),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            let rp_span = self
+                                .expect(&TokenKind::RParen, "')'")
+                                .map(|t| t.span)
+                                .unwrap_or(target_span);
+                            let full_span = at_tok.span.merge(rp_span);
+                            if foreign_key.is_some() {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Duplicate '@ref' attribute on the same model field",
+                                        full_span,
+                                    ),
+                                );
+                            } else {
+                                foreign_key = Some(ForeignKeyRef {
+                                    target_model,
+                                    target_span,
+                                    on_delete,
+                                    span: full_span,
+                                });
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -411,7 +471,7 @@ impl Parser {
                                     format!("Unknown model field attribute '@{}'", other),
                                     at_tok.span.merge(attr_span),
                                 )
-                                .with_hint("Supported model field attributes are '@index' and '@unique'."),
+                                .with_hint("Supported model field attributes are '@index', '@unique', and '@ref(Model[, cascade|restrict|set_null])'."),
                             );
                         }
                     }
@@ -450,6 +510,7 @@ impl Parser {
                 default,
                 indexed,
                 unique,
+                foreign_key,
                 span: attr_start.unwrap_or(fspan).merge(end),
             });
         }

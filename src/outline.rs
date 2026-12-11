@@ -38,14 +38,21 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                     .fields
                     .iter()
                     .map(|f| {
-                        Json::obj(vec![
+                        let mut fobj = vec![
                             ("name", Json::s(&f.name)),
                             ("type", Json::s(f.ty.display())),
                             ("indexed", Json::Bool(f.indexed)),
                             ("unique", Json::Bool(f.unique)),
                             ("has_constraint", Json::Bool(f.constraint.is_some())),
                             ("has_default", Json::Bool(f.default.is_some())),
-                        ])
+                        ];
+                        if let Some(fk) = &f.foreign_key {
+                            fobj.push((
+                                "ref",
+                                Json::s(format!("{} ({})", fk.target_model, fk.on_delete.as_str())),
+                            ));
+                        }
+                        Json::obj(fobj)
                     })
                     .collect();
                 models.push(Json::obj(vec![

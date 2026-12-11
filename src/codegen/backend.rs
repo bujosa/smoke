@@ -185,6 +185,42 @@ function createJsonDb(filePath = null) {
       }
     }
   }
+  function checkForeignKeys(op, name, record, tablesRef) {
+    const t = schema[name];
+    if (!t) return;
+    for (const f of t.fields) {
+      if (!f.ref) continue;
+      const v = __ae_db_plain(record[f.name]);
+      if (v === null || v === undefined) continue;
+      const parentRows = tablesRef.get(f.ref.model) || [];
+      if (!parentRows.some((r) => r && r.id === v)) {
+        throw new Error(`${op} failed: FOREIGN KEY constraint failed: ${name}.${f.name} -> ${f.ref.model}.id`);
+      }
+    }
+  }
+  function applyDeleteCascade(next, parentName, deletedIds, dirty) {
+    if (!deletedIds || deletedIds.size === 0) return;
+    for (const [childName, childDef] of Object.entries(schema)) {
+      const childRows = next.get(childName);
+      if (!childRows || childRows.length === 0) continue;
+      for (const f of childDef.fields) {
+        if (!f.ref || f.ref.model !== parentName) continue;
+        const matching = childRows.filter((r) => r && deletedIds.has(__ae_db_plain(r[f.name])));
+        if (matching.length === 0) continue;
+        if (f.ref.onDelete === "restrict") {
+          throw new Error(`db.delete failed: FOREIGN KEY constraint failed: ${childName}.${f.name} references ${parentName}`);
+        } else if (f.ref.onDelete === "set_null") {
+          for (const r of matching) r[f.name] = None;
+          dirty.add(childName);
+        } else if (f.ref.onDelete === "cascade") {
+          const childIds = new Set(matching.map((r) => r.id));
+          next.set(childName, childRows.filter((r) => !childIds.has(r.id)));
+          dirty.add(childName);
+          applyDeleteCascade(next, childName, childIds, dirty);
+        }
+      }
+    }
+  }
   return {
     driver: "json",
     __onChange(fn) {
@@ -200,6 +236,9 @@ function createJsonDb(filePath = null) {
     find(name, id) {
       const found = table(name).find((row) => row && row.id === id);
       return found !== undefined ? some(found) : None;
+    },
+    exists(name, id) {
+      return table(name).some((row) => row && row.id === id);
     },
     where(name, filters) {
       const opts = parseQueryOpts(name, filters, true, true);
@@ -224,6 +263,7 @@ function createJsonDb(filePath = null) {
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       next.get(name).push(record);
+      checkForeignKeys("db.insert", name, record, next);
       commitSnapshot(next);
       recordWrite(name);
       return record;
@@ -237,6 +277,7 @@ function createJsonDb(filePath = null) {
       const idx = rows.findIndex((row) => row && row.id === record.id);
       if (idx >= 0) rows[idx] = record;
       else rows.push(record);
+      checkForeignKeys("db.upsert", name, record, next);
       commitSnapshot(next);
       recordWrite(name);
       return record;
@@ -249,10 +290,25 @@ function createJsonDb(filePath = null) {
       const idx = rows.findIndex((row) => row && row.id === id);
       if (idx >= 0) {
         rows[idx] = record;
+        checkForeignKeys("db.update", name, record, next);
         commitSnapshot(next);
         recordWrite(name);
       }
       return record;
+    },
+    patch(name, id, fields) {
+      const next = cloneTables(tables);
+      const rows = next.get(name);
+      if (!rows) return None;
+      const idx = rows.findIndex((row) => row && row.id === id);
+      if (idx < 0) return None;
+      const merged = { ...rows[idx], ...(fields || {}), id };
+      checkUnique("db.patch", name, merged, id);
+      rows[idx] = merged;
+      checkForeignKeys("db.patch", name, merged, next);
+      commitSnapshot(next);
+      recordWrite(name);
+      return some(merged);
     },
     delete(name, id) {
       const next = cloneTables(tables);
@@ -261,11 +317,34 @@ function createJsonDb(filePath = null) {
       const idx = rows.findIndex((row) => row && row.id === id);
       if (idx >= 0) {
         rows.splice(idx, 1);
+        const dirty = new Set();
+        applyDeleteCascade(next, name, new Set([id]), dirty);
         commitSnapshot(next);
         recordWrite(name);
+        for (const m of dirty) recordWrite(m);
         return true;
       }
       return false;
+    },
+    delete_where(name, filters) {
+      const opts = parseQueryOpts(name, filters || {}, false, false);
+      const next = cloneTables(tables);
+      const rows = next.get(name);
+      if (!rows || rows.length === 0) return 0;
+      const keep = [];
+      const removedIds = new Set();
+      for (const r of rows) {
+        if (matchesPreds(r, opts.preds)) removedIds.add(r.id);
+        else keep.push(r);
+      }
+      if (removedIds.size === 0) return 0;
+      next.set(name, keep);
+      const dirty = new Set();
+      applyDeleteCascade(next, name, removedIds, dirty);
+      commitSnapshot(next);
+      recordWrite(name);
+      for (const m of dirty) recordWrite(m);
+      return removedIds.size;
     },
     transaction(fn) {
       txStack.push(tables);
@@ -317,6 +396,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
     __aeNodeFs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const conn = new SqliteCtor(dbPath);
+  try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
   if (dbPath !== ":memory:") {
     try {
       conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
@@ -400,10 +480,30 @@ function createSqliteDb(SqliteCtor, dbPath) {
     }
   }
   function createTable(t) {
-    const cols = t.cols.map((f) => `, ${q(f.name)} ${SQL_TYPE[f.kind]}`).join("");
+    const cols = t.cols.map((f) => {
+      let def = `, ${q(f.name)} ${SQL_TYPE[f.kind]}`;
+      if (f.ref) {
+        const act = f.ref.onDelete === "cascade" ? "CASCADE" : f.ref.onDelete === "set_null" ? "SET NULL" : "RESTRICT";
+        def += ` REFERENCES ${q(f.ref.model)}(id) ON DELETE ${act}`;
+      }
+      return def;
+    }).join("");
     conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
     conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
     ensureIndexes(t);
+  }
+  function markDependentTablesDirty(parentName, visited = new Set()) {
+    for (const t of Object.values(schema)) {
+      if (visited.has(t.name)) continue;
+      for (const f of t.cols) {
+        if (f.ref && f.ref.model === parentName && (f.ref.onDelete === "cascade" || f.ref.onDelete === "set_null")) {
+          visited.add(t.name);
+          recordWrite(t.name);
+          if (f.ref.onDelete === "cascade") markDependentTablesDirty(t.name, visited);
+          break;
+        }
+      }
+    }
   }
   function insertRow(t, record, seqVal, conflict) {
     const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
@@ -630,6 +730,10 @@ function createSqliteDb(SqliteCtor, dbPath) {
       const row = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
       return row ? some(hydrate(t, row)) : None;
     },
+    exists(name, id) {
+      const t = tableOf(name);
+      return Boolean(prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(id)));
+    },
     where(name, filters) {
       const t = tableOf(name);
       const b = buildQuery(t, filters, true, true);
@@ -681,12 +785,45 @@ function createSqliteDb(SqliteCtor, dbPath) {
       if (Number(res && res.changes) > 0) recordWrite(t.name);
       return record;
     },
+    patch(name, id, fields) {
+      const t = tableOf(name);
+      const keys = Object.keys(fields || {}).filter((k) => k !== "id");
+      if (keys.length === 0) {
+        const cur = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+        return cur ? some(hydrate(t, cur)) : None;
+      }
+      const cols = keys.map((k) => {
+        const f = t.byName.get(k);
+        if (!f) throw new Error(`db.patch: model '${t.name}' has no field '${k}'`);
+        return f;
+      });
+      const sql = `UPDATE ${q(t.name)} SET ${cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
+      const res = prep(sql).run(...cols.map((f) => enc(f, fields[f.name])), String(id));
+      if (Number(res && res.changes) === 0) return None;
+      recordWrite(t.name);
+      const updated = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      return updated ? some(hydrate(t, updated)) : None;
+    },
     delete(name, id) {
       const t = tableOf(name);
       const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
       const deleted = Number(res && res.changes) > 0;
-      if (deleted) recordWrite(t.name);
+      if (deleted) {
+        recordWrite(t.name);
+        markDependentTablesDirty(t.name);
+      }
       return deleted;
+    },
+    delete_where(name, filters) {
+      const t = tableOf(name);
+      const b = buildQuery(t, filters || {}, false, false);
+      const res = prep(`DELETE FROM ${q(t.name)}${b.whereSql}`).run(...b.params);
+      const count = Number(res && res.changes) || 0;
+      if (count > 0) {
+        recordWrite(t.name);
+        markDependentTablesDirty(t.name);
+      }
+      return count;
     },
     // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
     transaction(fn) {
@@ -730,7 +867,12 @@ function createSqliteDb(SqliteCtor, dbPath) {
         txDepth = 0;
       }
       txDirty.length = 0;
-      for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
+      try { conn.exec("PRAGMA foreign_keys = OFF;"); } catch (_) {}
+      try {
+        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
+      } finally {
+        try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
+      }
       seq = 0;
     },
     close() {
@@ -1061,14 +1203,23 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
             };
             let idx = if f.indexed { ", indexed: true" } else { "" };
             let uniq = if f.unique { ", unique: true" } else { "" };
+            let fk = match &f.foreign_key {
+                Some(r) => format!(
+                    ", ref: {{ model: {}, onDelete: {} }}",
+                    escape_str(&r.target_model),
+                    escape_str(r.on_delete.as_str())
+                ),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "    {{ name: {}, kind: {}, opt: {}{}{}{} }},\n",
+                "    {{ name: {}, kind: {}, opt: {}{}{}{}{} }},\n",
                 escape_str(&f.name),
                 escape_str(kind),
                 opt,
                 def,
                 idx,
-                uniq
+                uniq,
+                fk
             ));
         }
         out.push_str("  ] },\n");

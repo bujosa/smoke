@@ -603,3 +603,170 @@ test "v0.7.1 stdlib, ranges, map mutations, rand, time, log, and HMAC webhook" {
     drop(srv);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v072_foreign_keys_and_db_exists_patch_delete_where() {
+    // 1. Static diagnostics for invalid @ref, db.patch, db.delete_where
+    let bad = r#"
+model ValueOnly {
+  label: String
+}
+
+model Parent {
+  id: String
+  name: String
+}
+
+model Child {
+  id: String
+  @ref(GhostModel)
+  a: String
+  @ref(ValueOnly)
+  b: String
+  @ref(Parent)
+  c: Int
+  @ref(Parent, set_null)
+  d: String
+}
+
+service BadDb {
+  fn oops() uses [db.write] {
+    let _p1 = db.patch("Parent", "1", id: "2")
+    let _p2 = db.patch("Parent", "1", nam: "typo")
+    let _d = db.delete_where("Parent", name: "x", limit: 5)
+  }
+}
+"#;
+    let bad_res = analyze("bad_v072.ae", bad);
+    let codes: Vec<&str> = bad_res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.iter().filter(|&&c| c == "E0116").count() >= 2, "{:#?}", bad_res.diagnostics);
+    assert!(codes.iter().filter(|&&c| c == "E0117").count() >= 4, "{:#?}", bad_res.diagnostics);
+    assert!(codes.contains(&"E0102"), "{:#?}", bad_res.diagnostics);
+
+    // 2. Full relational FK (restrict, cascade, set_null) + db.exists / db.patch / db.delete_where
+    let src = r#"
+model Org {
+  id: String
+  name: String
+}
+
+model User {
+  id: String
+  name: String
+}
+
+model Project {
+  id: String
+  @ref(Org, restrict)
+  org_id: String
+  title: String
+  budget: Int = 100
+}
+
+model Task {
+  id: String
+  @ref(Project, cascade)
+  project_id: String
+  @ref(User, set_null)
+  assignee_id: Option<String> = None
+  priority: Int = 1
+}
+
+test "v0.7.2 FK cascade, set_null, exists, patch, delete_where" {
+  db.insert("Org", Org(id: "o1", name: "Acme"))
+  db.insert("User", User(id: "u1", name: "Ada"))
+  db.insert("Project", Project(id: "p1", org_id: "o1", title: "Apollo", budget: 500))
+  db.insert("Task", Task(id: "t1", project_id: "p1", assignee_id: some("u1"), priority: 1))
+  db.insert("Task", Task(id: "t2", project_id: "p1", assignee_id: some("u1"), priority: 2))
+  db.insert("Task", Task(id: "t3", project_id: "p1", assignee_id: some("u1"), priority: 5))
+
+  // db.exists
+  assert db.exists("Project", "p1")
+  assert !db.exists("Project", "missing")
+
+  // db.patch partial update
+  let patched = db.patch("Project", "p1", title: "Apollo II", budget: 900).unwrap()
+  assert patched.title == "Apollo II"
+  assert patched.budget == 900
+  assert patched.org_id == "o1"
+  assert db.patch("Project", "nope", title: "X").is_none()
+
+  // @ref(User, set_null): deleting u1 nulls assignee_id on all tasks
+  assert db.delete("User", "u1")
+  assert db.find("Task", "t3").unwrap().assignee_id.is_none()
+
+  // db.delete_where bulk filtered delete (priority <= 2 removes t1 & t2)
+  let removed = db.delete_where("Task", priority_lte: 2)
+  assert removed == 2
+  assert db.count("Task") == 1
+  assert db.exists("Task", "t3")
+
+  // @ref(Project, cascade): deleting p1 auto-deletes remaining task t3
+  assert db.delete("Project", "p1")
+  assert db.count("Task") == 0
+
+  // Now Org o1 has no child projects so deleting o1 succeeds
+  assert db.delete("Org", "o1")
+  assert !db.exists("Org", "o1")
+}
+"#;
+    let res = analyze("v072_fk.ae", src);
+    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+
+    // Outline JSON exposes foreign keys
+    let outline = build_outline_json(&res.program, &res.file);
+    assert!(outline.contains("\"ref\": \"Org (restrict)\""), "{}", outline);
+    assert!(outline.contains("\"ref\": \"Project (cascade)\""), "{}", outline);
+    assert!(outline.contains("\"ref\": \"User (set_null)\""), "{}", outline);
+
+    // Run on BOTH SQLite and JSON fallback!
+    let (ok_sql, out_sql) = aether::codegen::test_runner::run_inline_tests(&res.program).unwrap();
+    assert!(ok_sql, "SQLite FK test failed:\n{}", out_sql);
+
+    let (ok_json, out_json) = aether::codegen::test_runner::run_inline_tests_with_env(
+        &res.program,
+        &[("AETHER_DB_DRIVER", "json")],
+    )
+    .unwrap();
+    assert!(ok_json, "JSON fallback FK test failed:\n{}", out_json);
+
+    // 3. Verify dangling FK insert & RESTRICT delete actually fail on BOTH SQLite and JSON!
+    let violation_src = r#"
+model Org {
+  id: String
+  name: String
+}
+
+model Project {
+  id: String
+  @ref(Org, restrict)
+  org_id: String
+}
+
+test "dangling insert fails" {
+  db.insert("Project", Project(id: "p1", org_id: "missing-org"))
+}
+
+test "restrict delete fails while child exists" {
+  db.insert("Org", Org(id: "o1", name: "Acme"))
+  db.insert("Project", Project(id: "p1", org_id: "o1"))
+  db.delete("Org", "o1")
+}
+"#;
+    let vres = analyze("fk_viol.ae", violation_src);
+    assert!(!vres.has_errors(), "{:#?}", vres.diagnostics);
+    for driver in ["sqlite", "json"] {
+        let (ok, out) = aether::codegen::test_runner::run_inline_tests_with_env(
+            &vres.program,
+            &[("AETHER_DB_DRIVER", driver)],
+        )
+        .unwrap();
+        assert!(!ok, "Expected FK violations to fail on driver={}: {}", driver, out);
+        assert!(
+            out.contains("\"failed\": 2") && out.to_lowercase().contains("foreign key"),
+            "Expected 2 FOREIGN KEY failures on driver={}:\n{}",
+            driver,
+            out
+        );
+    }
+}

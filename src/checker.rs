@@ -137,8 +137,8 @@ pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
-    "all", "find", "where", "first", "count", "insert", "upsert", "update", "delete",
-    "transaction", "reset",
+    "all", "find", "exists", "where", "first", "count", "insert", "upsert", "update", "patch",
+    "delete", "delete_where", "transaction", "reset",
 ];
 
 const NET_OPTIONS: &[&str] = &["timeout_ms", "headers", "auth", "content_type"];
@@ -687,6 +687,88 @@ impl<'a> Checker<'a> {
                     )
                     .with_hint("Database indexes support String, Id, Int, Float, Bool, unit enums, and Option of those."),
                 );
+            }
+            if let Some(fk) = &field.foreign_key {
+                match self.models.get(&fk.target_model) {
+                    None => {
+                        let candidates: Vec<String> = self.models.keys().cloned().collect();
+                        let mut diag = Diagnostic::error(
+                            "E0116",
+                            "type",
+                            format!(
+                                "Unknown referenced model '{}' in '@ref({})' on '{}.{}'",
+                                fk.target_model, fk.target_model, model.name, field.name
+                            ),
+                            fk.target_span,
+                        );
+                        if let Some(best) = closest_match(&fk.target_model, &candidates) {
+                            diag = diag
+                                .with_hint(format!("Did you mean model '{}'?", best))
+                                .with_fix(format!("Replace with '{}'", best), fk.target_span, best);
+                        } else {
+                            diag = diag.with_hint("Referenced model in '@ref(Model)' must be declared as a 'model'.");
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                    Some(target) => {
+                        let target_has_id = target
+                            .fields
+                            .iter()
+                            .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"));
+                        if !target_has_id {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0116",
+                                    "type",
+                                    format!(
+                                        "Referenced model '{}' in '@ref({})' has no 'id: String' primary key",
+                                        target.name, fk.target_model
+                                    ),
+                                    fk.target_span,
+                                )
+                                .with_hint(format!(
+                                    "Add 'id: String' to model '{}' so foreign keys can reference it.",
+                                    target.name
+                                )),
+                            );
+                        }
+                    }
+                }
+                let is_opt = field.ty.name == "Option";
+                let inner = unwrap_option_type(&field.ty);
+                if !matches!(inner.name.as_str(), "String" | "Id") {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0117",
+                            "type",
+                            format!(
+                                "Foreign key field '{}.{}' with '@ref' must have type String, Id, Option<String>, or Option<Id>, got '{}'",
+                                model.name,
+                                field.name,
+                                field.ty.display()
+                            ),
+                            field.ty.span,
+                        ),
+                    );
+                }
+                if fk.on_delete == OnDeletePolicy::SetNull && !is_opt {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0117",
+                            "type",
+                            format!(
+                                "'@ref({}, set_null)' on '{}.{}' requires an Option<String> field",
+                                fk.target_model, model.name, field.name
+                            ),
+                            fk.span,
+                        )
+                        .with_hint(format!(
+                            "Change '{}: {}' to 'Option<String>' or use 'cascade' / 'restrict'.",
+                            field.name,
+                            field.ty.display()
+                        )),
+                    );
+                }
             }
             if let Some(c) = &field.constraint {
                 let mut scope = HashSet::new();
@@ -3681,7 +3763,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let eff = match method {
-            "all" | "find" | "where" | "first" | "count" => "db.read",
+            "all" | "find" | "exists" | "where" | "first" | "count" => "db.read",
             _ => "db.write",
         };
         effects.entry(eff.to_string()).or_insert(call_span);
@@ -3706,7 +3788,7 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            "where" | "first" | "count" => {
+            "where" | "first" | "count" | "delete_where" => {
                 if args.is_empty() {
                     self.expect_arg_count(&api, 1, args, call_span);
                     return;
@@ -3743,7 +3825,7 @@ impl<'a> Checker<'a> {
                     if matches!(fname.as_str(), "order_by" | "limit" | "offset")
                         && !model.fields.iter().any(|f| f.name == *fname)
                     {
-                        if method == "count" {
+                        if method == "count" || method == "delete_where" {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0102",
@@ -3905,11 +3987,80 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "patch" => {
+                if args.len() < 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!(
+                                "'db.patch' expects table name, id, and at least one named field update (got {} args)",
+                                args.len()
+                            ),
+                            call_span,
+                        )
+                        .with_hint("Write: db.patch(\"Model\", id, field: new_value)"),
+                    );
+                    return;
+                }
+                let model = self.check_db_table(&api, args);
+                let mut seen = HashSet::new();
+                for arg in &args[2..] {
+                    let Some(fname) = &arg.name else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0102",
+                                "type",
+                                "'db.patch' field updates must be named arguments (field: value)",
+                                arg.span,
+                            ),
+                        );
+                        continue;
+                    };
+                    let fspan = arg.name_span.unwrap_or(arg.span);
+                    if fname == "id" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0117",
+                                "type",
+                                "'db.patch' cannot modify primary key field 'id'",
+                                fspan,
+                            ),
+                        );
+                        continue;
+                    }
+                    if !seen.insert(fname.clone()) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!("'db.patch' field '{}' is given more than once", fname),
+                            fspan,
+                        ));
+                    }
+                    if let Some(m) = &model {
+                        if !m.fields.iter().any(|f| f.name == *fname) {
+                            let names: Vec<String> = m.fields.iter().map(|f| f.name.clone()).collect();
+                            let mut diag = Diagnostic::error(
+                                "E0117",
+                                "type",
+                                format!("Model '{}' has no field '{}' to patch", m.name, fname),
+                                fspan,
+                            );
+                            if let Some(best) = closest_match(fname, &names) {
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", best))
+                                    .with_fix(format!("Replace with '{}'", best), fspan, best);
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                    }
+                }
+            }
             _ => {
                 let expected = match method {
                     "all" => 1,
                     "update" => 3,
-                    _ => 2, // find, insert, upsert, delete
+                    _ => 2, // find, exists, insert, upsert, delete
                 };
                 if self.expect_arg_count(&api, expected, args, call_span) {
                     self.check_db_table(&api, args);

@@ -1724,7 +1724,12 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             emit_positional_then_options(args, ctx)
                         );
                     }
-                    if root == "db" && matches!(field.as_str(), "where" | "first" | "count") {
+                    if root == "db"
+                        && matches!(
+                            field.as_str(),
+                            "where" | "first" | "count" | "patch" | "delete_where"
+                        )
+                    {
                         return format!(
                             "db.{}({})",
                             field,

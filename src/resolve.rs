@@ -282,6 +282,9 @@ impl<'a> Rewriter<'a> {
             Item::Model(m) => {
                 for f in &mut m.fields {
                     self.ty(&mut f.ty);
+                    if let Some(fk) = &mut f.foreign_key {
+                        self.symbol(&mut fk.target_model, fk.target_span);
+                    }
                     if let Some(c) = &mut f.constraint {
                         self.expr(c);
                     }

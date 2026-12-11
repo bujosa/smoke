@@ -46,6 +46,7 @@ model Product {
 
 model Review {
   id: String
+  @ref(Product, cascade)
   @index product_id: String
   author: String
   rating: Int

@@ -65,12 +65,19 @@ impl SymbolIndex {
                         },
                     );
                     for f in &m.fields {
-                        let attr = if f.unique {
-                            "@unique "
+                        let mut attrs = Vec::new();
+                        if let Some(fk) = &f.foreign_key {
+                            attrs.push(format!("@ref({}, {})", fk.target_model, fk.on_delete.as_str()));
+                        }
+                        if f.unique {
+                            attrs.push("@unique".to_string());
                         } else if f.indexed {
-                            "@index "
+                            attrs.push("@index".to_string());
+                        }
+                        let attr = if attrs.is_empty() {
+                            String::new()
                         } else {
-                            ""
+                            format!("{} ", attrs.join(" "))
                         };
                         let f_hover = format!(
                             "```aether\n{}{}.{}: {}\n```",
@@ -317,13 +324,16 @@ impl SymbolIndex {
                 "db" => &[
                     ("all", "method", "db.all(\"Model\") -> List<Model>"),
                     ("find", "method", "db.find(\"Model\", id) -> Option<Model>"),
+                    ("exists", "method", "db.exists(\"Model\", id) -> Bool"),
                     ("where", "method", "db.where(\"Model\", field: val, order_by:, limit:, offset:) -> List<Model>"),
                     ("first", "method", "db.first(\"Model\", field: val, order_by:) -> Option<Model>"),
                     ("count", "method", "db.count(\"Model\", field: val) -> Int"),
                     ("insert", "method", "db.insert(\"Model\", record) -> Model"),
                     ("upsert", "method", "db.upsert(\"Model\", record) -> Model"),
                     ("update", "method", "db.update(\"Model\", id, record) -> Model"),
+                    ("patch", "method", "db.patch(\"Model\", id, field: val, ...) -> Option<Model>"),
                     ("delete", "method", "db.delete(\"Model\", id) -> Bool"),
+                    ("delete_where", "method", "db.delete_where(\"Model\", field: val, ...) -> Int"),
                     ("transaction", "method", "db.transaction(() => { ... }) -> Result<T, E>"),
                     ("reset", "method", "db.reset() (test-only)"),
                 ],

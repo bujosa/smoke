@@ -1690,7 +1690,36 @@ impl TypeChecker {
                     None => Ty::Option(Box::new(Ty::Unknown)),
                 }
             }
-            "where" | "first" | "count" => {
+            "exists" => {
+                if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.exists'");
+                }
+                Ty::Bool
+            }
+            "patch" => {
+                if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.patch'");
+                }
+                if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                    for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(2) {
+                        let Some(fname) = &arg.name else { continue };
+                        if let Some(field) = model.fields.iter().find(|f| f.name == *fname) {
+                            let expected = self.resolve_type(&field.ty);
+                            self.expect_type(
+                                &expected,
+                                actual,
+                                arg.value.span,
+                                &format!("patch field '{}.{}' of 'db.patch'", model.name, fname),
+                            );
+                        }
+                    }
+                }
+                match table_model {
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    None => Ty::Option(Box::new(Ty::Unknown)),
+                }
+            }
+            "where" | "first" | "count" | "delete_where" => {
                 if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
                     for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(1) {
                         let Some(fname) = &arg.name else { continue };

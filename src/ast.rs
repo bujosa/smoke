@@ -100,6 +100,31 @@ pub struct ModelDecl {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDeletePolicy {
+    Restrict,
+    Cascade,
+    SetNull,
+}
+
+impl OnDeletePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnDeletePolicy::Restrict => "restrict",
+            OnDeletePolicy::Cascade => "cascade",
+            OnDeletePolicy::SetNull => "set_null",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ForeignKeyRef {
+    pub target_model: String,
+    pub target_span: Span,
+    pub on_delete: OnDeletePolicy,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelField {
     pub name: String,
@@ -109,6 +134,7 @@ pub struct ModelField {
     pub default: Option<Expr>,
     pub indexed: bool,
     pub unique: bool,
+    pub foreign_key: Option<ForeignKeyRef>,
     pub span: Span,
 }
 
