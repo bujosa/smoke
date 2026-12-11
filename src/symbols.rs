@@ -371,6 +371,18 @@ impl SymbolIndex {
                     ("info", "method", "log.info(msg: String)"),
                     ("error", "method", "log.error(msg: String)"),
                 ],
+                "device" => &[
+                    ("haptics", "module", "device.haptics.impact(style?: \"light\"|\"medium\"|\"heavy\")"),
+                    ("camera", "module", "device.camera.capture() -> Result<String, String>"),
+                    ("gps", "module", "device.gps.current() -> Result<String, String>"),
+                    ("biometrics", "module", "device.biometrics.authenticate(reason?: String) -> Result<Bool, String>"),
+                    ("push", "module", "device.push.request_permission() -> Result<String, String>"),
+                ],
+                "haptics" => &[("impact", "method", "device.haptics.impact(style?: String) -> Void")],
+                "camera" => &[("capture", "method", "device.camera.capture() -> Result<String, String>")],
+                "gps" => &[("current", "method", "device.gps.current() -> Result<String, String>")],
+                "biometrics" => &[("authenticate", "method", "device.biometrics.authenticate(reason?: String) -> Result<Bool, String>")],
+                "push" => &[("request_permission", "method", "device.push.request_permission() -> Result<String, String>")],
                 _ => &[],
             };
             if !builtins.is_empty() {
@@ -420,7 +432,7 @@ impl SymbolIndex {
             "Page", "Column", "Row", "Split", "Grid", "Card", "Heading", "Subheading", "Text",
             "Badge", "Stat", "ProgressBar", "Banner", "EmptyState", "Divider", "Image", "Price",
             "SpecRow", "Splash", "Modal", "Slot", "Input", "Textarea", "Select", "Button",
-            "Checkbox", "Link", "Spinner",
+            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table",
         ] {
             out.push((ui_el.to_string(), "view", format!("Built-in UI primitive {}", ui_el)));
         }

@@ -33,6 +33,9 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Slot", &["key"]),
     ("Link", &["to", "label", "variant", "control_id", "key"]),
     ("Spinner", &["label", "size", "key"]),
+    ("Tabs", &["items", "active", "on_change", "control_id", "key"]),
+    ("Avatar", &["name", "src", "size", "tone", "key"]),
+    ("Table", &["columns", "rows", "empty_text", "key"]),
     (
         "Textarea",
         &[
@@ -3005,7 +3008,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
                 }
-                // Check nested device.camera.capture()
+                // Check nested device.<cap>.<method>()
                 if let ExprKind::Field {
                     object: inner_obj,
                     field: cap,
@@ -3013,6 +3016,68 @@ impl<'a> Checker<'a> {
                 {
                     if let ExprKind::Ident(root) = &inner_obj.kind {
                         if root == "device" {
+                            let valid_methods: Option<&[&str]> = match cap.as_str() {
+                                "haptics" => Some(&["impact"]),
+                                "camera" => Some(&["capture"]),
+                                "gps" => Some(&["current"]),
+                                "biometrics" => Some(&["authenticate"]),
+                                "push" => Some(&["request_permission"]),
+                                _ => None,
+                            };
+                            if let Some(methods) = valid_methods {
+                                if !methods.contains(&field.as_str()) {
+                                    self.unknown_capability_method(
+                                        &format!("device.{}", cap),
+                                        field,
+                                        methods,
+                                        &[
+                                            ("vibrate", "impact"),
+                                            ("take_photo", "capture"),
+                                            ("photo", "capture"),
+                                            ("location", "current"),
+                                            ("get", "current"),
+                                            ("auth", "authenticate"),
+                                            ("verify", "authenticate"),
+                                            ("permission", "request_permission"),
+                                            ("register", "request_permission"),
+                                        ],
+                                        callee,
+                                    );
+                                    return;
+                                }
+                                let is_async_dev = cap != "haptics";
+                                if is_async_dev {
+                                    if let Some(sync_ctx) = self.sync_only_context {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E0304",
+                                                "boundary",
+                                                format!(
+                                                    "Cannot call async 'device.{}.{}' directly inside '{}'",
+                                                    cap, field, sync_ctx
+                                                ),
+                                                call_span,
+                                            )
+                                            .with_hint("Call async device APIs inside 'on_mount', a view method ('fn'), or an event handler lambda."),
+                                        );
+                                    }
+                                }
+                            } else {
+                                let valid_caps = &["haptics", "camera", "gps", "biometrics", "push"];
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0114",
+                                        "semantic",
+                                        format!("Unknown device capability 'device.{}'", cap),
+                                        call_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Valid device capabilities: {}.",
+                                        valid_caps.join(", ")
+                                    )),
+                                );
+                                return;
+                            }
                             effects
                                 .entry(format!("device.{}", cap))
                                 .or_insert(call_span);

@@ -39,9 +39,9 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP + Typed RPC + Live SSE 
 
 ## UI Primitives & Tokens
 - Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
-- Display: `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
-- Controls: `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button`, `Checkbox`
-- Client helpers: `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`.
+- Display: `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
+- Controls: `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button`, `Checkbox`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`
+- Client helpers: `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
 ## CLI & MCP
 `aether new` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `test --json` · `dev --port 3000` · `build --target all` · `lsp` · `mcp`

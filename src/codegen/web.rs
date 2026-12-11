@@ -1152,6 +1152,38 @@ fn emit_element_web(
                 indent, target, size, label, label, key_js
             ));
         }
+        "Tabs" => {
+            let items = opt_expr(props, "items", ctx, "[]");
+            let active = opt_expr(props, "active", ctx, "\"\"");
+            let control_id = opt_expr(props, "control_id", ctx, "null");
+            let on_change = match get_prop(props, "on_change") {
+                Some(h) => emit_expr(h, ctx),
+                None => "null".to_string(),
+            };
+            out.push_str(&format!(
+                "{}{{ const __tabItems = Array.isArray({}) ? {} : []; const __tabActive = String({}); const __tabCb = {}; {}.push(__ae_h(\"div\", {{ className: \"ae-tabs\", role: \"tablist\", \"data-ae-id\": {} }}, __tabItems.map((__t) => {{ const __tv = String(__t); const __sel = __tv === __tabActive; return __ae_h(\"button\", {{ type: \"button\", role: \"tab\", \"aria-selected\": String(__sel), className: __sel ? \"ae-tab ae-tab-active\" : \"ae-tab\", onClick: () => {{ if (typeof __tabCb === \"function\") __tabCb(__tv); }} }}, [__tv], __tv); }}), {})); }}\n",
+                indent, items, items, active, on_change, target, control_id, key_js
+            ));
+        }
+        "Avatar" => {
+            let name = opt_expr(props, "name", ctx, "\"\"");
+            let src = opt_expr(props, "src", ctx, "\"\"");
+            let size = opt_expr(props, "size", ctx, "\"md\"");
+            let tone = opt_expr(props, "tone", ctx, "\"accent\"");
+            out.push_str(&format!(
+                "{}{{ const __avName = String({} || \"\").trim(); const __avSrc = String({} || \"\").trim(); const __avParts = __avName ? __avName.split(/\\s+/).filter(Boolean) : []; const __avInit = __avParts.length >= 2 ? (__avParts[0][0] + __avParts[__avParts.length - 1][0]).toUpperCase() : (__avName.slice(0, 2).toUpperCase() || \"?\"); {}.push(__ae_h(\"div\", {{ className: `ae-avatar ae-avatar-${{{}}} ae-avatar-${{{}}}`, title: __avName || null, \"aria-label\": __avName || \"Avatar\" }}, __avSrc ? [__ae_h(\"img\", {{ className: \"ae-avatar-img\", src: __avSrc, alt: __avName }}, [])] : [__ae_h(\"span\", {{ className: \"ae-avatar-initials\" }}, [__avInit])], {})); }}\n",
+                indent, name, src, target, size, tone, key_js
+            ));
+        }
+        "Table" => {
+            let columns = opt_expr(props, "columns", ctx, "[]");
+            let rows = opt_expr(props, "rows", ctx, "[]");
+            let empty_text = opt_expr(props, "empty_text", ctx, "\"Sin registros\"");
+            out.push_str(&format!(
+                "{}{{ const __tCols = Array.isArray({}) ? {} : []; const __tRows = Array.isArray({}) ? {} : []; const __tEmpty = String({}); {}.push(__ae_h(\"div\", {{ className: \"ae-table-wrap\" }}, [__ae_h(\"table\", {{ className: \"ae-table\" }}, [__ae_h(\"thead\", {{}}, [__ae_h(\"tr\", {{}}, __tCols.map((__c) => __ae_h(\"th\", {{}}, [String(__c)])))]), __ae_h(\"tbody\", {{}}, __tRows.length ? __tRows.map((__r, __ri) => __ae_h(\"tr\", {{}}, (Array.isArray(__r) ? __r : []).map((__cell) => __ae_h(\"td\", {{}}, [String(__cell ?? \"\")])), String(__ri))) : [__ae_h(\"tr\", {{ className: \"ae-table-empty-row\" }}, [__ae_h(\"td\", {{ colSpan: String(Math.max(1, __tCols.length)) }}, [__tEmpty])])])])], {})); }}\n",
+                indent, columns, columns, rows, rows, empty_text, target, key_js
+            ));
+        }
         other => {
             if ctx.views.contains(other) {
                 let mut pairs = Vec::new();
@@ -1507,6 +1539,55 @@ const storage = {
     try {
       if (typeof localStorage !== "undefined") localStorage.removeItem(`__ae_s:${k}`);
     } catch (_) {}
+  },
+};
+
+const device = {
+  haptics: {
+    impact(style = "medium") {
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(style === "heavy" ? 35 : style === "light" ? 10 : 20);
+        }
+      } catch (_) {}
+    },
+  },
+  camera: {
+    async capture() {
+      return err("device.camera.capture requires a mobile runtime");
+    },
+  },
+  gps: {
+    async current() {
+      if (typeof navigator === "undefined" || !navigator.geolocation) {
+        return err("Geolocation unavailable in this browser");
+      }
+      return new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve(ok(`${pos.coords.latitude},${pos.coords.longitude}`)),
+          (e) => resolve(err(String((e && e.message) || "Location denied"))),
+          { timeout: 8000 }
+        );
+      });
+    },
+  },
+  biometrics: {
+    async authenticate(_reason = "") {
+      return err("device.biometrics.authenticate requires a mobile runtime");
+    },
+  },
+  push: {
+    async request_permission() {
+      if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") {
+        return err("Notifications unavailable in this browser");
+      }
+      try {
+        const res = await Notification.requestPermission();
+        return res === "granted" ? ok("granted") : err("Notification permission denied");
+      } catch (e) {
+        return err(String((e && e.message) || e));
+      }
+    },
   },
 };
 
@@ -2646,4 +2727,93 @@ body {
 .ae-spinner-sm .ae-spinner-ring { width: 14px; height: 14px; border-width: 2px; }
 .ae-spinner-lg .ae-spinner-ring { width: 26px; height: 26px; border-width: 3px; }
 @keyframes ae-spin { to { transform: rotate(360deg); } }
+
+/* ---- v0.6.2 Cross-Platform Primitives: Tabs, Avatar, Table ---- */
+.ae-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--surface-border);
+}
+.ae-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.ae-tab:hover { color: var(--text); }
+.ae-tab-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.ae-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  user-select: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--surface-border);
+}
+.ae-avatar-sm { width: 30px; height: 30px; font-size: 11px; }
+.ae-avatar-md { width: 40px; height: 40px; font-size: 14px; }
+.ae-avatar-lg { width: 56px; height: 56px; font-size: 18px; }
+.ae-avatar-neutral { background: var(--surface-2); color: var(--muted); }
+.ae-avatar-accent { background: var(--accent-soft); color: var(--accent); }
+.ae-avatar-success { background: rgba(16, 185, 129, 0.16); color: #10b981; }
+.ae-avatar-warning { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.ae-avatar-danger { background: rgba(244, 63, 94, 0.16); color: var(--danger); }
+.ae-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.ae-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.ae-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+.ae-table thead th {
+  padding: 11px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--surface-border);
+}
+.ae-table tbody td {
+  padding: 11px 14px;
+  color: var(--text);
+  border-bottom: 1px solid var(--surface-border);
+}
+.ae-table tbody tr:last-child td { border-bottom: 0; }
+.ae-table tbody tr:hover { background: var(--surface-2); }
+.ae-table-empty-row td {
+  text-align: center;
+  color: var(--muted);
+  padding: 24px 14px;
+}
 "##;

@@ -126,9 +126,23 @@ fn build_program_inner(
         let app_path = mobile_dir.join("App.tsx");
         let code = mobile::emit_mobile(program);
         fs::write(&app_path, code).map_err(|e| e.to_string())?;
+        let pkg_path = mobile_dir.join("package.json");
+        fs::write(&pkg_path, mobile::emit_mobile_package_json(program))
+            .map_err(|e| e.to_string())?;
+        let expo_cfg_path = mobile_dir.join("app.json");
+        fs::write(&expo_cfg_path, mobile::emit_mobile_app_json(program))
+            .map_err(|e| e.to_string())?;
         artifacts.push(BuildArtifact {
             target: "mobile".to_string(),
             path: app_path,
+        });
+        artifacts.push(BuildArtifact {
+            target: "mobile".to_string(),
+            path: pkg_path,
+        });
+        artifacts.push(BuildArtifact {
+            target: "mobile".to_string(),
+            path: expo_cfg_path,
         });
         copy_extern_modules(program, files, &mobile_dir, "mobile", &mut artifacts)?;
     }

@@ -901,3 +901,172 @@ test "v0.6.1 raw strings, map literals, while/break/continue, snake_case stdlib,
     assert!(mob_tsx.contains("keyboardType="));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v062_mobile_parity_device_apis_and_tabs_avatar_table() {
+    // 1. Invalid Avatar tokens & unknown device methods emit clean diagnostics
+    let bad = r#"
+view Bad uses [ui, device.camera] {
+  state x: String = ""
+  derived nope = device.camera.capture()
+  fn wrong() uses [device.camera] {
+    let _r = device.camera.take_photo()
+  }
+  render {
+    Page(title: "Bad") {
+      Avatar(name: "Ada", size: "xxl", tone: "rainbow")
+    }
+  }
+}
+"#;
+    let bad_res = analyze("bad_v062.ae", bad);
+    assert!(
+        bad_res.diagnostics.iter().any(|d| d.code == "E0304"),
+        "Expected E0304 for async device.camera.capture() in derived: {:#?}",
+        bad_res.diagnostics
+    );
+    assert!(
+        bad_res.diagnostics.iter().any(|d| d.code == "E0114"),
+        "Expected E0114 for unknown device.camera.take_photo(): {:#?}",
+        bad_res.diagnostics
+    );
+    assert!(
+        bad_res.diagnostics.iter().filter(|d| d.code == "E0137").count() >= 2,
+        "Expected E0137 for invalid Avatar size & tone: {:#?}",
+        bad_res.diagnostics
+    );
+
+    // 2. Full valid Mobile + Web app using device.*, storage.local, layout tokens, Tabs, Avatar, Table
+    let src = r#"
+view FieldApp uses [ui, storage.local, device.haptics, device.camera, device.gps, device.biometrics, device.push] {
+  state active_tab: String = "Overview"
+  state photo: String = ""
+  state coords: String = ""
+  state status: String = "Ready"
+
+  fn snap_photo() uses [ui, device.haptics, device.camera] {
+    device.haptics.impact("medium")
+    let res = device.camera.capture()
+    match res {
+      Ok(uri) => {
+        photo = uri
+        ui.toast("Photo captured")
+      }
+      Err(msg) => {
+        status = msg
+        ui.toast(msg)
+      }
+    }
+  }
+
+  fn check_gps() uses [ui, device.gps, device.biometrics, device.push, storage.local] {
+    let loc = device.gps.current()
+    coords = loc.unwrap_or("0,0")
+    let _ok = device.biometrics.authenticate("Unlock field log")
+    let _tok = device.push.request_permission()
+    storage.set("last_coords", coords)
+    ui.celebrate()
+  }
+
+  render {
+    Page(title: "FieldOps Mobile", theme: "focus") {
+      Column(gap: 14, width: "md", padding: 12) {
+        Row(justify: "between", align: "center", tone: "muted", radius: "lg") {
+          Avatar(name: "Ada Lovelace", size: "md", tone: "accent")
+          Avatar(name: "Grace Hopper", src: photo, size: "sm", tone: "success")
+        }
+        Tabs(
+          items: ["Overview", "Logs"],
+          active: active_tab,
+          on_change: (tab) => { active_tab = tab }
+        )
+        Card(padding: 14, radius: "lg", tone: "default", hide_on: "desktop") {
+          Text("Mobile-only quick controls")
+          Button(label: "Take Photo", on_click: () => snap_photo())
+          Button(label: "Sync GPS", variant: "secondary", on_click: () => check_gps())
+        }
+        Table(
+          columns: ["Field", "Value"],
+          rows: [["Tab", active_tab], ["Coords", coords], ["Status", status]],
+          empty_text: "No data"
+        )
+      }
+    }
+  }
+}
+
+route "/" -> FieldApp
+"#;
+    let res = analyze("field_ops.ae", src);
+    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+
+    let dir = std::env::temp_dir().join(format!("aether_v062_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let artifacts = build_program(&res.program, BuildTarget::All, &dir).unwrap();
+    assert_eq!(artifacts.len(), 7, "Expected 7 artifacts including mobile/package.json & app.json");
+
+    // Verify Web JS + CSS
+    let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
+    let web_css = fs::read_to_string(dir.join("web/styles.css")).unwrap();
+    assert!(web_js.contains("ae-tabs"));
+    assert!(web_js.contains("ae-avatar"));
+    assert!(web_js.contains("ae-table"));
+    assert!(web_js.contains("await device.camera.capture()"));
+    assert!(web_js.contains("await device.gps.current()"));
+    assert!(web_js.contains("const device = {"));
+    assert!(web_css.contains(".ae-tabs"));
+    assert!(web_css.contains(".ae-avatar"));
+    assert!(web_css.contains(".ae-table"));
+
+    // Syntax-check generated Web JS with Node/Bun
+    let check_web = std::process::Command::new("node")
+        .arg("--check")
+        .arg(dir.join("web/app.js"))
+        .output()
+        .expect("node --check failed");
+    assert!(
+        check_web.status.success(),
+        "web/app.js syntax error: {}",
+        String::from_utf8_lossy(&check_web.stderr)
+    );
+
+    // Verify Mobile App.tsx parity
+    let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
+    assert!(mob_tsx.contains("Vibration"));
+    assert!(mob_tsx.contains("__ae_hydrateStorage"));
+    assert!(mob_tsx.contains("__ae_persistToken"));
+    assert!(mob_tsx.contains("styles.toastBanner"));
+    assert!(mob_tsx.contains("__ae_tokenStyle"));
+    assert!(mob_tsx.contains("expo-image-picker"));
+    assert!(mob_tsx.contains("expo-location"));
+    assert!(mob_tsx.contains("expo-local-authentication"));
+    assert!(mob_tsx.contains("expo-notifications"));
+    assert!(mob_tsx.contains("await device.camera.capture()"));
+    assert!(mob_tsx.contains("accessibilityRole=\"tablist\""));
+    assert!(mob_tsx.contains("styles.avatar"));
+    assert!(mob_tsx.contains("styles.tableWrap"));
+
+    // Verify generated Expo package.json & app.json parse cleanly and include required native deps
+    let pkg_raw = fs::read_to_string(dir.join("mobile/package.json")).unwrap();
+    let pkg = aether::json_parse::parse_json(&pkg_raw).expect("mobile/package.json must be valid JSON");
+    assert_eq!(pkg.get("name").and_then(|v| v.as_str()), Some("fieldops-mobile"));
+    let deps = pkg.get("dependencies").unwrap();
+    assert!(deps.get("@react-native-async-storage/async-storage").is_some());
+    assert!(deps.get("expo-haptics").is_some());
+    assert!(deps.get("expo-image-picker").is_some());
+    assert!(deps.get("expo-location").is_some());
+    assert!(deps.get("expo-local-authentication").is_some());
+    assert!(deps.get("expo-notifications").is_some());
+
+    let app_raw = fs::read_to_string(dir.join("mobile/app.json")).unwrap();
+    let app_json = aether::json_parse::parse_json(&app_raw).expect("mobile/app.json must be valid JSON");
+    assert_eq!(
+        app_json.get("expo").and_then(|e| e.get("name")).and_then(|v| v.as_str()),
+        Some("FieldOps Mobile")
+    );
+    assert!(app_raw.contains("NSCameraUsageDescription"));
+    assert!(app_raw.contains("NSLocationWhenInUseUsageDescription"));
+    assert!(app_raw.contains("NSFaceIDUsageDescription"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

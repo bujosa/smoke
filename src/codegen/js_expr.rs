@@ -1616,6 +1616,33 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         };
                     }
                 }
+                // Async nested device.<cap>.<method>() calls
+                if let ExprKind::Field {
+                    object: inner_obj,
+                    field: cap,
+                } = &object.kind
+                {
+                    if let ExprKind::Ident(root) = &inner_obj.kind {
+                        if root == "device"
+                            && matches!(
+                                (cap.as_str(), field.as_str()),
+                                ("camera", "capture")
+                                    | ("gps", "current")
+                                    | ("biometrics", "authenticate")
+                                    | ("push", "request_permission")
+                            )
+                        {
+                            let rendered_args: Vec<String> =
+                                args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
+                            return format!(
+                                "(await device.{}.{}({}))",
+                                cap,
+                                field,
+                                rendered_args.join(", ")
+                            );
+                        }
+                    }
+                }
             }
 
             // Model constructor with named or positional args
@@ -1755,6 +1782,25 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 }
                 if ctx.services.contains(root) {
                     return ctx.service_call_is_async(root, field);
+                }
+            }
+            if let ExprKind::Field {
+                object: inner_obj,
+                field: cap,
+            } = &object.kind
+            {
+                if let ExprKind::Ident(root) = &inner_obj.kind {
+                    if root == "device"
+                        && matches!(
+                            (cap.as_str(), field.as_str()),
+                            ("camera", "capture")
+                                | ("gps", "current")
+                                | ("biometrics", "authenticate")
+                                | ("push", "request_permission")
+                        )
+                    {
+                        return true;
+                    }
                 }
             }
             false

@@ -612,8 +612,27 @@ impl TypeChecker {
             | ("Button", "on_cancel") => {
                 self.expect_type(&Ty::Action(Some(0)), actual, prop.value.span, &ctx_label);
             }
-            ("Checkbox", "on_change") => {
+            ("Checkbox", "on_change") | ("Tabs", "on_change") => {
                 self.expect_type(&Ty::Action(Some(1)), actual, prop.value.span, &ctx_label);
+            }
+            ("Tabs", "items") | ("Table", "columns") => {
+                self.expect_type(
+                    &Ty::List(Box::new(Ty::Str)),
+                    actual,
+                    prop.value.span,
+                    &ctx_label,
+                );
+            }
+            ("Table", "rows") => {
+                self.expect_type(
+                    &Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
+                    actual,
+                    prop.value.span,
+                    &ctx_label,
+                );
+            }
+            ("Tabs", "active") => {
+                self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
             (_, "gap" | "padding" | "columns" | "height" | "cents" | "rows" | "max_length")
             | ("ProgressBar", "value" | "max") => {
@@ -626,7 +645,8 @@ impl TypeChecker {
                 _,
                 "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
                 | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
-                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on" | "kind",
+                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on" | "kind"
+                | "name" | "empty_text",
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 if let ExprKind::Str(lit) = &prop.value.kind {
@@ -637,8 +657,11 @@ impl TypeChecker {
                         ("Column" | "Row" | "Card", "tone") => {
                             Some(&["default", "muted", "accent", "success", "warning", "danger"])
                         }
+                        ("Avatar", "tone") => {
+                            Some(&["neutral", "accent", "success", "warning", "danger"])
+                        }
                         ("Link", "variant") => Some(&["default", "muted", "button"]),
-                        ("Spinner", "size") => Some(&["sm", "md", "lg"]),
+                        ("Spinner" | "Avatar", "size") => Some(&["sm", "md", "lg"]),
                         ("Input", "kind") => Some(&[
                             "text", "password", "email", "number", "search", "tel", "url", "date",
                         ]),
@@ -1488,17 +1511,44 @@ impl TypeChecker {
                     }
                 }
 
-                // Nested device.camera.capture()
+                // Nested device.<cap>.<method>()
                 if let ExprKind::Field {
-                    object: inner_obj, ..
+                    object: inner_obj,
+                    field: cap,
                 } = &object.kind
                 {
                     if let ExprKind::Ident(root) = &inner_obj.kind {
                         if root == "device" {
                             for a in args {
-                                self.infer_expr(&a.value, env);
+                                let aty = self.infer_expr(&a.value, env);
+                                if cap == "haptics" && field == "impact" {
+                                    self.expect_type(
+                                        &Ty::Str,
+                                        &aty,
+                                        a.value.span,
+                                        "argument of 'device.haptics.impact'",
+                                    );
+                                } else if cap == "biometrics" && field == "authenticate" {
+                                    self.expect_type(
+                                        &Ty::Str,
+                                        &aty,
+                                        a.value.span,
+                                        "argument of 'device.biometrics.authenticate'",
+                                    );
+                                }
                             }
-                            return Ty::Unknown;
+                            return match (cap.as_str(), field.as_str()) {
+                                ("haptics", "impact") => Ty::Void,
+                                ("camera", "capture")
+                                | ("gps", "current")
+                                | ("push", "request_permission") => {
+                                    Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str))
+                                }
+                                ("biometrics", "authenticate") => {
+                                    Ty::Result(Box::new(Ty::Bool), Box::new(Ty::Str))
+                                }
+                                _ => Ty::Unknown,
+                            };
                         }
                     }
                 }

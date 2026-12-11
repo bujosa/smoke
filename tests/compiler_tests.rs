@@ -52,7 +52,7 @@ fn builds_all_three_targets_cleanly() {
     let out = std::env::temp_dir().join(format!("aether_build_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let artifacts = build_program(&res.program, BuildTarget::All, &out).expect("build failed");
-    assert_eq!(artifacts.len(), 5); // server.mjs, index.html, app.js, styles.css, App.tsx
+    assert_eq!(artifacts.len(), 7); // server.mjs, index.html, app.js, styles.css, App.tsx, package.json, app.json
 
     let server_js = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
     assert!(server_js.contains("/_aether/rpc/"));
@@ -3291,7 +3291,7 @@ test "extern return values are decoded into typed Aether values" {
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), V05_HOST_MODULE);
         assert!(artifacts.iter().any(|a| a.path == copied), "artifact list must include {:?}", copied);
     }
-    assert_eq!(artifacts.len(), 8, "5 base artifacts + 3 extern copies");
+    assert_eq!(artifacts.len(), 10, "7 base artifacts + 3 extern copies");
 
     let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
     assert!(server.contains("await import(\"./extern/lib/host.mjs\")"));
