@@ -37,6 +37,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Avatar", &["name", "src", "size", "tone", "key"]),
     ("Table", &["columns", "rows", "empty_text", "key"]),
     ("CodeBlock", &["code", "lang", "title", "copyable", "key"]),
+    ("FileUpload", &["label", "accept", "disabled", "control_id", "on_upload", "key"]),
     (
         "Textarea",
         &[
@@ -138,11 +139,12 @@ pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
 ];
 
 const AI_COMPLETE_OPTIONS: &[&str] = &["system", "model", "temperature", "max_tokens", "timeout_ms"];
+const AI_STREAM_OPTIONS: &[&str] = &["channel", "on_token", "system", "model", "temperature", "max_tokens", "timeout_ms"];
 const AI_EMBED_OPTIONS: &[&str] = &["model", "timeout_ms"];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
-    "all", "find", "exists", "where", "first", "count", "children", "parent", "insert", "upsert", "update", "patch",
+    "all", "find", "exists", "where", "first", "count", "search", "children", "parent", "insert", "upsert", "update", "patch",
     "delete", "delete_where", "transaction", "reset",
 ];
 
@@ -3775,7 +3777,7 @@ impl<'a> Checker<'a> {
                 if root == "realtime" && (field == "publish" || field == "presence") {
                     return Some((format!("realtime.{}", field), false));
                 }
-                if root == "ai" && matches!(field.as_str(), "complete" | "extract" | "embed") {
+                if root == "ai" && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed") {
                     return Some((format!("ai.{}", field), false));
                 }
                 if self.services.contains_key(root) {
@@ -3973,7 +3975,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let eff = match method {
-            "all" | "find" | "exists" | "where" | "first" | "count" | "children" | "parent" => "db.read",
+            "all" | "find" | "exists" | "where" | "first" | "count" | "search" | "children" | "parent" => "db.read",
             _ => "db.write",
         };
         effects.entry(eff.to_string()).or_insert(call_span);
@@ -4197,6 +4199,37 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "search" => {
+                let positional = args.iter().filter(|a| a.name.is_none()).count();
+                if positional != 2 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!("'db.search' expects 2 positional arguments (table, query), got {}", positional),
+                            call_span,
+                        )
+                        .with_hint("Write: db.search(\"Model\", query) or db.search(\"Model\", query, limit: 20, offset: 0)."),
+                    );
+                } else {
+                    self.check_db_table(&api, args);
+                }
+                for arg in args {
+                    if let Some(n) = &arg.name {
+                        if !matches!(n.as_str(), "limit" | "offset") {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0102",
+                                    "type",
+                                    format!("'db.search' has no option '{}'", n),
+                                    arg.name_span.unwrap_or(arg.span),
+                                )
+                                .with_hint("Supported options for 'db.search': limit, offset."),
+                            );
+                        }
+                    }
+                }
+            }
             "patch" => {
                 if args.len() < 3 {
                     self.diagnostics.push(
@@ -4396,7 +4429,7 @@ impl<'a> Checker<'a> {
         effects: &mut BTreeMap<String, Span>,
     ) {
         match method {
-            "complete" | "extract" | "embed" => {
+            "complete" | "stream" | "extract" | "embed" => {
                 effects.entry("ai".to_string()).or_insert(call_span);
                 let api = format!("ai.{}", method);
                 let positional: Vec<&CallArg> =
@@ -4417,6 +4450,7 @@ impl<'a> Checker<'a> {
                         )
                         .with_hint(match method {
                             "extract" => "Write: ai.extract(\"ModelName\", prompt) or ai.extract(\"ModelName\", prompt, model: \"gpt-4o-mini\").",
+                            "stream" => "Write: ai.stream(prompt, channel: \"room\") or ai.stream(prompt, on_token: (tok) => ...).",
                             "embed" => "Write: ai.embed(text) or ai.embed(text, model: \"text-embedding-3-small\").",
                             _ => "Write: ai.complete(prompt) or ai.complete(prompt, system: \"...\", model: \"...\").",
                         }),
@@ -4437,10 +4471,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                let allowed_opts = if method == "embed" {
-                    AI_EMBED_OPTIONS
-                } else {
-                    AI_COMPLETE_OPTIONS
+                let allowed_opts = match method {
+                    "embed" => AI_EMBED_OPTIONS,
+                    "stream" => AI_STREAM_OPTIONS,
+                    _ => AI_COMPLETE_OPTIONS,
                 };
                 let valid: Vec<String> = allowed_opts.iter().map(|s| s.to_string()).collect();
                 for arg in args {
@@ -4479,7 +4513,7 @@ impl<'a> Checker<'a> {
                 self.unknown_capability_method(
                     "ai",
                     other,
-                    &["complete", "extract", "embed", "cosine", "mock"],
+                    &["complete", "stream", "extract", "embed", "cosine", "mock"],
                     &[
                         ("chat", "complete"),
                         ("generate", "complete"),

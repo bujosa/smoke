@@ -426,6 +426,7 @@ impl SymbolIndex {
                 ],
                 "ai" => &[
                     ("complete", "method", "ai.complete(prompt: String, system?: String, model?: String, temperature?: Float, max_tokens?: Int) -> Result<String, String>"),
+                    ("stream", "method", "ai.stream(prompt: String, channel?: String, on_token?: (tok: String) => Void, system?: String, model?: String) -> Result<String, String>"),
                     ("extract", "method", "ai.extract(\"Model\", prompt: String, system?: String, model?: String, temperature?: Float) -> Result<Model, String>"),
                     ("embed", "method", "ai.embed(text: String, model?: String) -> Result<List<Float>, String>"),
                     ("cosine", "method", "ai.cosine(a: List<Float>, b: List<Float>) -> Float"),
@@ -492,7 +493,7 @@ impl SymbolIndex {
             "Page", "Column", "Row", "Split", "Grid", "Card", "Heading", "Subheading", "Text",
             "Badge", "Stat", "ProgressBar", "Banner", "EmptyState", "Divider", "Image", "Price",
             "SpecRow", "Splash", "Modal", "Slot", "Input", "Textarea", "Select", "Button",
-            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table", "CodeBlock",
+            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table", "CodeBlock", "FileUpload",
         ] {
             out.push((ui_el.to_string(), "view", format!("Built-in UI primitive {}", ui_el)));
         }

@@ -20,6 +20,7 @@ use crate::ast::Item;
 use crate::bench::{format_bench_json, run_benchmark};
 use crate::codegen::{build_program_with_files, test_runner, BuildTarget};
 use crate::context::build_context_json;
+use crate::deploy::{format_deploy_json, generate_deploy_bundle};
 use crate::diagnostic::diagnostics_to_json_with_map;
 use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
@@ -236,8 +237,11 @@ fn tools_manifest() -> Json {
         ),
         tool_schema(
             "aether_migrate",
-            "Generate a deterministic, idempotent SQLite DDL migration script (CREATE TABLE, @ref Foreign Keys, @index/@unique, SHA-256 schema fingerprint) for an .ae project.",
-            vec![("file", str_prop("Path to the entry .ae file"))],
+            "Generate a deterministic, idempotent SQLite or PostgreSQL DDL migration script (CREATE TABLE, @ref Foreign Keys, @index/@unique, SHA-256 schema fingerprint) for an .ae project.",
+            vec![
+                ("file", str_prop("Path to the entry .ae file")),
+                ("dialect", str_prop("SQL dialect: 'sqlite' (default) or 'postgres'")),
+            ],
             vec!["file"],
         ),
         tool_schema(
@@ -255,6 +259,16 @@ fn tools_manifest() -> Json {
                         ),
                     ]),
                 ),
+            ],
+            vec!["file"],
+        ),
+        tool_schema(
+            "aether_deploy",
+            "Generate a complete zero-dependency production deployment bundle (Dockerfile, docker-compose.yml, fly.toml, render.yaml, wrangler.toml, SQLite+PostgreSQL migrations, and minified Server/Web/Mobile/Edge builds).",
+            vec![
+                ("file", str_prop("Path to the entry .ae file")),
+                ("out", str_prop("Output directory (default: 'deploy')")),
+                ("name", str_prop("Optional application slug override")),
             ],
             vec!["file"],
         ),
@@ -451,6 +465,10 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
         }
         "aether_migrate" => {
             let file = req_str(args, "file")?;
+            let dialect = match args.and_then(|a| a.get("dialect")).and_then(|v| v.as_str()) {
+                Some(d) => crate::migrate::SqlDialect::from_str(d)?,
+                None => crate::migrate::SqlDialect::Sqlite,
+            };
             let res = analyze_file(file)?;
             if res.has_errors() {
                 return Err(format!(
@@ -458,7 +476,7 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                     file
                 ));
             }
-            let plan = crate::migrate::build_migration(&res.program);
+            let plan = crate::migrate::build_migration_with_dialect(&res.program, dialect);
             Ok(crate::migrate::migration_plan_json(&plan))
         }
         "aether_bench" => {
@@ -470,6 +488,28 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                 .unwrap_or(5);
             let report = run_benchmark(file, iters)?;
             Ok(format_bench_json(&report))
+        }
+        "aether_deploy" => {
+            let file = req_str(args, "file")?;
+            let out = PathBuf::from(
+                args.and_then(|a| a.get("out"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("deploy"),
+            );
+            let app_name = args
+                .and_then(|a| a.get("name"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let res = analyze_file(file)?;
+            if res.has_errors() {
+                return Err(format!(
+                    "Cannot generate deploy bundle: '{}' has compile errors",
+                    file
+                ));
+            }
+            let plan = generate_deploy_bundle(&res.program, &res.files, &out, app_name)?;
+            Ok(format_deploy_json(&plan))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

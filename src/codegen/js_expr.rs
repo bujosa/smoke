@@ -487,6 +487,114 @@ async function __ae_ai_complete_raw(prompt, opts, jsonMode) {
 }
 const ai = {
   complete(prompt, opts) { return __ae_ai_complete_raw(prompt, opts, false); },
+  async stream(prompt, opts) {
+    const o = opts || {};
+    const promptStr = String(prompt ?? "");
+    const emitChunk = (chunk) => {
+      if (!chunk) return;
+      if (typeof o.on_token === "function") { try { o.on_token(chunk); } catch (_) {} }
+      if (o.channel && typeof realtime !== "undefined" && realtime && typeof realtime.publish === "function") {
+        try { realtime.publish(String(o.channel), chunk); } catch (_) {}
+      }
+    };
+    if (__aeAiMocks !== null) {
+      const hit = __ae_ai_match_mock(promptStr);
+      if (hit === undefined) return err("ai.stream blocked in tests: no ai.mock matches '" + promptStr.slice(0, 80) + "'");
+      const parts = String(hit).match(/\S+\s*|\s+/g) || [String(hit)];
+      let acc = "";
+      for (const p of parts) { acc += p; emitChunk(p); }
+      return ok(acc);
+    }
+    if (typeof fetch !== "function") return err("ai.stream: fetch is not available in this runtime");
+    const { kind, model } = __ae_ai_provider(o.model);
+    const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 60000;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const sys = o.system ? String(o.system) : "";
+      const temp = o.temperature !== undefined && o.temperature !== null ? Number(o.temperature) : undefined;
+      const maxTok = o.max_tokens !== undefined && o.max_tokens !== null ? Number(o.max_tokens) : 1024;
+      let url = "";
+      let headers = { "Content-Type": "application/json", "Accept": "text/event-stream" };
+      let bodyObj = {};
+      if (kind === "anthropic") {
+        const key = __ae_ai_env("ANTHROPIC_API_KEY") || __ae_ai_env("AI_API_KEY");
+        if (!key) return err("ai.stream: missing ANTHROPIC_API_KEY for model '" + model + "'");
+        url = (__ae_ai_env("AI_BASE_URL") || "https://api.anthropic.com/v1").replace(/\/+$/, "") + "/messages";
+        headers["x-api-key"] = key;
+        headers["anthropic-version"] = "2023-06-01";
+        bodyObj = { model, max_tokens: maxTok, stream: true, messages: [{ role: "user", content: promptStr }] };
+        if (sys) bodyObj.system = sys;
+        if (temp !== undefined) bodyObj.temperature = temp;
+      } else if (kind === "gemini") {
+        const key = __ae_ai_env("GEMINI_API_KEY") || __ae_ai_env("AI_API_KEY");
+        if (!key) return err("ai.stream: missing GEMINI_API_KEY for model '" + model + "'");
+        const base = (__ae_ai_env("AI_BASE_URL") || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+        url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+        bodyObj = { contents: [{ role: "user", parts: [{ text: promptStr }] }], generationConfig: { maxOutputTokens: maxTok } };
+        if (sys) bodyObj.systemInstruction = { parts: [{ text: sys }] };
+        if (temp !== undefined) bodyObj.generationConfig.temperature = temp;
+      } else {
+        const key = __ae_ai_env("AI_API_KEY") || __ae_ai_env("OPENAI_API_KEY");
+        const base = (__ae_ai_env("AI_BASE_URL") || __ae_ai_env("OPENAI_BASE_URL") || "https://api.openai.com/v1").replace(/\/+$/, "");
+        if (!key && !base.includes("localhost") && !base.includes("127.0.0.1")) {
+          return err("ai.stream: missing OPENAI_API_KEY or AI_API_KEY");
+        }
+        url = base + "/chat/completions";
+        if (key) headers["Authorization"] = "Bearer " + key;
+        const messages = [];
+        if (sys) messages.push({ role: "system", content: sys });
+        messages.push({ role: "user", content: promptStr });
+        bodyObj = { model, messages, max_tokens: maxTok, stream: true };
+        if (temp !== undefined) bodyObj.temperature = temp;
+      }
+      const init = { method: "POST", headers, body: JSON.stringify(bodyObj) };
+      if (controller) init.signal = controller.signal;
+      const res = await fetch(url, init);
+      if (!res.ok) return err("ai.stream HTTP " + res.status + ": " + (await res.text()).slice(0, 300));
+      if (!res.body || typeof res.body.getReader !== "function") {
+        const txt = await res.text();
+        emitChunk(txt);
+        return ok(txt);
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder("utf-8");
+      let buf = "";
+      let full = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const ev = JSON.parse(payload);
+            let delta = "";
+            if (kind === "anthropic") {
+              if (ev.type === "content_block_delta" && ev.delta && typeof ev.delta.text === "string") delta = ev.delta.text;
+            } else if (kind === "gemini") {
+              const parts = ev.candidates?.[0]?.content?.parts || [];
+              delta = parts.map((p) => p.text || "").join("");
+            } else {
+              delta = ev.choices?.[0]?.delta?.content ?? "";
+            }
+            if (delta) { full += delta; emitChunk(delta); }
+          } catch (_) {}
+        }
+      }
+      return ok(full);
+    } catch (e) {
+      if (e && e.name === "AbortError") return err("ai.stream timed out after " + timeoutMs + "ms");
+      return err("ai.stream error: " + __ae_errmsg(e));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  },
   async extract(dec, modelName, schemaJson, prompt, opts) {
     const o = Object.assign({}, opts || {});
     const contract = `Return ONLY a single valid JSON object matching Aether model ${modelName} with schema ${schemaJson}. No markdown fences, no commentary.`;
@@ -2265,7 +2373,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
                         return format!("(await realtime.{}({}))", field, rendered_args.join(", "));
                     }
-                    if root == "ai" && (field == "complete" || field == "embed") {
+                    if root == "ai" && (field == "complete" || field == "stream" || field == "embed") {
                         return format!(
                             "(await ai.{}({}))",
                             field,
@@ -2315,7 +2423,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     if root == "db"
                         && matches!(
                             field.as_str(),
-                            "where" | "first" | "count" | "patch" | "delete_where"
+                            "where" | "first" | "count" | "search" | "patch" | "delete_where"
                         )
                     {
                         return format!(
@@ -2524,7 +2632,7 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 if root == "realtime" && (field == "publish" || field == "presence") {
                     return true;
                 }
-                if root == "ai" && matches!(field.as_str(), "complete" | "extract" | "embed") {
+                if root == "ai" && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed") {
                     return true;
                 }
                 if ctx.services.contains(root) {

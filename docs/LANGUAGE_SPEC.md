@@ -185,3 +185,12 @@ service Api {
 2. **Observabilidad de producción:** cabeceras automáticas `X-Request-Id` y `Server-Timing: app;dur=...` en cada respuesta HTTP/RPC/Edge y endpoint `GET /_aether/metrics` (formato Prometheus 0.0.4 o `?format=json`).
 3. **SEO, OpenGraph y SSR Shell compilado:** `web/index.html` incluye `<meta name="description">`, etiquetas OpenGraph, `<meta name="theme-color">`, favicon SVG inline sin 404, estilos críticos anti-FOUC y `<div id="app" data-ae-ssr="1">` pre-renderizado antes de hidratar.
 4. **Benchmark integrado y 13 herramientas MCP:** `aether bench <file.ae> [--iterations N] [--json]` + herramienta MCP `aether_bench`.
+
+---
+
+## Novedades en `v1.2.0`
+
+1. **Streaming de tokens de IA (`ai.stream`):** `ai.stream(prompt, channel:, on_token:, system:, model:)` transmite tokens SSE en vivo desde OpenAI/Anthropic/Gemini (o chunks determinísticos de `ai.mock`) directo a canales WebSocket (`on_channel`) y callbacks `on_token`.
+2. **Búsqueda full-text, migraciones PostgreSQL y Turso/LibSQL Cloud Sync sin dependencias:** `db.search("Model", query, limit:, offset:)`, `aether migrate --dialect postgres|sqlite` (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `JSONB`, FKs), y sincronización write-through + hidratación inicial contra LibSQL `/v2/pipeline` vía `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
+3. **Uploads binarios y primitiva UI #33 (`FileUpload`):** `POST /_aether/upload` (binario raw, JSON base64 y `multipart/form-data`, límite 5 MiB) + `GET /_aether/files/:key` (inmutable con ETag 304 y protección contra traversal) + `FileUpload(label:, accept:, on_upload:)` en Web y Mobile.
+4. **Empaquetador de despliegue en producción (`aether deploy`) + 14ª herramienta MCP (`aether_deploy`):** genera `Dockerfile`, `docker-compose.yml`, `fly.toml`, `render.yaml`, `wrangler.toml`, migraciones SQLite + PostgreSQL y builds minificados de 4 targets en un solo paso. Incluye app showcase full-stack [apps/ai-studio.ae](../apps/ai-studio.ae).

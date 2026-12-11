@@ -4,5 +4,6 @@
 /.aether-data
 /apps/todo-dist
 /apps/shop-dist
+/apps/ai-studio-dist
 /repos
 Cargo.lock

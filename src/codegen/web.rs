@@ -1367,6 +1367,22 @@ fn emit_element_web(
                 indent, code, lang, title, copyable, target, key_js
             ));
         }
+        "FileUpload" => {
+            let label = get_prop(props, "label")
+                .or_else(|| get_positional_prop(props, 0))
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "\"Upload file\"".to_string());
+            let accept = opt_expr(props, "accept", ctx, "\"*/*\"");
+            let disabled = opt_expr(props, "disabled", ctx, "false");
+            let control_id = opt_expr(props, "control_id", ctx, "\"\"");
+            let on_upload = get_prop(props, "on_upload")
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "null".to_string());
+            out.push_str(&format!(
+                "{}{{ const __fuLabel = String({}); const __fuAccept = String({}); const __fuDis = Boolean({}); const __fuCid = String({}); const __fuCb = {}; {}.push(__ae_h(\"label\", {{ className: \"ae-fileupload\" + (__fuDis ? \" is-disabled\" : \"\"), \"data-ae-id\": __fuCid || undefined }}, [__ae_h(\"span\", {{ className: \"ae-fileupload-icon\" }}, [\"⬆\"]), __ae_h(\"span\", {{ className: \"ae-fileupload-label\" }}, [__fuLabel]), __ae_h(\"input\", {{ type: \"file\", accept: __fuAccept, disabled: __fuDis, className: \"ae-fileupload-input\", onChange: async (e) => {{ const f = e && e.target && e.target.files && e.target.files[0]; if (!f) return; try {{ const res = await fetch(\"/_aether/upload\", {{ method: \"POST\", headers: {{ \"Content-Type\": f.type || \"application/octet-stream\", \"X-Filename\": f.name || \"upload.bin\" }}, body: f }}); const json = await res.json(); if (!res.ok || !json.url) {{ ui.toast(json.error || \"Upload failed\"); return; }} if (typeof __fuCb === \"function\") await __fuCb(json.url); }} catch (err) {{ ui.toast(\"Upload error\"); }} }} }})], {})); }}\n",
+                indent, label, accept, disabled, control_id, on_upload, target, key_js
+            ));
+        }
         other => {
             if ctx.views.contains(other) {
                 let mut pairs = Vec::new();
@@ -3259,4 +3275,24 @@ body {
   .ae-page-docs .ae-split { grid-template-columns: 1fr; }
   .ae-page-docs .ae-split > :first-child { position: static; max-height: none; }
 }
+.ae-fileupload {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.08);
+  color: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.ae-fileupload:hover {
+  border-color: rgba(99, 102, 241, 0.85);
+  background: rgba(99, 102, 241, 0.16);
+}
+.ae-fileupload.is-disabled { opacity: 0.5; pointer-events: none; }
+.ae-fileupload-input { display: none; }
 "##;

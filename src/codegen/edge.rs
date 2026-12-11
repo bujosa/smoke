@@ -270,6 +270,18 @@ const db = (() => {
       return xs.length > 0 ? some(xs[0]) : None;
     },
     count(name, filters) { return this.where(name, filters).length; },
+    search(name, query, opts) {
+      const q = String(query ?? "").trim().toLowerCase();
+      const o = opts || {};
+      let rows = table(name).slice();
+      if (q.length > 0) {
+        rows = rows.filter((r) => r && Object.values(r).some((v) => typeof v === "string" && v.toLowerCase().includes(q)));
+      }
+      const off = o.offset != null ? Math.max(0, Number(o.offset) || 0) : 0;
+      if (off > 0) rows = rows.slice(off);
+      if (o.limit != null) rows = rows.slice(0, Math.max(0, Number(o.limit) || 0));
+      return rows;
+    },
     insert(name, record) {
       const rows = table(name);
       if (record && record.id && rows.some((r) => r && r.id === record.id)) {
@@ -438,7 +450,7 @@ export default {
     if (url.pathname === "/_aether/health") {
       return done(__aeEdgeJson(200, {
         ok: true,
-        runtime: "aether-v1.1-edge",
+        runtime: "aether-v1.2-edge",
         db_driver: db.driver,
         services: Object.keys(__aetherServices),
         http_routes: __aetherHttpRoutes.length,
@@ -450,7 +462,7 @@ export default {
 
     if (url.pathname === "/_aether/metrics" && request.method === "GET") {
       const snap = {
-        runtime: "aether-v1.1-edge",
+        runtime: "aether-v1.2-edge",
         uptime_seconds: Number(((Date.now() - __aeEdgeMetrics.startedAt) / 1000).toFixed(2)),
         http_requests_total: __aeEdgeMetrics.requests,
         http_errors_total: __aeEdgeMetrics.errors,

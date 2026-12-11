@@ -1367,6 +1367,20 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         indent, code, title, lang, key_attr, copyable
                     )
                 }
+                "FileUpload" => {
+                    let label = get_prop(props, "label")
+                        .or_else(|| get_pos(props, 0))
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "\"Upload file\"".to_string());
+                    let disabled = opt_rn(props, "disabled", ctx, "false");
+                    let on_upload = get_prop(props, "on_upload")
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "null".to_string());
+                    format!(
+                        "{}{{(() => {{ const __fuCb = {}; return (<Pressable{} disabled={{Boolean({})}} style={{styles.fileUpload}} onPress={{async () => {{ try {{ const cap = await device.camera.capture(); if (cap._tag === \"Ok\" && typeof __fuCb === \"function\") await __fuCb(cap.value); }} catch (_) {{ ui.toast(\"Upload unavailable\"); }} }}}}><Text style={{styles.fileUploadText}}>⬆ {{String({})}}</Text></Pressable>); }})()}}\n",
+                        indent, on_upload, key_attr, disabled, label
+                    )
+                }
                 other => {
                     if ctx.views.contains(other) {
                         let mut attrs = vec!["__env={__env}".to_string()];
@@ -1531,6 +1545,8 @@ const styles = StyleSheet.create({
   codeBlockCopy: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: "rgba(99,102,241,0.2)" },
   codeBlockCopyText: { fontSize: 11, fontWeight: "700", color: "#C7D2FE" },
   codeBlockText: { padding: 14, fontFamily: "Menlo", fontSize: 12.5, lineHeight: 20, color: "#E2E8F0" },
+  fileUpload: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1.5, borderStyle: "dashed", borderColor: "#6366F1", backgroundColor: "rgba(99,102,241,0.12)", alignItems: "center" },
+  fileUploadText: { fontSize: 13.5, fontWeight: "700", color: "#6366F1" },
 });
 "##;
 

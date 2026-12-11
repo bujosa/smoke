@@ -264,6 +264,25 @@ function createJsonDb(filePath = null) {
       const opts = parseQueryOpts(name, filters, false, false);
       return table(name).filter((row) => matchesPreds(row, opts.preds)).length;
     },
+    search(name, query, opts) {
+      const q = String(query ?? "").trim().toLowerCase();
+      const o = opts || {};
+      let rows = table(name).slice();
+      if (q.length > 0) {
+        rows = rows.filter((row) => {
+          if (!row || typeof row !== "object") return false;
+          for (const k of Object.keys(row)) {
+            const v = __ae_db_plain(row[k]);
+            if (typeof v === "string" && v.toLowerCase().includes(q)) return true;
+          }
+          return false;
+        });
+      }
+      const off = o.offset != null ? Math.max(0, Number(o.offset) || 0) : 0;
+      if (off > 0) rows = rows.slice(off);
+      if (o.limit != null) rows = rows.slice(0, Math.max(0, Number(o.limit) || 0));
+      return rows;
+    },
     insert(name, record) {
       requireId("db.insert", name, record);
       if (table(name).some((row) => row && row.id === record.id)) {
@@ -769,6 +788,30 @@ function createSqliteDb(SqliteCtor, dbPath) {
       const b = buildQuery(t, filters, false, false);
       const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${b.whereSql}`).get(...b.params);
       return row ? Number(row.c) : 0;
+    },
+    search(name, query, opts) {
+      const t = tableOf(name);
+      const needle = String(query ?? "").trim().toLowerCase();
+      const o = opts || {};
+      const params = [];
+      let whereSql = "";
+      if (needle.length > 0) {
+        const textCols = t.fields.filter((f) => f.kind === "text" || f.kind === "json");
+        if (textCols.length === 0) return [];
+        const pat = `%${needle}%`;
+        whereSql = " WHERE (" + textCols.map((f) => {
+          params.push(pat);
+          return `LOWER(COALESCE(CAST(${q(f.name)} AS TEXT), '')) LIKE ?`;
+        }).join(" OR ") + ")";
+      }
+      let pageSql = "";
+      if (o.limit != null) {
+        pageSql += ` LIMIT ${Math.max(0, Number(o.limit) || 0)}`;
+        if (o.offset != null) pageSql += ` OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
+      } else if (o.offset != null) {
+        pageSql += ` LIMIT -1 OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
+      }
+      return prep(`SELECT * FROM ${q(t.name)}${whereSql} ORDER BY _seq ASC${pageSql}`).all(...params).map((r) => hydrate(t, r));
     },
     insert(name, record) {
       const t = tableOf(name);
@@ -1634,6 +1677,12 @@ const MIME = {
   ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".gif": "image/gif",
+  ".csv": "text/csv; charset=utf-8",
+  ".mp4": "video/mp4",
+  ".mp3": "audio/mpeg",
+  ".zip": "application/zip",
 };
 
 let __aeDevHook = null;
@@ -2028,6 +2077,79 @@ function __ae_cronMatches(expr, date) {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB binary upload limit
+const UPLOADS_DIR = process.env.AETHER_UPLOADS_DIR
+  ? path.resolve(process.env.AETHER_UPLOADS_DIR)
+  : process.env.AETHER_DB_MEMORY === "1"
+  ? path.join(path.resolve(process.env.TMPDIR || "/tmp"), `aether-uploads-${process.pid}`)
+  : path.resolve(__dirname, "../data/uploads");
+
+function readBodyBuffer(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let aborted = false;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      size += buf.length;
+      if (size > maxBytes) {
+        aborted = true;
+        const err = new Error("Payload too large");
+        err.statusCode = 413;
+        reject(err);
+        if (typeof req.destroy === "function") req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on("end", () => { if (!aborted) resolve(Buffer.concat(chunks)); });
+    req.on("error", (e) => { if (!aborted) reject(e); });
+  });
+}
+
+function __aeParseMultipartFile(buf, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^\s;]+))/i.exec(String(contentType || ""));
+  if (!m) return null;
+  const boundary = Buffer.from("--" + (m[1] || m[2]));
+  let pos = buf.indexOf(boundary);
+  while (pos >= 0) {
+    pos += boundary.length;
+    if (buf[pos] === 0x2d && buf[pos + 1] === 0x2d) break;
+    if (buf[pos] === 0x0d && buf[pos + 1] === 0x0a) pos += 2;
+    const hdrEnd = buf.indexOf(Buffer.from("\r\n\r\n"), pos);
+    if (hdrEnd < 0) break;
+    const hdrText = buf.subarray(pos, hdrEnd).toString("utf8");
+    const nextBoundary = buf.indexOf(boundary, hdrEnd + 4);
+    const dataEnd = nextBoundary >= 2 ? nextBoundary - 2 : buf.length;
+    const fnMatch = /filename="([^"]+)"/i.exec(hdrText);
+    if (fnMatch) {
+      const ctMatch = /content-type:\s*([^\r\n;]+)/i.exec(hdrText);
+      return {
+        filename: fnMatch[1],
+        contentType: ctMatch ? ctMatch[1].trim() : "application/octet-stream",
+        data: buf.subarray(hdrEnd + 4, Math.max(hdrEnd + 4, dataEnd)),
+      };
+    }
+    pos = nextBoundary;
+  }
+  return null;
+}
+
+function __aeSaveUploadedFile(filename, dataBuf, contentType) {
+  __aeNodeFs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  const rawName = path.basename(String(filename || "upload.bin"));
+  const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "upload.bin";
+  const hash = crypto.createHash("sha256").update(dataBuf).digest("hex").slice(0, 16);
+  const key = `${hash}-${safeName}`;
+  const fullPath = path.join(UPLOADS_DIR, key);
+  __aeNodeFs.writeFileSync(fullPath, dataBuf);
+  const ext = path.extname(safeName).toLowerCase();
+  const mime = contentType && contentType !== "application/octet-stream"
+    ? contentType
+    : (MIME[ext] || "application/octet-stream");
+  return { ok: true, id: key, filename: safeName, url: `/_aether/files/${key}`, size: dataBuf.length, content_type: mime };
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -2060,6 +2182,105 @@ function extractBearerUser(req) {
   return token ? __aeVerifyToken(token) : null;
 }
 
+// ---- Zero-Dep Turso / LibSQL HTTP v2 Pipeline Cloud Sync (AETHER_DB_URL) ----
+const __aeCloudSync = (() => {
+  const rawUrl = String(process.env.AETHER_DB_URL || process.env.TURSO_DATABASE_URL || "").trim();
+  const token = String(process.env.AETHER_DB_TOKEN || process.env.TURSO_AUTH_TOKEN || "").trim();
+  if (!rawUrl || process.env.AETHER_DB_MEMORY === "1") {
+    return { enabled: false, mode: "local", pushed: 0, errors: 0, hydrate: async () => {}, enqueue() {}, flush: async () => {} };
+  }
+  const httpBase = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
+  const endpoint = `${httpBase}/v2/pipeline`;
+  let hydrating = false;
+  let readyPromise = null;
+  let pushed = 0;
+  let errors = 0;
+  let queue = Promise.resolve();
+
+  async function execPipeline(stmts) {
+    const requests = stmts.map((s) => ({
+      type: "execute",
+      stmt: s.args ? { sql: s.sql, args: s.args.map((a) => ({ type: "text", value: String(a) })) } : { sql: s.sql },
+    }));
+    requests.push({ type: "close" });
+    const hdrs = { "Content-Type": "application/json" };
+    if (token) hdrs["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(endpoint, { method: "POST", headers: hdrs, body: JSON.stringify({ requests }) });
+    if (!res.ok) throw new Error(`LibSQL HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return res.json();
+  }
+
+  return {
+    enabled: true,
+    mode: "libsql-http",
+    get pushed() { return pushed; },
+    get errors() { return errors; },
+    get ready() { return readyPromise; },
+    hydrate() {
+      if (readyPromise) return readyPromise;
+      readyPromise = (async () => {
+        const models = Object.keys(__aetherSchema || {});
+        if (models.length === 0) return;
+        hydrating = true;
+        try {
+          const stmts = [];
+          for (const m of models) {
+            stmts.push({ sql: `CREATE TABLE IF NOT EXISTS "${m}" (id TEXT PRIMARY KEY, _json TEXT NOT NULL)` });
+            stmts.push({ sql: `SELECT id, _json FROM "${m}"` });
+          }
+          const data = await execPipeline(stmts);
+          const results = Array.isArray(data && data.results) ? data.results : [];
+          for (let i = 0; i < models.length; i++) {
+            const m = models[i];
+            const sel = results[i * 2 + 1];
+            const rows = sel && sel.response && sel.response.result && Array.isArray(sel.response.result.rows)
+              ? sel.response.result.rows
+              : [];
+            for (const row of rows) {
+              const rawJson = row[1] && row[1].value !== undefined ? row[1].value : row[1];
+              if (typeof rawJson === "string") {
+                try { db.upsert(m, JSON.parse(rawJson)); } catch (_) {}
+              }
+            }
+          }
+        } catch (e) {
+          errors += 1;
+          console.error("[aether] cloud DB hydrate warning:", e && e.message ? e.message : e);
+        } finally {
+          hydrating = false;
+          readyPromise = null;
+        }
+      })();
+      return readyPromise;
+    },
+    enqueue(models) {
+      if (hydrating || !Array.isArray(models) || models.length === 0) return;
+      const snapshot = models.map((m) => ({ name: m, rows: db.all(m) }));
+      queue = queue.then(async () => {
+        try {
+          const stmts = [];
+          for (const { name, rows } of snapshot) {
+            stmts.push({ sql: `CREATE TABLE IF NOT EXISTS "${name}" (id TEXT PRIMARY KEY, _json TEXT NOT NULL)` });
+            stmts.push({ sql: `DELETE FROM "${name}"` });
+            for (const row of rows) {
+              stmts.push({
+                sql: `INSERT OR REPLACE INTO "${name}" (id, _json) VALUES (?, ?)`,
+                args: [String(row.id), JSON.stringify(row)],
+              });
+            }
+          }
+          await execPipeline(stmts);
+          pushed += 1;
+        } catch (e) {
+          errors += 1;
+          console.error("[aether] cloud DB sync error:", e && e.message ? e.message : e);
+        }
+      });
+    },
+    async flush() { await queue; },
+  };
+})();
+
 const __aeLiveClients = new Set();
 let __aeLiveSeq = 0;
 if (db && typeof db.__onChange === "function") {
@@ -2067,6 +2288,7 @@ if (db && typeof db.__onChange === "function") {
     __aeDbWriteGen += 1;
     __aeMetrics.dbWrites += 1;
     __aeCache.clear();
+    __aeCloudSync.enqueue(models);
     __aeLiveSeq += 1;
     for (const client of __aeLiveClients) {
       const hit = client.filter ? models.filter((m) => client.filter.has(m)) : models;
@@ -2092,6 +2314,7 @@ function __ae_reqCtx(req, url) {
 }
 
 const __aeHandleHttp = async (req, res) => {
+  if (__aeCloudSync.ready) { try { await __aeCloudSync.ready; } catch (_) {} }
   const __reqStart = Date.now();
   const __reqHrStart = typeof performance !== "undefined" ? performance.now() : __reqStart;
   const __reqId = String(req.headers["x-request-id"] || "").trim()
@@ -2145,8 +2368,11 @@ const __aeHandleHttp = async (req, res) => {
     const wsStats = __aeWsStats(null);
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v1.1",
+      runtime: "aether-v1.2",
       db_driver: db.driver,
+      cloud_sync: __aeCloudSync.mode,
+      cloud_sync_pushed: __aeCloudSync.pushed,
+      cloud_sync_errors: __aeCloudSync.errors,
       live_clients: __aeLiveClients.size,
       ws_clients: wsStats.total,
       services: Object.keys(__aetherServices),
@@ -2156,6 +2382,7 @@ const __aeHandleHttp = async (req, res) => {
       docs: "/_aether/docs",
       metrics: "/_aether/metrics",
       ws: "/_aether/ws",
+      upload: "/_aether/upload",
     });
     return;
   }
@@ -2175,6 +2402,81 @@ const __aeHandleHttp = async (req, res) => {
       });
       res.end(text);
     }
+    return;
+  }
+
+  if (url.pathname === "/_aether/upload" && req.method === "POST") {
+    try {
+      const ct = String(req.headers["content-type"] || "application/octet-stream");
+      const rawBuf = await readBodyBuffer(req, MAX_UPLOAD_BYTES);
+      if (rawBuf.length === 0) {
+        sendJson(res, 400, { error: "Empty upload payload" });
+        return;
+      }
+      if (ct.toLowerCase().includes("multipart/form-data")) {
+        const part = __aeParseMultipartFile(rawBuf, ct);
+        if (!part || !part.data || part.data.length === 0) {
+          sendJson(res, 400, { error: "Multipart upload missing file part" });
+          return;
+        }
+        sendJson(res, 201, __aeSaveUploadedFile(part.filename, part.data, part.contentType));
+        return;
+      }
+      if (ct.toLowerCase().includes("application/json")) {
+        const parsed = JSON.parse(rawBuf.toString("utf8"));
+        const b64 = String(parsed.data_base64 || parsed.data || "").replace(/^data:[^;]+;base64,/, "");
+        if (!b64) {
+          sendJson(res, 400, { error: "JSON upload requires 'data_base64'" });
+          return;
+        }
+        const dataBuf = Buffer.from(b64, "base64");
+        if (dataBuf.length > MAX_UPLOAD_BYTES) {
+          sendJson(res, 413, { error: "Uploaded file exceeds 5 MiB limit" });
+          return;
+        }
+        sendJson(res, 201, __aeSaveUploadedFile(parsed.filename || "upload.bin", dataBuf, parsed.content_type || "application/octet-stream"));
+        return;
+      }
+      const headerName = String(req.headers["x-filename"] || url.searchParams.get("filename") || "upload.bin");
+      sendJson(res, 201, __aeSaveUploadedFile(headerName, rawBuf, ct.split(";")[0].trim()));
+    } catch (e) {
+      if (e && e.statusCode === 413) {
+        sendJson(res, 413, { error: "Uploaded file exceeds 5 MiB limit" });
+        return;
+      }
+      sendJson(res, 400, { error: String(e && e.message ? e.message : "Upload failed") });
+    }
+    return;
+  }
+
+  if (url.pathname.startsWith("/_aether/files/") && req.method === "GET") {
+    const rawKey = decodeURIComponent(url.pathname.slice("/_aether/files/".length));
+    if (!rawKey || rawKey.includes("/") || rawKey.includes("\\") || rawKey.includes("..")) {
+      sendJson(res, 400, { error: "Invalid file key" });
+      return;
+    }
+    const target = path.join(UPLOADS_DIR, rawKey);
+    if (!__aeNodeFs.existsSync(target) || __aeNodeFs.statSync(target).isDirectory()) {
+      sendJson(res, 404, { error: "File not found" });
+      return;
+    }
+    const buf = __aeNodeFs.readFileSync(target);
+    const etag = `W/"f-${rawKey.slice(0, 16)}-${buf.length}"`;
+    if (req.headers["if-none-match"] === etag) {
+      res.writeHead(304, { ETag: etag, "Access-Control-Allow-Origin": "*" });
+      res.end();
+      return;
+    }
+    const ext = path.extname(rawKey).toLowerCase();
+    res.writeHead(200, {
+      "Content-Type": MIME[ext] || "application/octet-stream",
+      "Content-Length": String(buf.length),
+      "ETag": etag,
+      "Cache-Control": "public, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.end(buf);
     return;
   }
 
@@ -2787,18 +3089,21 @@ if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherJobs.length > 0) {
   }
 }
 
-const __aeShutdown = () => {
+const __aeShutdown = async () => {
   for (const t of __aeJobTimers) { try { clearInterval(t); } catch (_) {} }
+  try { await __aeCloudSync.flush(); } catch (_) {}
   try { if (typeof server.closeAllConnections === "function") server.closeAllConnections(); } catch (_) {}
   try { server.close(() => { try { if (db && typeof db.close === "function") db.close(); } catch (_) {} process.exit(0); }); } catch (_) { process.exit(0); }
 };
 process.on("SIGTERM", __aeShutdown);
 process.on("SIGINT", __aeShutdown);
 
-server.listen(PORT, () => {
-  const addr = server.address();
-  const boundPort = addr && typeof addr === "object" ? addr.port : PORT;
-  console.log(`[aether] Full-stack server running at http://localhost:${boundPort} (db=${db.driver})`);
+Promise.resolve(__aeCloudSync.hydrate()).finally(() => {
+  server.listen(PORT, () => {
+    const addr = server.address();
+    const boundPort = addr && typeof addr === "object" ? addr.port : PORT;
+    console.log(`[aether] Full-stack server running at http://localhost:${boundPort} (db=${db.driver}, sync=${__aeCloudSync.mode})`);
+  });
 });
 "#,
     );

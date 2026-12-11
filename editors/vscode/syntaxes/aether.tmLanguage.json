@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "support.class.ui.aether",
-          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table|CodeBlock)\\b"
+          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table|CodeBlock|FileUpload)\\b"
         }
       ]
     },

@@ -628,7 +628,7 @@ impl TypeChecker {
             | ("Button", "on_cancel") => {
                 self.expect_type(&Ty::Action(Some(0)), actual, prop.value.span, &ctx_label);
             }
-            ("Checkbox", "on_change") | ("Tabs", "on_change") => {
+            ("Checkbox", "on_change") | ("Tabs", "on_change") | ("FileUpload", "on_upload") => {
                 self.expect_type(&Ty::Action(Some(1)), actual, prop.value.span, &ctx_label);
             }
             ("Tabs", "items") | ("Table", "columns") => {
@@ -1729,6 +1729,22 @@ impl TypeChecker {
                     None => Ty::Option(Box::new(Ty::Unknown)),
                 }
             }
+            "search" => {
+                if let (Some(q_arg), Some(q_ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(&Ty::Str, q_ty, q_arg.value.span, "query passed to 'db.search'");
+                }
+                for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(2) {
+                    if let Some(n) = &arg.name {
+                        if matches!(n.as_str(), "limit" | "offset") {
+                            self.expect_type(&Ty::Int, actual, arg.value.span, &format!("'{}' option of 'db.search'", n));
+                        }
+                    }
+                }
+                match table_model {
+                    Some(m) => Ty::List(Box::new(Ty::Model(m))),
+                    None => Ty::List(Box::new(Ty::Unknown)),
+                }
+            }
             "children" => {
                 if let (Some(fk_arg), Some(fk_ty)) = (args.get(1), arg_tys.get(1)) {
                     self.expect_type(&Ty::Str, fk_ty, fk_arg.value.span, "foreign key field name passed to 'db.children'");
@@ -1987,8 +2003,8 @@ impl TypeChecker {
         let mut first_pos_arg: Option<&CallArg> = None;
         for (arg, ty) in args.iter().zip(tys.iter()) {
             let (expected, label) = match (&arg.name, method) {
-                (Some(n), "complete" | "extract" | "embed") => match n.as_str() {
-                    "system" | "model" => (Ty::Str, format!("option '{}' of 'ai.{}'", n, method)),
+                (Some(n), "complete" | "stream" | "extract" | "embed") => match n.as_str() {
+                    "system" | "model" | "channel" => (Ty::Str, format!("option '{}' of 'ai.{}'", n, method)),
                     "temperature" => (Ty::Float, format!("option 'temperature' of 'ai.{}'", method)),
                     "max_tokens" | "timeout_ms" => (Ty::Int, format!("option '{}' of 'ai.{}'", n, method)),
                     _ => continue,
@@ -2000,7 +2016,7 @@ impl TypeChecker {
                         first_pos_arg = Some(arg);
                     }
                     match (method, positional) {
-                        ("complete", 1) => (Ty::Str, "prompt of 'ai.complete'".to_string()),
+                        ("complete" | "stream", 1) => (Ty::Str, format!("prompt of 'ai.{}'", method)),
                         ("extract", 1) => (Ty::Str, "model name of 'ai.extract'".to_string()),
                         ("extract", 2) => (Ty::Str, "prompt of 'ai.extract'".to_string()),
                         ("embed", 1) => (Ty::Str, "text of 'ai.embed'".to_string()),
@@ -2017,7 +2033,7 @@ impl TypeChecker {
             self.expect_type(&expected, ty, arg.value.span, &label);
         }
         match method {
-            "complete" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+            "complete" | "stream" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
             "embed" => Ty::Result(Box::new(Ty::List(Box::new(Ty::Float))), Box::new(Ty::Str)),
             "cosine" => Ty::Float,
             "mock" => Ty::Void,

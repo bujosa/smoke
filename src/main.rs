@@ -6,6 +6,7 @@ use std::time::Instant;
 use aether::{analyze_file, codegen::{build_program_with_options, test_runner, BuildOptions, BuildTarget}};
 use aether::bench::{format_bench_human, format_bench_json, run_benchmark};
 use aether::context::{build_context_json, build_context_markdown};
+use aether::deploy::{format_deploy_json, generate_deploy_bundle};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
@@ -13,7 +14,7 @@ use aether::fmt::format_file;
 use aether::json::Json;
 use aether::lsp::run_lsp_stdio;
 use aether::mcp::run_mcp_stdio;
-use aether::migrate::{build_migration, migration_plan_json};
+use aether::migrate::{build_migration_with_dialect, migration_plan_json, SqlDialect};
 use aether::openapi::build_openapi_json;
 use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
 use aether::package::{
@@ -51,13 +52,14 @@ fn main() {
         "pkg" => cmd_pkg(rest),
         "migrate" => cmd_migrate(rest),
         "bench" => cmd_bench(rest),
+        "deploy" => cmd_deploy(rest),
         "fmt" => cmd_fmt(rest),
         "openapi" => cmd_openapi(rest),
         "doctor" => cmd_doctor(rest),
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 1.1.0");
+            println!("aether 1.2.0");
             0
         }
         other => {
@@ -71,7 +73,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v1.1.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
+        r#"Aether Compiler v1.2.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -81,8 +83,11 @@ USAGE:
   aether fmt     <file.ae> [--write] [--check]                Format .ae source canonically (2-space, comment-preserving)
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
-  aether migrate <file.ae> [--out migrations/] [--json]       Generate deterministic SQLite DDL migration + SHA-256 hash
+  aether migrate <file.ae> [--dialect sqlite|postgres] [--out migrations/] [--json]
+                                                              Generate deterministic SQLite/PostgreSQL DDL + SHA-256 hash
   aether bench   <file.ae> [--iterations 10] [--json]         Benchmark compile speed (KLOC/s), 4-target emit & bundle sizes
+  aether deploy  <file.ae> [--out deploy] [--name app] [--json]
+                                                              Generate Dockerfile, docker-compose, fly.toml, render.yaml, Edge & SQL
   aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
   aether build   <file.ae> [--target all|web|server|mobile|edge] [--out dist] [--minify] [--json]
                                                               Compile to Backend, Web, Mobile (Expo), or Edge Worker
@@ -95,7 +100,7 @@ USAGE:
   aether install [dir]                                        Install/restore all dependencies from aether.json
   aether pkg     audit [dir] [--json] | pack [dir] [--out f]  Audit dependency capabilities or pack a .tar.gz release
   aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors
-  aether mcp                                                  Start Model Context Protocol (MCP) server (13 AI-agent tools)"#
+  aether mcp                                                  Start Model Context Protocol (MCP) server (14 AI-agent tools)"#
     );
 }
 
@@ -132,6 +137,8 @@ fn first_positional(args: &[String]) -> Option<String> {
                 | "--permissions"
                 | "--dir"
                 | "--iterations"
+                | "--dialect"
+                | "--name"
         ) {
             i += 2;
             continue;
@@ -741,10 +748,20 @@ fn cmd_pkg(args: &[String]) -> i32 {
 
 fn cmd_migrate(args: &[String]) -> i32 {
     let Some(file_path) = first_positional(args) else {
-        eprintln!("Usage: aether migrate <file.ae> [--out <migrations_dir|file.sql>] [--json]");
+        eprintln!("Usage: aether migrate <file.ae> [--dialect sqlite|postgres] [--out <migrations_dir|file.sql>] [--json]");
         return 1;
     };
     let json_mode = has_flag(args, "--json");
+    let dialect = match get_opt(args, "--dialect") {
+        Some(d) => match SqlDialect::from_str(&d) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        },
+        None => SqlDialect::Sqlite,
+    };
     let res = match analyze_file(&file_path) {
         Ok(r) => r,
         Err(e) => {
@@ -756,7 +773,7 @@ fn cmd_migrate(args: &[String]) -> i32 {
         eprintln!("Cannot generate migration: '{}' has compile errors.", file_path);
         return 1;
     }
-    let plan = build_migration(&res.program);
+    let plan = build_migration_with_dialect(&res.program, dialect);
     if let Some(out) = get_opt(args, "--out") {
         let p = PathBuf::from(&out);
         let target = if out.ends_with(".sql") {
@@ -768,7 +785,7 @@ fn cmd_migrate(args: &[String]) -> i32 {
             p
         } else {
             let _ = std::fs::create_dir_all(&p);
-            p.join("0001_schema.sql")
+            p.join(format!("0001_{}.sql", dialect.as_str()))
         };
         if let Err(e) = std::fs::write(&target, &plan.sql) {
             eprintln!("Failed writing '{}': {}", target.display(), e);
@@ -778,7 +795,8 @@ fn cmd_migrate(args: &[String]) -> i32 {
             println!("{}", migration_plan_json(&plan));
         } else {
             println!(
-                "Wrote SQLite migration ({} tables, {} indexes, {} FKs) -> '{}' [{}]",
+                "Wrote {} migration ({} tables, {} indexes, {} FKs) -> '{}' [{}]",
+                dialect.as_str(),
                 plan.tables.len(),
                 plan.indexes,
                 plan.foreign_keys,
@@ -792,6 +810,46 @@ fn cmd_migrate(args: &[String]) -> i32 {
         print!("{}", plan.sql);
     }
     0
+}
+
+fn cmd_deploy(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether deploy <file.ae> [--out deploy] [--name app] [--json]");
+        return 1;
+    };
+    let json_mode = has_flag(args, "--json");
+    let out_dir = PathBuf::from(get_opt(args, "--out").unwrap_or_else(|| "deploy".to_string()));
+    let app_name = get_opt(args, "--name");
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if res.has_errors() {
+        eprintln!("Cannot generate deploy bundle: '{}' has compile errors.", file_path);
+        return 1;
+    }
+    match generate_deploy_bundle(&res.program, &res.files, &out_dir, app_name.as_deref()) {
+        Ok(plan) => {
+            if json_mode {
+                println!("{}", format_deploy_json(&plan));
+            } else {
+                println!(
+                    "Generated production deploy bundle '{}' ({} files) in '{}':\n  - Dockerfile + docker-compose.yml (Bun slim + /_aether/health)\n  - fly.toml (Fly.io) + render.yaml (Render) + wrangler.toml (Cloudflare Edge)\n  - migrations/0001_sqlite.sql + migrations/0001_postgres.sql\n  - dist/ (minified Server, Web, Mobile & Edge)",
+                    plan.app_name,
+                    plan.files_written.len(),
+                    plan.out_dir.display()
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
 }
 
 fn cmd_bench(args: &[String]) -> i32 {

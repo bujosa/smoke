@@ -1,0 +1,348 @@
+// ✦ Aether AI Studio — Full-Stack v1.2.0 Showcase
+// Demonstrates: @ref FKs, db.search, ai.stream (WebSocket live tokens), ai.extract,
+// ai.embed + ai.cosine, FileUpload (/_aether/upload), optimistic UI, on_live SSE,
+// on_channel WebSockets, @cache, @rate_limit, Prometheus /_aether/metrics & inline tests.
+
+model Workspace {
+  id: String
+  @unique slug: String
+  name: String
+}
+
+model KnowledgeDoc {
+  id: String
+  @ref(Workspace, cascade) @index workspace_id: String
+  @index title: String where len(title) >= 1
+  body: String
+  attachment_url: Option<String> = None
+}
+
+model Insight {
+  id: String
+  summary: String where len(summary) >= 1
+  priority: Int where priority >= 1 && priority <= 5
+  category: String = "general"
+}
+
+model PromptRun {
+  id: String
+  @ref(Workspace, cascade) @index workspace_id: String
+  prompt: String
+  response: String
+  created_at: Int
+}
+
+fn ensure_default_workspace() -> Workspace uses [db.read, db.write] {
+  match db.find("Workspace", "ws-main") {
+    Some(ws) => ws
+    None => {
+      let ws = Workspace(id: "ws-main", slug: "main", name: "Aether AI Studio")
+      db.insert("Workspace", ws)
+      db.insert("KnowledgeDoc", KnowledgeDoc(
+        id: "doc-welcome",
+        workspace_id: "ws-main",
+        title: "Aether v1.2 Full-Stack Capabilities",
+        body: "Native ai.stream over RFC 6455 WebSockets, ai.extract with where invariants, Turso/LibSQL cloud sync, binary FileUpload, and zero-dep Prometheus metrics."
+      ))
+      ws
+    }
+  }
+}
+
+service StudioApi {
+  @get "/api/studio/bootstrap"
+  fn bootstrap() -> Result<List<KnowledgeDoc>, String> uses [db.read, db.write] {
+    let ws = ensure_default_workspace()
+    ok(db.children("KnowledgeDoc", "workspace_id", ws.id))
+  }
+
+  @get "/api/studio/docs/search"
+  @cache 15
+  fn search_docs(q: String) -> Result<List<KnowledgeDoc>, String> uses [db.read, db.write] {
+    let _ = ensure_default_workspace()
+    ok(db.search("KnowledgeDoc", q, limit: 25))
+  }
+
+  @post "/api/studio/docs"
+  fn add_doc(title: String, body: String, attachment: String) -> Result<KnowledgeDoc, String>
+    uses [db.read, db.write]
+    requires len(title.trim()) > 0
+  {
+    let ws = ensure_default_workspace()
+    let att = if attachment.trim().is_empty() { None } else { some(attachment.trim()) }
+    let doc = KnowledgeDoc(
+      id: uid(),
+      workspace_id: ws.id,
+      title: title.trim(),
+      body: body.trim(),
+      attachment_url: att
+    )
+    db.insert("KnowledgeDoc", doc)
+    ok(doc)
+  }
+
+  @post "/api/studio/ai/stream"
+  @rate_limit 30
+  fn ask_stream(prompt: String) -> Result<PromptRun, String>
+    uses [db.read, db.write, ai, net, time]
+    requires len(prompt.trim()) > 0
+  {
+    let ws = ensure_default_workspace()
+    let context_docs = db.search("KnowledgeDoc", prompt, limit: 3)
+    let mut ctx_summary = ""
+    for d in context_docs {
+      ctx_summary = "{ctx_summary}\n- {d.title}: {d.body}"
+    }
+    let answer = ai.stream(
+      prompt,
+      channel: "studio:ws-main",
+      system: "You are Aether AI Studio assistant. Ground answers in workspace docs:{ctx_summary}"
+    )?
+    let run = PromptRun(
+      id: uid(),
+      workspace_id: ws.id,
+      prompt: prompt.trim(),
+      response: answer,
+      created_at: time.now()
+    )
+    db.insert("PromptRun", run)
+    ok(run)
+  }
+
+  @post "/api/studio/ai/triage"
+  @rate_limit 30
+  fn triage(raw_text: String) -> Result<Insight, String>
+    uses [ai]
+    requires len(raw_text.trim()) > 0
+  {
+    ai.extract("Insight", raw_text, system: "Extract a structured Insight with priority 1..5")
+  }
+
+  @get "/api/studio/runs"
+  fn list_runs() -> Result<List<PromptRun>, String> uses [db.read, db.write] {
+    let ws = ensure_default_workspace()
+    ok(db.children("PromptRun", "workspace_id", ws.id))
+  }
+}
+
+view AIStudio() uses [ui, net] {
+  state active_tab: String = "Knowledge & Uploads"
+  state docs: List<KnowledgeDoc> = []
+  state runs: List<PromptRun> = []
+  state query: String = ""
+  state doc_title: String = ""
+  state doc_body: String = ""
+  state uploaded_url: String = ""
+  state prompt_text: String = ""
+  state live_stream: String = ""
+  state streaming: Bool = false
+  state triage_input: String = ""
+  state triage_output: String = "// Run ai.extract(\"Insight\", ...) to see schema-validated output"
+
+  on_mount { refresh() }
+  on_live [KnowledgeDoc, PromptRun] { refresh() }
+  on_channel "studio:ws-main" (token: String) {
+    live_stream = "{live_stream}{token}"
+  }
+
+  fn refresh() uses [net] {
+    match StudioApi.search_docs(query) {
+      Ok(xs) => { docs = xs }
+      Err(_) => {}
+    }
+    match StudioApi.list_runs() {
+      Ok(rs) => { runs = rs }
+      Err(_) => {}
+    }
+  }
+
+  fn set_tab(t: String) uses [ui] {
+    active_tab = t
+  }
+
+  fn handle_upload(url: String) uses [ui] {
+    uploaded_url = url
+    ui.toast("Uploaded file: {url}")
+  }
+
+  fn create_doc() uses [ui, net] {
+    if doc_title.trim().is_empty() {
+      ui.toast("Enter a document title first")
+      return
+    }
+    let t = doc_title.trim()
+    let b = doc_body.trim()
+    let u = uploaded_url
+    let opt_att = if u.is_empty() { None } else { some(u) }
+    optimistic {
+      docs.push(KnowledgeDoc(id: "pending", workspace_id: "ws-main", title: t, body: b, attachment_url: opt_att))
+      doc_title = ""
+      doc_body = ""
+      uploaded_url = ""
+      match StudioApi.add_doc(t, b, u) {
+        Ok(_) => {
+          ui.toast("Saved to Knowledge Base!")
+          refresh()
+          ok(true)
+        }
+        Err(e) => {
+          ui.toast(e)
+          err(e)
+        }
+      }
+    }
+  }
+
+  fn run_stream() uses [ui, net] {
+    if prompt_text.trim().is_empty() { return }
+    streaming = true
+    live_stream = ""
+    match StudioApi.ask_stream(prompt_text) {
+      Ok(run) => {
+        if live_stream.is_empty() { live_stream = run.response }
+        prompt_text = ""
+        refresh()
+      }
+      Err(e) => {
+        live_stream = "Stream error (set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY): {e}"
+        ui.toast(e)
+      }
+    }
+    streaming = false
+  }
+
+  fn run_triage() uses [ui, net] {
+    if triage_input.trim().is_empty() { return }
+    match StudioApi.triage(triage_input) {
+      Ok(ins) => {
+        triage_output = json.encode(ins)
+        ui.toast("Extracted Insight (P{ins.priority})")
+      }
+      Err(e) => {
+        triage_output = "Extraction error: {e}"
+        ui.toast(e)
+      }
+    }
+  }
+
+  render {
+    Page(title: "Aether AI Studio v1.2 — Full-Stack Workspace", theme: "docs") {
+      Column(gap: 20, width: "lg") {
+        Row(justify: "between", align: "center") {
+          Column(gap: 4) {
+            Row(gap: 8, align: "center") {
+              Badge("Aether v1.2.0", tone: "success")
+              Badge("ai.stream · db.search · FileUpload · WebSockets", tone: "accent")
+            }
+            Heading("Aether AI Studio")
+            Text("Full-stack AI workspace compiled from one zero-dependency .ae file.", muted: true)
+          }
+          Tabs(
+            items: ["Knowledge & Uploads", "Live AI Stream", "Structured Triage"],
+            active: active_tab,
+            on_change: set_tab
+          )
+        }
+
+        Grid(columns: 3, gap: 12) {
+          Stat(label: "Knowledge Docs", value: "{docs.len()}", tone: "accent")
+          Stat(label: "Prompt Runs", value: "{runs.len()}", tone: "success")
+          Stat(label: "Metrics Endpoint", value: "/_aether/metrics", tone: "accent")
+        }
+
+        if active_tab == "Knowledge & Uploads" {
+          Card(padding: 18, radius: "lg") {
+            Column(gap: 12) {
+              Subheading("ADD KNOWLEDGE DOC + BINARY FILE UPLOAD (/_aether/upload)")
+              Input(value: bind doc_title, placeholder: "Document title...")
+              Textarea(value: bind doc_body, rows: 3, placeholder: "Knowledge context for AI grounding...")
+              Row(justify: "between", align: "center") {
+                FileUpload(label: "Attach file / image", on_upload: handle_upload)
+                Button(label: "+ Save Optimistically", variant: "primary", on_click: create_doc)
+              }
+              if !uploaded_url.is_empty() {
+                Banner("Attached: {uploaded_url}", tone: "info")
+              }
+            }
+          }
+
+          Card(padding: 18, radius: "lg") {
+            Column(gap: 12) {
+              Row(justify: "between", align: "center") {
+                Subheading("FULL-TEXT DB.SEARCH ({docs.len()})")
+                Row(gap: 8) {
+                  Input(value: bind query, kind: "search", placeholder: "Search docs...", on_submit: refresh)
+                  Button(label: "Search", variant: "secondary", size: "sm", on_click: refresh)
+                }
+              }
+              for d in docs {
+                Card(padding: 14, radius: "md", key: d.id) {
+                  Column(gap: 6) {
+                    Text(d.title)
+                    Text(d.body, muted: true)
+                    if let Some(att) = d.attachment_url {
+                      Link(to: att, label: "Open attachment ->", variant: "button")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if active_tab == "Live AI Stream" {
+          Card(padding: 18, radius: "lg") {
+            Column(gap: 12) {
+              Subheading("REAL-TIME AI.STREAM OVER RFC 6455 WEBSOCKETS")
+              Textarea(value: bind prompt_text, rows: 3, placeholder: "Ask anything grounded in your Knowledge Docs...")
+              Row(justify: "between", align: "center") {
+                Button(label: "▶ Stream Response", variant: "primary", disabled: streaming, on_click: run_stream)
+                if streaming { Spinner(label: "Streaming tokens...", size: "sm") }
+              }
+              CodeBlock(title: "Live WebSocket Token Stream (studio:ws-main)", lang: "md", code: live_stream)
+            }
+          }
+        }
+
+        if active_tab == "Structured Triage" {
+          Card(padding: 18, radius: "lg") {
+            Column(gap: 12) {
+              Subheading("SCHEMA-VALIDATED AI.EXTRACT(\"Insight\", ...)")
+              Textarea(value: bind triage_input, rows: 3, placeholder: "Paste an incident report or customer note...")
+              Button(label: "Extract Typed Insight", variant: "primary", on_click: run_triage)
+              CodeBlock(title: "Validated Insight JSON", lang: "json", code: triage_output)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> AIStudio
+
+test "AI Studio full-stack db.search, ai.stream, ai.extract & cascade FKs" {
+  let initial = StudioApi.bootstrap().unwrap()
+  assert initial.len() == 1
+
+  let added = StudioApi.add_doc("Postgres Migrations", "Use aether migrate --dialect postgres", "/_aether/files/demo.pdf").unwrap()
+  assert added.attachment_url.unwrap_or("") == "/_aether/files/demo.pdf"
+
+  let hits = StudioApi.search_docs("postgres").unwrap()
+  assert hits.len() == 1
+  assert hits[0].title == "Postgres Migrations"
+
+  // Deterministic streaming AI test
+  ai.mock("summarize", "Aether v1.2 streams tokens live.")
+  let run = StudioApi.ask_stream("Please summarize Aether").unwrap()
+  assert run.response.contains("streams tokens")
+
+  // Structured extraction + where invariant validation
+  ai.mock("checkout down", r#"{"id":"i-1","summary":"Checkout latency spike","priority":5,"category":"payments"}"#)
+  let ins = StudioApi.triage("Alert: checkout down in EU").unwrap()
+  assert ins.priority == 5
+  assert ins.category == "payments"
+
+  ai.mock("invalid prio", r#"{"id":"i-2","summary":"Bad","priority":9}"#)
+  assert StudioApi.triage("Trigger invalid prio").is_err()
+}

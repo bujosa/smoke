@@ -1,4 +1,4 @@
-//! Deterministic SQLite DDL migration generator (`aether migrate <file.ae> [--out migrations/]`).
+//! Deterministic SQLite & PostgreSQL DDL migration generator (`aether migrate`).
 //!
 //! Topologically orders models so `@ref(Parent)` tables are created before child tables,
 //! emits idempotent `CREATE TABLE IF NOT EXISTS` + `CREATE [UNIQUE] INDEX IF NOT EXISTS`,
@@ -10,7 +10,34 @@ use crate::ast::*;
 use crate::json::Json;
 use crate::package::sha256_hex;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlDialect {
+    Sqlite,
+    Postgres,
+}
+
+impl SqlDialect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SqlDialect::Sqlite => "sqlite",
+            SqlDialect::Postgres => "postgres",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "sqlite" | "sqlite3" | "libsql" | "turso" => Ok(SqlDialect::Sqlite),
+            "postgres" | "postgresql" | "pg" => Ok(SqlDialect::Postgres),
+            other => Err(format!(
+                "Unknown SQL dialect '{}'. Expected 'sqlite' or 'postgres'.",
+                other
+            )),
+        }
+    }
+}
+
 pub struct MigrationPlan {
+    pub dialect: SqlDialect,
     pub sql: String,
     pub fingerprint: String,
     pub tables: Vec<String>,
@@ -18,14 +45,23 @@ pub struct MigrationPlan {
     pub foreign_keys: usize,
 }
 
-fn sql_type(ty: &TypeExpr) -> &'static str {
+fn sql_type(ty: &TypeExpr, dialect: SqlDialect) -> &'static str {
     if ty.name == "Option" {
-        return ty.args.first().map(sql_type).unwrap_or("TEXT");
+        return ty.args.first().map(|t| sql_type(t, dialect)).unwrap_or("TEXT");
     }
-    match ty.name.as_str() {
-        "Int" | "Bool" => "INTEGER",
-        "Float" => "REAL",
-        _ => "TEXT",
+    match dialect {
+        SqlDialect::Sqlite => match ty.name.as_str() {
+            "Int" | "Bool" => "INTEGER",
+            "Float" => "REAL",
+            _ => "TEXT",
+        },
+        SqlDialect::Postgres => match ty.name.as_str() {
+            "Int" => "BIGINT",
+            "Float" => "DOUBLE PRECISION",
+            "Bool" => "BOOLEAN",
+            "List" | "Map" => "JSONB",
+            _ => "TEXT",
+        },
     }
 }
 
@@ -34,6 +70,10 @@ fn is_optional(ty: &TypeExpr) -> bool {
 }
 
 pub fn build_migration(program: &Program) -> MigrationPlan {
+    build_migration_with_dialect(program, SqlDialect::Sqlite)
+}
+
+pub fn build_migration_with_dialect(program: &Program, dialect: SqlDialect) -> MigrationPlan {
     let mut by_name: BTreeMap<String, &ModelDecl> = BTreeMap::new();
     for item in &program.items {
         if let Item::Model(m) = item {
@@ -76,7 +116,9 @@ pub fn build_migration(program: &Program) -> MigrationPlan {
     }
 
     let mut body = String::new();
-    body.push_str("PRAGMA foreign_keys = ON;\n\n");
+    if dialect == SqlDialect::Sqlite {
+        body.push_str("PRAGMA foreign_keys = ON;\n\n");
+    }
 
     let mut tables = Vec::new();
     let mut index_count = 0usize;
@@ -89,7 +131,7 @@ pub fn build_migration(program: &Program) -> MigrationPlan {
         let mut fk_lines = Vec::new();
 
         for f in &m.fields {
-            let mut def = format!("  \"{}\" {}", f.name, sql_type(&f.ty));
+            let mut def = format!("  \"{}\" {}", f.name, sql_type(&f.ty, dialect));
             if f.name == "id" {
                 def.push_str(" PRIMARY KEY NOT NULL");
             } else if !is_optional(&f.ty) {
@@ -136,8 +178,13 @@ pub fn build_migration(program: &Program) -> MigrationPlan {
     }
 
     let fingerprint = format!("sha256:{}", sha256_hex(body.as_bytes()));
+    let label = match dialect {
+        SqlDialect::Sqlite => "SQLite",
+        SqlDialect::Postgres => "PostgreSQL",
+    };
     let sql = format!(
-        "-- Aether SQLite Migration (v0.10)\n-- Schema Fingerprint: {}\n-- Tables: {} · Indexes: {} · Foreign Keys: {}\n\n{}",
+        "-- Aether {} Migration (v1.2)\n-- Schema Fingerprint: {}\n-- Tables: {} · Indexes: {} · Foreign Keys: {}\n\n{}",
+        label,
         fingerprint,
         tables.len(),
         index_count,
@@ -146,6 +193,7 @@ pub fn build_migration(program: &Program) -> MigrationPlan {
     );
 
     MigrationPlan {
+        dialect,
         sql,
         fingerprint,
         tables,
@@ -156,11 +204,9 @@ pub fn build_migration(program: &Program) -> MigrationPlan {
 
 pub fn migration_plan_json(plan: &MigrationPlan) -> String {
     Json::obj(vec![
+        ("dialect", Json::s(plan.dialect.as_str())),
         ("fingerprint", Json::s(&plan.fingerprint)),
-        (
-            "tables",
-            Json::Arr(plan.tables.iter().map(|t| Json::s(t)).collect()),
-        ),
+        ("tables", Json::Arr(plan.tables.iter().map(Json::s).collect())),
         ("indexes", Json::n(plan.indexes)),
         ("foreign_keys", Json::n(plan.foreign_keys)),
         ("sql", Json::s(&plan.sql)),
