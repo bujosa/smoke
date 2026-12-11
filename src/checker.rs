@@ -36,6 +36,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Tabs", &["items", "active", "on_change", "control_id", "key"]),
     ("Avatar", &["name", "src", "size", "tone", "key"]),
     ("Table", &["columns", "rows", "empty_text", "key"]),
+    ("CodeBlock", &["code", "lang", "title", "copyable", "key"]),
     (
         "Textarea",
         &[

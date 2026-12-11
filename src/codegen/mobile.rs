@@ -421,6 +421,7 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         out.push_str("  };\n");
         out.push_str("  const ui = {\n");
         out.push_str("    toast(msg: string) { __showToast(msg); },\n");
+        out.push_str("    copy(text: string) { __showToast(\"Copied\"); },\n");
         out.push_str("    celebrate() { device.haptics.impact(\"medium\"); },\n");
         out.push_str("    pulse(_controlId: string) { device.haptics.impact(\"light\"); },\n");
         out.push_str("    burst(_controlId: string, label?: string) { device.haptics.impact(\"light\"); if (label) __showToast(label); },\n");
@@ -503,6 +504,7 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         out.push_str("  };\n");
         out.push_str("  const ui = {\n");
         out.push_str("    toast(msg: string) { __showToast(msg); },\n");
+        out.push_str("    copy(text: string) { __showToast(\"Copied\"); },\n");
         out.push_str("    celebrate() { device.haptics.impact(\"medium\"); },\n");
         out.push_str("    pulse(_controlId: string) { device.haptics.impact(\"light\"); },\n");
         out.push_str("    burst(_controlId: string, label?: string) { device.haptics.impact(\"light\"); if (label) __showToast(label); },\n");
@@ -1269,6 +1271,19 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         indent, columns, columns, rows, rows, key_attr, empty_text
                     )
                 }
+                "CodeBlock" => {
+                    let code = get_prop(props, "code")
+                        .or_else(|| get_pos(props, 0))
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "\"\"".to_string());
+                    let lang = opt_rn(props, "lang", ctx, "\"ae\"");
+                    let title = opt_rn(props, "title", ctx, "\"\"");
+                    let copyable = opt_rn(props, "copyable", ctx, "true");
+                    format!(
+                        "{}{{(() => {{ const __cbCode = String({}); const __cbTitle = String({}) || String({}); return (<View{} style={{styles.codeBlock}}><View style={{styles.codeBlockHead}}><Text style={{styles.codeBlockTitle}}>{{__cbTitle}}</Text>{{Boolean({}) ? (<Pressable onPress={{() => ui.copy(__cbCode)}} style={{styles.codeBlockCopy}}><Text style={{styles.codeBlockCopyText}}>Copy</Text></Pressable>) : null}}</View><ScrollView horizontal showsHorizontalScrollIndicator={{false}}><Text selectable style={{styles.codeBlockText}}>{{__cbCode}}</Text></ScrollView></View>); }})()}}\n",
+                        indent, code, title, lang, key_attr, copyable
+                    )
+                }
                 other => {
                     if ctx.views.contains(other) {
                         let mut attrs = vec!["__env={__env}".to_string()];
@@ -1427,6 +1442,12 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: "row", borderBottomWidth: 1, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
   tableCell: { flex: 1, fontSize: 14 },
   tableEmpty: { padding: 20, textAlign: "center", fontSize: 14 },
+  codeBlock: { backgroundColor: "#060912", borderRadius: 12, borderWidth: 1, borderColor: "#1E293B", overflow: "hidden", width: "100%" },
+  codeBlockHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#0F172A", borderBottomWidth: 1, borderBottomColor: "#1E293B" },
+  codeBlockTitle: { fontSize: 12, fontWeight: "600", color: "#94A3B8" },
+  codeBlockCopy: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: "rgba(99,102,241,0.2)" },
+  codeBlockCopyText: { fontSize: 11, fontWeight: "700", color: "#C7D2FE" },
+  codeBlockText: { padding: 14, fontFamily: "Menlo", fontSize: 12.5, lineHeight: 20, color: "#E2E8F0" },
 });
 "##;
 

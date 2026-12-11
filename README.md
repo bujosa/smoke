@@ -6,7 +6,7 @@
 
 *`.ae` modules → Backend HTTP REST/Webhooks + OpenAPI 3.1 + Cache/RateLimit + Gzip/ETag + RPC + Cron + SQLite FKs + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.9.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.9.1-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -148,7 +148,7 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite (90 Rust tests)
+# 2. Run the compiler test suite (91 Rust tests)
 cargo test
 
 # 3. Check, test, and run the included full-stack apps (Todo + Store)
@@ -173,4 +173,4 @@ To validate AI-agent ergonomics objectively, a fresh agent with **zero knowledge
 
 - **[bujosa/aether](https://github.com/bujosa/aether)** — Core compiler, effect checker, auto-fixer, and multi-target codegen (this repo).
 - **[bujosa/aether-todo](https://github.com/bujosa/aether-todo)** — Standalone full-stack Todo App showcase built in Aether (Backend + Web + Mobile).
-- **[bujosa/aether-docs](https://github.com/bujosa/aether-docs)** — Full documentation guides + interactive documentation website.
+- **[bujosa/aether-docs](https://github.com/bujosa/aether-docs)** — Official documentation guides, `llms.txt`, and interactive docs portal **built 100% in Aether (`docs.ae`)**.

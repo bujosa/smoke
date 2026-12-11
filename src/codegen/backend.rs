@@ -1566,6 +1566,8 @@ const MIME = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
 };
 
 let __aeDevHook = null;
@@ -1605,7 +1607,7 @@ const __aeOpenApiBuf = Buffer.from(__aetherOpenApiJson, "utf8");
 const __aeOpenApiGzip = __aeNodeZlib.gzipSync(__aeOpenApiBuf, { level: 6 });
 const __aeOpenApiEtag = `W/"oa-${crypto.createHash("sha1").update(__aeOpenApiBuf).digest("hex").slice(0, 12)}"`;
 const __aeStaticCache = new Map();
-const __aeCompressibleExts = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg"]);
+const __aeCompressibleExts = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".md"]);
 function __ae_getStaticAsset(filePath) {
   let cached = __aeStaticCache.get(filePath);
   if (cached) return cached;

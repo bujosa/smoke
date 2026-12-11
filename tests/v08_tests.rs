@@ -435,3 +435,72 @@ fn v09_context_cli_and_mcp_tool() {
     assert!(call_raw.contains("GET /api/products"), "{}", call_raw);
     assert!(call_raw.contains("@ref(Product,cascade)"), "{}", call_raw);
 }
+
+#[test]
+fn v091_codeblock_ui_copy_and_docs_theme() {
+    let src = r##"
+view DocsDemo() uses [ui] {
+  state copied: Bool = false
+
+  fn copy_snippet() uses [ui] {
+    ui.copy("aether context app.ae")
+    ui.toast("Copied!")
+    copied = true
+  }
+
+  render {
+    Page(title: "Aether Docs", theme: "docs") {
+      Split(gap: 24) {
+        Card(variant: "sidebar", padding: 14) {
+          Button(label: "Copy CLI", variant: "nav", active: copied, on_click: copy_snippet)
+          Link(to: "./llms.txt", label: "llms.txt", variant: "button")
+        }
+        Column(gap: 14) {
+          Heading("Aether v0.9")
+          CodeBlock(title: "app.ae", lang: "ae", code: r"model Task { id: String }")
+        }
+      }
+    }
+  }
+}
+
+route "/" -> DocsDemo
+"##;
+    let res = analyze("docs_demo.ae", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let dir = std::env::temp_dir().join(format!("aether_v091_docs_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    aether::codegen::build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::All,
+        &dir,
+        aether::codegen::BuildOptions { minify: true },
+    )
+    .unwrap();
+
+    let html = fs::read_to_string(dir.join("web/index.html")).unwrap();
+    let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
+    let css = fs::read_to_string(dir.join("web/styles.css")).unwrap();
+    let mob = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
+
+    // Single-route apps use relative ./styles.css & ./app.js for static subpath hosting (GitHub Pages)
+    assert!(html.contains("./styles.css") && html.contains("./app.js"), "{}", html);
+    assert!(web_js.contains("__ae_hlCode") && web_js.contains("ae-codeblock"));
+    assert!(css.contains("ae-page-docs") && css.contains("ae-tok-kw"));
+    assert!(mob.contains("styles.codeBlock") && mob.contains("ui.copy"));
+
+    let chk = Command::new("node")
+        .arg("--check")
+        .arg(dir.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "node --check failed on v0.9.1 web/app.js: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

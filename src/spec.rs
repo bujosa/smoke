@@ -39,10 +39,10 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + OpenAPI
 - Universal: `len`, `uid()`, `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `time.wait(ms)`, `time.now()`, `time.iso()`, `rand.int(a, b)`, `rand.float()`, `rand.bool()`, `rand.uuid()`, `rand.pick(xs)`, `log.info/warn/error`.
 
 ## UI Primitives & Tokens
-- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
-- Display: `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
+- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark|docs")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
+- Display: `CodeBlock(code, lang?, title?, copyable?)`, `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
 - Controls: `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button`, `Checkbox`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`
-- Client helpers: `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
+- Client helpers: `ui.navigate`, `ui.back`, `ui.copy`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
 ## CLI & MCP
 `aether new` · `context [--json]` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all [--minify]` · `lsp` · `mcp` (10 tools)

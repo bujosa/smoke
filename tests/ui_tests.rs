@@ -199,15 +199,17 @@ route "/" -> LinkCheck
     let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
 
     // Verify allowlist sanitization logic is present and execute it directly in Node
-    assert!(web_js.contains(r##"const __safeTo = /^(\/(?!\/)|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo) ? __rawTo : "#";"##));
+    assert!(web_js.contains(r##"const __safeTo = (!__rawTo.includes("..") && /^(\/(?!\/)|\.\/|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : "#";"##));
 
     let script = r##"
 const sanitize = (u) => {
   const __rawTo = String(u || "/").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
-  return /^(\/(?!\/)|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo) ? __rawTo : "#";
+  return (!__rawTo.includes("..") && /^(\/(?!\/)|\.\/|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : "#";
 };
 const cases = [
   ["/products/1", "/products/1"],
+  ["./llms.txt", "./llms.txt"],
+  ["./../secret", "#"],
   ["#section", "#section"],
   ["https://example.com", "https://example.com"],
   ["mailto:hi@aether.dev", "mailto:hi@aether.dev"],

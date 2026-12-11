@@ -18,6 +18,13 @@ pub fn emit_web(program: &Program) -> WebBundle {
         .map(|v| v.name.clone())
         .unwrap_or_else(|| "Aether App".to_string());
 
+    // Use relative asset paths when the app has no nested SPA routes (works on both Aether Server & static subpaths like GitHub Pages)
+    let has_nested_route = program.items.iter().any(|it| match it {
+        Item::Route(r) => r.path.trim_matches('/').contains('/'),
+        _ => false,
+    });
+    let asset_prefix = if has_nested_route { "/" } else { "./" };
+
     let html = format!(
         r#"<!DOCTYPE html>
 <html lang="es">
@@ -25,15 +32,15 @@ pub fn emit_web(program: &Program) -> WebBundle {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{}</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="{}styles.css" />
 </head>
 <body>
   <div id="app"></div>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="{}app.js"></script>
 </body>
 </html>
 "#,
-        title
+        title, asset_prefix, asset_prefix
     );
 
     let css = WEB_STYLES_CSS.to_string();
@@ -1115,7 +1122,7 @@ fn emit_element_web(
             let variant = opt_expr(props, "variant", ctx, "\"default\"");
             let control_id = opt_expr(props, "control_id", ctx, "null");
             out.push_str(&format!(
-                "{}{{ const __rawTo = String({} || \"/\").replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim(); const __safeTo = /^(\\/(?!\\/)|#|https?:\\/\\/|mailto:|tel:)/i.test(__rawTo) ? __rawTo : \"#\"; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
+                "{}{{ const __rawTo = String({} || \"/\").replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim(); const __safeTo = (!__rawTo.includes(\"..\") && /^(\\/(?!\\/)|\\.\\/|#|https?:\\/\\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : \"#\"; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
                 indent, to, children_arg, children_arg, children_arg, label, target, variant, control_id, key_js
             ));
         }
@@ -1213,6 +1220,19 @@ fn emit_element_web(
             out.push_str(&format!(
                 "{}{{ const __tCols = Array.isArray({}) ? {} : []; const __tRows = Array.isArray({}) ? {} : []; const __tEmpty = String({}); {}.push(__ae_h(\"div\", {{ className: \"ae-table-wrap\" }}, [__ae_h(\"table\", {{ className: \"ae-table\" }}, [__ae_h(\"thead\", {{}}, [__ae_h(\"tr\", {{}}, __tCols.map((__c) => __ae_h(\"th\", {{}}, [String(__c)])))]), __ae_h(\"tbody\", {{}}, __tRows.length ? __tRows.map((__r, __ri) => __ae_h(\"tr\", {{}}, (Array.isArray(__r) ? __r : []).map((__cell) => __ae_h(\"td\", {{}}, [String(__cell ?? \"\")])), String(__ri))) : [__ae_h(\"tr\", {{ className: \"ae-table-empty-row\" }}, [__ae_h(\"td\", {{ colSpan: String(Math.max(1, __tCols.length)) }}, [__tEmpty])])])])], {})); }}\n",
                 indent, columns, columns, rows, rows, empty_text, target, key_js
+            ));
+        }
+        "CodeBlock" => {
+            let code = get_prop(props, "code")
+                .or_else(|| get_positional_prop(props, 0))
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "\"\"".to_string());
+            let lang = opt_expr(props, "lang", ctx, "\"ae\"");
+            let title = opt_expr(props, "title", ctx, "\"\"");
+            let copyable = opt_expr(props, "copyable", ctx, "true");
+            out.push_str(&format!(
+                "{}{{ const __cbCode = String({}); const __cbLang = String({}); const __cbTitle = String({}) || __cbLang; const __cbCopy = Boolean({}); {}.push(__ae_h(\"div\", {{ className: \"ae-codeblock\" }}, [__ae_h(\"div\", {{ className: \"ae-codeblock-head\" }}, [__ae_h(\"span\", {{ className: \"ae-codeblock-title\" }}, [__cbTitle]), ...(__cbCopy ? [__ae_h(\"button\", {{ type: \"button\", className: \"ae-codeblock-copy\", onClick: () => {{ ui.copy(__cbCode); ui.toast(\"Copied to clipboard\"); }} }}, [\"Copy\"])] : [])]), __ae_h(\"pre\", {{ className: \"ae-codeblock-pre\" }}, [__ae_h(\"code\", {{ className: `ae-codeblock-code ae-lang-${{__cbLang}}` }}, __ae_hlCode(__cbCode, __cbLang))])], {})); }}\n",
+                indent, code, lang, title, copyable, target, key_js
             ));
         }
         other => {
@@ -1507,6 +1527,27 @@ const ui = {
     setTimeout(() => chip.remove(), 700);
   },
   alert(msg) { if (typeof window !== "undefined") window.alert(msg); },
+  copy(text) {
+    const val = String(text ?? "");
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(val).catch(() => {});
+        return;
+      }
+    } catch (_) {}
+    if (typeof document !== "undefined") {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      } catch (_) {}
+    }
+  },
   focus(controlId) {
     if (!controlId) return;
     __aePendingFocus = String(controlId);
@@ -1782,6 +1823,27 @@ function __ae_patchNode(parent, oldVNode, newVNode, index) {
   __ae_applyProps(el, oldVNode.props, newVNode.props);
   __ae_patchChildren(el, oldVNode.children, newVNode.children);
   return newVNode;
+}
+
+function __ae_hlCode(code, lang) {
+  const src = String(code ?? "");
+  const l = String(lang || "ae").toLowerCase();
+  if (l !== "ae" && l !== "aether") return [src];
+  const re = new RegExp(
+    "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
+    "g"
+  );
+  const out = [];
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > last) out.push(src.slice(last, m.index));
+    const cls = m[1] ? "ae-tok-cm" : m[2] ? "ae-tok-str" : m[3] ? "ae-tok-dec" : m[4] ? "ae-tok-kw" : m[5] ? "ae-tok-ty" : "ae-tok-num";
+    out.push(__ae_h("span", { className: cls }, [m[0]]));
+    last = re.lastIndex;
+  }
+  if (last < src.length) out.push(src.slice(last));
+  return out;
 }
 
 function __ae_patch(root, oldVNode, newVNode) {
@@ -2846,5 +2908,154 @@ body {
   text-align: center;
   color: var(--muted);
   padding: 24px 14px;
+}
+
+/* ---- v0.9.1 CodeBlock Primitive & Docs Theme ---- */
+.ae-codeblock {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--surface-border);
+  background: #060912;
+  overflow: hidden;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+.ae-codeblock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(15, 23, 42, 0.9);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+.ae-codeblock-title {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+.ae-codeblock-copy {
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ae-codeblock-copy:hover {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: rgba(129, 140, 248, 0.5);
+}
+.ae-codeblock-pre {
+  margin: 0;
+  padding: 15px 17px;
+  overflow-x: auto;
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #e2e8f0;
+}
+.ae-codeblock-code { font-family: inherit; }
+.ae-tok-kw { color: #c084fc; font-weight: 600; }
+.ae-tok-dec { color: #34d399; font-weight: 600; }
+.ae-tok-ty { color: #38bdf8; }
+.ae-tok-str { color: #fde68a; }
+.ae-tok-num { color: #fb923c; }
+.ae-tok-cm { color: #64748b; font-style: italic; }
+
+:root[data-ae-theme="docs"] {
+  --bg: #070910;
+  --surface: rgba(14, 19, 34, 0.84);
+  --surface-2: rgba(22, 31, 54, 0.72);
+  --surface-border: rgba(148, 163, 184, 0.15);
+  --surface-border-strong: rgba(129, 140, 248, 0.42);
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --radius: 14px;
+  --focus-ring: #818cf8;
+}
+:root[data-ae-theme="docs"] body {
+  background:
+    radial-gradient(960px 520px at 14% -8%, rgba(99, 102, 241, 0.19), transparent 62%),
+    radial-gradient(780px 480px at 92% 6%, rgba(16, 185, 129, 0.12), transparent 60%),
+    #070910;
+}
+.ae-page-docs {
+  max-width: 1260px;
+  padding: 26px 28px 64px;
+}
+.ae-page-docs .ae-split {
+  grid-template-columns: 274px minmax(0, 1fr);
+  align-items: start;
+}
+.ae-page-docs .ae-split > :first-child {
+  position: sticky;
+  top: 20px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+.ae-page-docs .ae-split > :last-child {
+  position: static;
+}
+.ae-card-sidebar {
+  background: rgba(10, 14, 26, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  border-radius: 16px;
+}
+.ae-btn-nav {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  border-radius: 9px;
+}
+.ae-btn-nav:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.08);
+  color: #f8fafc;
+}
+.ae-btn-nav.ae-btn-active {
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.24), rgba(56, 189, 248, 0.1));
+  border-color: rgba(129, 140, 248, 0.38);
+  color: #f8fafc;
+  font-weight: 600;
+}
+.ae-page-docs .ae-heading {
+  font-size: clamp(26px, 3.4vw, 36px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  background: linear-gradient(110deg, #f8fafc 0%, #c7d2fe 58%, #6ee7b7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.ae-page-docs .ae-subheading {
+  font-size: 15px;
+  line-height: 1.6;
+  color: #94a3b8;
+}
+.ae-page-docs .ae-card:hover {
+  border-color: rgba(129, 140, 248, 0.34);
+}
+@media (max-width: 880px) {
+  .ae-page-docs { padding: 16px 14px 48px; }
+  .ae-page-docs .ae-split { grid-template-columns: 1fr; }
+  .ae-page-docs .ae-split > :first-child { position: static; max-height: none; }
 }
 "##;

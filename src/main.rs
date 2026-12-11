@@ -46,7 +46,7 @@ fn main() {
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.9.0");
+            println!("aether 0.9.1");
             0
         }
         other => {
@@ -60,7 +60,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.9.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.9.1 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -517,7 +517,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             "{}",
             Json::obj(vec![
                 ("ok", Json::Bool(has_runtime)),
-                ("compiler_version", Json::s("0.9.0")),
+                ("compiler_version", Json::s("0.9.1")),
                 ("bun", bun_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("node", node_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("sqlite_bun", Json::Bool(bun_sqlite)),
@@ -527,7 +527,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             .to_pretty()
         );
     } else {
-        println!("Aether Doctor (v0.9.0)");
+        println!("Aether Doctor (v0.9.1)");
         println!("  Bun runtime:   {}", bun_ver.as_deref().unwrap_or("not found"));
         println!("  Node runtime:  {}", node_ver.as_deref().unwrap_or("not found"));
         println!("  SQLite (Bun):  {}", if bun_sqlite { "ready" } else { "unavailable" });

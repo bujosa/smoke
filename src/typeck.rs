@@ -583,7 +583,7 @@ impl TypeChecker {
             // Positional arg on Heading/Subheading/Text/Badge/Banner/EmptyState/Button is always String
             if matches!(
                 tag,
-                "Heading" | "Subheading" | "Text" | "Badge" | "Banner" | "EmptyState" | "Button" | "Link" | "Spinner"
+                "Heading" | "Subheading" | "Text" | "Badge" | "Banner" | "EmptyState" | "Button" | "Link" | "Spinner" | "CodeBlock"
             ) {
                 self.expect_type(
                     &Ty::Str,
@@ -646,7 +646,7 @@ impl TypeChecker {
             | ("ProgressBar", "value" | "max") => {
                 self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
             }
-            (_, "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open") => {
+            (_, "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open" | "copyable") => {
                 self.expect_type(&Ty::Bool, actual, prop.value.span, &ctx_label);
             }
             (
@@ -654,7 +654,7 @@ impl TypeChecker {
                 "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
                 | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
                 | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on" | "kind"
-                | "name" | "empty_text",
+                | "name" | "empty_text" | "code" | "lang",
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 if let ExprKind::Str(lit) = &prop.value.kind {
@@ -1392,7 +1392,7 @@ impl TypeChecker {
                     }
                     if root == "ui" {
                         match field.as_str() {
-                            "navigate" | "set_token" => {
+                            "navigate" | "set_token" | "copy" => {
                                 if let Some(arg0) = args.first() {
                                     let aty = self.infer_expr(&arg0.value, env);
                                     self.expect_type(
