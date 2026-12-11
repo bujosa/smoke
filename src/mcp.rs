@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use crate::analyze_file;
 use crate::ast::Item;
 use crate::codegen::{build_program_with_files, test_runner, BuildTarget};
+use crate::context::build_context_json;
 use crate::diagnostic::diagnostics_to_json_with_map;
 use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
@@ -220,6 +221,12 @@ fn tools_manifest() -> Json {
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
+        tool_schema(
+            "aether_context",
+            "Single-call ultra-compact project snapshot (files, health/errors, models + FKs, services + REST/cache/rate_limit/cron, views + routes, tests) designed for instant AI-agent onboarding.",
+            vec![("file", str_prop("Path to the entry .ae file"))],
+            vec!["file"],
+        ),
     ])
 }
 
@@ -395,6 +402,11 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                 ));
             }
             Ok(build_openapi_json(&res.program))
+        }
+        "aether_context" => {
+            let file = req_str(args, "file")?;
+            let res = analyze_file(file)?;
+            Ok(build_context_json(&res.program, &res.files, &res.diagnostics))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

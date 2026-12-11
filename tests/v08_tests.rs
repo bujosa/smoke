@@ -215,7 +215,7 @@ service Notes {
     // 1. Health + security headers
     let (hs, hhead, hbody) = srv.request("GET", "/_aether/health", "", &[]);
     assert_eq!(hs, 200);
-    assert!(hbody.contains("\"runtime\":\"aether-v0.8\""), "{}", hbody);
+    assert!(hbody.contains("\"runtime\":\"aether-v0."), "{}", hbody);
     assert!(hbody.contains("\"openapi\":\"/_aether/openapi.json\""), "{}", hbody);
     assert!(hbody.contains("\"docs\":\"/_aether/docs\""), "{}", hbody);
     assert!(hhead.to_lowercase().contains("x-content-type-options: nosniff"), "{}", hhead);
@@ -379,4 +379,59 @@ fn v081_tree_shaking_dedup_views_minify_gzip_and_etag_304() {
     drop(srv);
     let _ = fs::remove_dir_all(&dir_raw);
     let _ = fs::remove_dir_all(&dir_min);
+}
+
+#[test]
+fn v09_context_cli_and_mcp_tool() {
+    let res = aether::analyze_file("apps/shop.ae").expect("analyze apps/shop.ae");
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    // 1. Compact Markdown project snapshot for AI agents
+    let md = aether::context::build_context_markdown(&res.program, &res.files, &res.diagnostics);
+    assert!(md.contains("# Aether Context:"), "{}", md);
+    assert!(md.contains("Status: OK (0 errors)"), "{}", md);
+    assert!(md.contains("@ref(Product,cascade)"), "{}", md);
+    assert!(md.contains("GET /api/products"), "{}", md);
+    assert!(md.contains("@cache 30"), "{}", md);
+    assert!(md.contains("@rate_limit 120"), "{}", md);
+    assert!(md.contains("on_live:[Product,Review]"), "{}", md);
+    assert!(
+        md.len() < 4096,
+        "Agent context snapshot must stay ultra-compact (<4KB), got {} bytes",
+        md.len()
+    );
+
+    // 2. Structured JSON snapshot
+    let js = aether::context::build_context_json(&res.program, &res.files, &res.diagnostics);
+    let parsed = parse_json(&js).expect("valid context json");
+    assert_eq!(parsed.get("ok").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(parsed.get("error_count").and_then(|v| v.as_i64()), Some(0));
+    assert!(parsed.get("http_routes").and_then(|v| v.as_i64()).unwrap_or(0) >= 3);
+    assert!(parsed.get("tests").and_then(|v| v.as_i64()).unwrap_or(0) >= 1);
+
+    // 3. MCP server exposes 10 tools including `aether_context`, and invokes it cleanly
+    let mut mcp = aether::mcp::McpServer::new();
+    let list_req = parse_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+    let list_raw = mcp.handle_message(&list_req).expect("tools/list response");
+    let list_json = parse_json(&list_raw).unwrap();
+    let tools = list_json
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|t| t.as_arr())
+        .expect("tools array");
+    assert_eq!(tools.len(), 10, "expected 10 MCP tools, got {}", tools.len());
+    assert!(
+        tools
+            .iter()
+            .any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_context")),
+        "missing aether_context tool"
+    );
+
+    let call_req = parse_json(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_context","arguments":{"file":"apps/shop.ae"}}}"#,
+    )
+    .unwrap();
+    let call_raw = mcp.handle_message(&call_req).expect("aether_context response");
+    assert!(call_raw.contains("GET /api/products"), "{}", call_raw);
+    assert!(call_raw.contains("@ref(Product,cascade)"), "{}", call_raw);
 }

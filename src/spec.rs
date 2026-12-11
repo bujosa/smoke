@@ -1,8 +1,8 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.8 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.9 — AI-Agent Quick Reference
 
-Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + OpenAPI 3.1 + `/_aether/docs` + Rate Limit + Cache + Typed RPC + Cron Jobs + Live SSE + Relational SQLite FKs + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
+Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + OpenAPI 3.1 + `/_aether/docs` + Rate Limit + Cache + Gzip/ETag + Typed RPC + Cron Jobs + Live SSE + Relational SQLite FKs + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
 
 ## Core Rules
 1. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`.
@@ -45,5 +45,5 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + OpenAPI
 - Client helpers: `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
 ## CLI & MCP
-`aether new` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all` · `lsp` · `mcp`
+`aether new` · `context [--json]` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all [--minify]` · `lsp` · `mcp` (10 tools)
 "##;

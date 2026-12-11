@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.8)
+# Aether Language Specification (v0.9)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -20,7 +20,8 @@
    El compilador impide estáticamente usar `db.*`, `env` o `secrets` dentro de un `view` (`E0301`), o `ui` dentro de un `service` (`E0302`), y elimina funciones server-only de los bundles de cliente.
 5. **Protocolo de Compilador y Tooling (`--json`, MCP, LSP, Formatter, Dev Server, Scaffolding):**
    - `aether spec`: referencia compacta pensada para entrar limpia en la ventana de contexto de un agente.
-   - `aether mcp`: servidor nativo **Model Context Protocol (MCP)** sobre stdio (8 herramientas estructuradas: `aether_spec`, `aether_check`, `aether_fix`, `aether_outline`, `aether_test`, `aether_build`, `aether_symbol`, `aether_fmt`).
+   - `aether context <file> [--json]`: snapshot ultra-compacto (~400 tokens) del proyecto entero en una sola llamada (archivos, salud de diagnósticos + auto-fixables, modelos con `@ref`/`@index`/`@unique`, servicios con REST/`@cache`/`@rate_limit`/`@every`/`@cron`, vistas, rutas, `on_live` y tests).
+   - `aether mcp`: servidor nativo **Model Context Protocol (MCP)** sobre stdio (**10 herramientas estructuradas**: `aether_spec`, `aether_context`, `aether_check`, `aether_fix`, `aether_outline`, `aether_test`, `aether_build`, `aether_symbol`, `aether_fmt`, `aether_openapi`).
    - `aether fmt <file> [--write|--check]`: formateador canónico de 2 espacios que preserva comentarios y es idempotente.
    - `aether new <name> [--template fullstack|api|minimal]`: scaffolding instantáneo con `aether.json`, `.env.example`, `.gitignore` y tests listos.
    - `aether dev <file> [--port 3000]`: servidor de desarrollo con hot-reload SSE (`/_aether/hmr`), overlay de errores en el navegador, recarga de `.env` y reinicio inteligente del backend.
@@ -29,7 +30,7 @@
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.8)
+## 2. Primitivas Full-Stack del Lenguaje (v0.9)
 
 ### `import` (Módulos multi-archivo con aliases e imports selectivos)
 ```aether
@@ -152,7 +153,9 @@ service Api {
 - **Bucles & stdlib `snake_case`:** `while cond {}`, `break`, `continue` (`E0406` fuera de bucles), `.is_empty()`, `.first()`, `.last()`, `.to_lower()`, `.to_upper()`, `.starts_with()`, `.ends_with()`, `.unwrap_or(def)`.
 - **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `aether test`).
 
-### Producción API, Claves Foráneas y Ergonomía (`v0.7.1` – `v0.8`)
+### Motor de Contexto IA, Ultra-Optimización y Producción API (`v0.7.1` – `v0.9`)
+- **Context Engine para Agentes IA (`v0.9`):** `aether context <file.ae> [--json]` y la 10ª herramienta MCP `aether_context` entregan el mapa semántico completo + estado de errores + rutas/jobs/vistas en ~400 tokens, ahorrando 4–6 llamadas de exploración.
+- **Ultra-Optimización de Bundles y Runtime (`v0.8.1`):** deduplicación de vistas raíz en Web, tree-shaking por alcanzabilidad en Server/Web/Mobile, minificación zero-dep `aether build --minify` (JS y CSS), compresión automática `node:zlib` Gzip + caché en memoria + `ETag`/`304 Not Modified` para assets estáticos y OpenAPI (**-39.3% JS sin comprimir / -88.3% wire gzip**).
 - **OpenAPI 3.1.0 + Explorer interactivo (`v0.8`):** todo servidor expone `GET /_aether/openapi.json` y `GET /_aether/docs` sin dependencias externas; disponibles también vía `aether openapi <file.ae> [--out]` y MCP `aether_openapi`, más diagnóstico local con `aether doctor [--json]`.
 - **Políticas declarativas (`v0.8`):** `@rate_limit <rpm>` (ventana deslizante por IP con `429` + `Retry-After`) y `@cache <ttl_secs>` (invalidación automática ante escrituras en `db`, cabecera `X-Aether-Cache: HIT|MISS`), más cabeceras de seguridad y logs JSON opcionales (`AETHER_LOG=json`).
 - **Integridad relacional & DB (`v0.7.2`):** `@ref(Model[, restrict|cascade|set_null])` en SQLite (`PRAGMA foreign_keys = ON`) y JSON fallback, junto a `db.exists`, `db.patch` y `db.delete_where`.
@@ -164,8 +167,8 @@ service Api {
 
 ---
 
-## 3. Roadmap hacia v0.9 – v1.0
+## 3. Roadmap hacia v1.0
 
-1. **Relaciones y migraciones avanzadas:** foreign keys declarativas (`@ref(Model)`), `JOIN`/preload tipado y migraciones versionadas.
+1. **Consultas relacionales avanzadas:** `JOIN`/preload tipado sobre `@ref(Model)` y migraciones SQL versionadas.
 2. **UI Optimista y WebSockets bidireccionales:** bloques `optimistic { ... }` con rollback visual automático y canales de presencia en tiempo real.
 3. **Distribución & Ecosistema:** empaquetado `.vsix` oficial de la extensión VS Code, instalador multiplataforma y compilación a WebAssembly / Edge workers.

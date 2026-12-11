@@ -4,6 +4,7 @@ use std::process;
 use std::time::Instant;
 
 use aether::{analyze_file, codegen::{build_program_with_options, test_runner, BuildOptions, BuildTarget}};
+use aether::context::{build_context_json, build_context_markdown};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
@@ -34,6 +35,7 @@ fn main() {
         "check" => cmd_check(rest),
         "fix" => cmd_fix(rest),
         "outline" => cmd_outline(rest),
+        "context" => cmd_context(rest),
         "build" => cmd_build(rest),
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
@@ -44,7 +46,7 @@ fn main() {
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.8.1");
+            println!("aether 0.9.0");
             0
         }
         other => {
@@ -58,10 +60,11 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.8.1 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.9.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
+  aether context <file.ae> [--json]                           Single-call ultra-compact project snapshot for AI agents
   aether check   <file.ae> [--json]                           Check syntax, types, effects & server/client boundaries
   aether fix     <file.ae> [--json]                           Auto-apply deterministic compiler fixes in-place
   aether fmt     <file.ae> [--write] [--check]                Format .ae source canonically (2-space, comment-preserving)
@@ -435,6 +438,27 @@ fn cmd_fmt(args: &[String]) -> i32 {
     }
 }
 
+fn cmd_context(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether context <file.ae> [--json]");
+        return 1;
+    };
+    let json_mode = has_flag(args, "--json");
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if json_mode {
+        println!("{}", build_context_json(&res.program, &res.files, &res.diagnostics));
+    } else {
+        print!("{}", build_context_markdown(&res.program, &res.files, &res.diagnostics));
+    }
+    if res.has_errors() { 1 } else { 0 }
+}
+
 fn cmd_openapi(args: &[String]) -> i32 {
     let Some(file_path) = first_positional(args) else {
         eprintln!("Usage: aether openapi <file.ae> [--out openapi.json]");
@@ -493,7 +517,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             "{}",
             Json::obj(vec![
                 ("ok", Json::Bool(has_runtime)),
-                ("compiler_version", Json::s("0.8.0")),
+                ("compiler_version", Json::s("0.9.0")),
                 ("bun", bun_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("node", node_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("sqlite_bun", Json::Bool(bun_sqlite)),
@@ -503,7 +527,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             .to_pretty()
         );
     } else {
-        println!("Aether Doctor (v0.8.0)");
+        println!("Aether Doctor (v0.9.0)");
         println!("  Bun runtime:   {}", bun_ver.as_deref().unwrap_or("not found"));
         println!("  Node runtime:  {}", node_ver.as_deref().unwrap_or("not found"));
         println!("  SQLite (Bun):  {}", if bun_sqlite { "ready" } else { "unavailable" });

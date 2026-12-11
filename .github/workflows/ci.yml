@@ -28,12 +28,13 @@ jobs:
           ./target/release/aether test apps/shop.ae
           ./target/release/aether fmt examples/tasks.ae >/dev/null
           ./target/release/aether openapi apps/shop.ae | grep -q '"3.1.0"'
+          ./target/release/aether context apps/shop.ae --json | grep -q '"ok": true'
           ./target/release/aether doctor --json | grep -q '"ok": true'
-          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/aether mcp | grep -q aether_openapi
-          ./target/release/aether build apps/todo.ae --target all --out dist-todo
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/aether mcp | grep -q aether_context
+          ./target/release/aether build apps/todo.ae --target all --out dist-todo --minify
           node --check dist-todo/server/server.mjs
           node --check dist-todo/web/app.js
-          ./target/release/aether build apps/shop.ae --target all --out dist-shop
+          ./target/release/aether build apps/shop.ae --target all --out dist-shop --minify
           node --check dist-shop/server/server.mjs
           node --check dist-shop/web/app.js
           node --check editors/vscode/extension.js

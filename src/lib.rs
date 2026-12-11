@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod checker;
 pub mod codegen;
+pub mod context;
 pub mod dev;
 pub mod diagnostic;
 pub mod fixer;
