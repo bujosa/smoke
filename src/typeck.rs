@@ -471,6 +471,10 @@ impl TypeChecker {
     }
 
     fn check_fn(&mut self, f: &FnDecl, outer_env: &HashMap<String, Binding>) {
+        if f.extern_from.is_some() {
+            // `extern fn` has no Aether body: its signature is trusted and decoded at runtime.
+            return;
+        }
         let mut env = outer_env.clone();
         for p in &f.params {
             let pty = self.resolve_type(&p.ty);
@@ -863,6 +867,9 @@ impl TypeChecker {
                 }
                 if let Some(b) = env.get(name) {
                     return b.ty.clone();
+                }
+                if name == "none" {
+                    return Ty::Option(Box::new(Ty::Unknown));
                 }
                 if let Some(sig) = self.current_view_methods.get(name) {
                     return Ty::Action(Some(sig.params.len()));
@@ -1326,10 +1333,31 @@ impl TypeChecker {
                             _ => Ty::Unknown,
                         };
                     }
-                    if matches!(
-                        root.as_str(),
-                        "net" | "fs" | "device" | "log" | "storage" | "env"
-                    ) {
+                    if root == "net" {
+                        return self.infer_net_call(field, args, env);
+                    }
+                    if root == "env" {
+                        let tys: Vec<Ty> =
+                            args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+                        for (arg, ty) in args.iter().zip(tys.iter()) {
+                            self.expect_type(
+                                &Ty::Str,
+                                ty,
+                                arg.value.span,
+                                &format!("argument of 'env.{}'", field),
+                            );
+                        }
+                        return match field.as_str() {
+                            "get" => Ty::Option(Box::new(Ty::Str)),
+                            "require" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+                            "set" => Ty::Void,
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "json" {
+                        return self.infer_json_call(field, args, env);
+                    }
+                    if matches!(root.as_str(), "fs" | "device" | "log" | "storage") {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
@@ -1436,7 +1464,7 @@ impl TypeChecker {
             if let ExprKind::Str(table_name) = &arg0.value.kind {
                 if self.models.contains_key(table_name) {
                     table_model = Some(table_name.clone());
-                } else if method != "reset" {
+                } else if method != "reset" && method != "transaction" {
                     let candidates: Vec<String> = self.models.keys().cloned().collect();
                     let mut diag = Diagnostic::error(
                         "E0115",
@@ -1459,6 +1487,10 @@ impl TypeChecker {
             }
         }
 
+        if method == "transaction" {
+            return self.infer_transaction(args, env);
+        }
+
         // Infer all arguments and validate record type on insert/update
         let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
         match method {
@@ -1466,12 +1498,47 @@ impl TypeChecker {
                 Some(m) => Ty::List(Box::new(Ty::Model(m))),
                 None => Ty::List(Box::new(Ty::Unknown)),
             },
-            "find" | "get" => match table_model {
-                Some(m) => Ty::Option(Box::new(Ty::Model(m))),
-                None => Ty::Option(Box::new(Ty::Unknown)),
-            },
-            "count" => Ty::Int,
-            "insert" => {
+            "find" => {
+                if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.find'");
+                }
+                match table_model {
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    None => Ty::Option(Box::new(Ty::Unknown)),
+                }
+            }
+            "where" | "first" | "count" => {
+                if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                    for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(1) {
+                        let Some(fname) = &arg.name else { continue };
+                        let Some(field) = model.fields.iter().find(|f| f.name == *fname) else {
+                            continue;
+                        };
+                        let expected = self.resolve_type(&field.ty);
+                        // An `Option<T>` column can be filtered by a plain `T` or by `none`.
+                        let accepts_inner =
+                            matches!(&expected, Ty::Option(inner) if is_compatible(inner, actual));
+                        if !accepts_inner {
+                            self.expect_type(
+                                &expected,
+                                actual,
+                                arg.value.span,
+                                &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                            );
+                        }
+                    }
+                }
+                match method {
+                    "where" => Ty::List(Box::new(
+                        table_model.map(Ty::Model).unwrap_or(Ty::Unknown),
+                    )),
+                    "first" => Ty::Option(Box::new(
+                        table_model.map(Ty::Model).unwrap_or(Ty::Unknown),
+                    )),
+                    _ => Ty::Int,
+                }
+            }
+            "insert" | "upsert" => {
                 if let (Some(m), Some(rec_arg), Some(rec_ty)) =
                     (&table_model, args.get(1), arg_tys.get(1))
                 {
@@ -1479,7 +1546,11 @@ impl TypeChecker {
                         &Ty::Model(m.clone()),
                         rec_ty,
                         rec_arg.value.span,
-                        &format!("record inserted into table '{}'", m),
+                        &format!(
+                            "record {} table '{}'",
+                            if method == "insert" { "inserted into" } else { "upserted into" },
+                            m
+                        ),
                     );
                     return Ty::Model(m.clone());
                 }
@@ -1501,6 +1572,133 @@ impl TypeChecker {
             }
             "delete" => Ty::Bool,
             "reset" => Ty::Void,
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// `db.transaction(() => { ... })` evaluates to the callback's `Result`. Inside the callback
+    /// `?` and `return` behave as in a function returning `Result`.
+    fn infer_transaction(&mut self, args: &[CallArg], env: &HashMap<String, Binding>) -> Ty {
+        let open = || Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::Unknown));
+        let Some(arg0) = args.first() else {
+            return open();
+        };
+        let ExprKind::Lambda { params, body } = &arg0.value.kind else {
+            for a in args {
+                self.infer_expr(&a.value, env);
+            }
+            return open();
+        };
+        let mut inner_env = env.clone();
+        for p in params {
+            inner_env.insert(p.clone(), Binding::immutable(Ty::Unknown));
+        }
+        let prev_ret = self.current_fn_ret.replace(open());
+        let ret = self.infer_expr(body, &inner_env);
+        self.current_fn_ret = prev_ret;
+        match ret {
+            Ty::Result(_, _) => ret,
+            Ty::Unknown => open(),
+            other => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0405",
+                        "control-flow",
+                        format!(
+                            "'db.transaction' callback must return Result, found '{}'",
+                            other.display()
+                        ),
+                        body.span,
+                    )
+                    .with_hint("End the callback with 'ok(value)' to commit or 'err(reason)' to roll back."),
+                );
+                open()
+            }
+        }
+    }
+
+    fn infer_net_call(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        env: &HashMap<String, Binding>,
+    ) -> Ty {
+        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let mut positional = 0usize;
+        for (arg, ty) in args.iter().zip(tys.iter()) {
+            let (expected, label) = match (&arg.name, method) {
+                (Some(n), "get" | "post") => match n.as_str() {
+                    "timeout_ms" => (Ty::Int, format!("option 'timeout_ms' of 'net.{}'", method)),
+                    "auth" | "content_type" => {
+                        (Ty::Str, format!("option '{}' of 'net.{}'", n, method))
+                    }
+                    _ => continue,
+                },
+                (Some(_), _) => continue,
+                (None, _) => {
+                    positional += 1;
+                    match (method, positional) {
+                        ("get" | "post", 1) => (Ty::Str, format!("url of 'net.{}'", method)),
+                        ("mock", 1) => (Ty::Str, "url pattern of 'net.mock'".to_string()),
+                        ("mock", 2) => (Ty::Int, "status of 'net.mock'".to_string()),
+                        ("mock", 3) => (Ty::Str, "body of 'net.mock'".to_string()),
+                        _ => continue,
+                    }
+                }
+            };
+            self.expect_type(&expected, ty, arg.value.span, &label);
+        }
+        match method {
+            "get" | "post" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+            "mock" => Ty::Void,
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn infer_json_call(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        env: &HashMap<String, Binding>,
+    ) -> Ty {
+        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        match method {
+            "encode" => Ty::Str,
+            "decode" => {
+                if let (Some(arg), Some(ty)) = (args.get(1), tys.get(1)) {
+                    self.expect_type(&Ty::Str, ty, arg.value.span, "text passed to 'json.decode'");
+                }
+                let target = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Str(name)) => {
+                        if self.models.contains_key(name) {
+                            Ty::Model(name.clone())
+                        } else {
+                            let candidates: Vec<String> = self.models.keys().cloned().collect();
+                            let span = args[0].value.span;
+                            let mut diag = Diagnostic::error(
+                                "E0115",
+                                "type",
+                                format!("Unknown model '{}' in 'json.decode'", name),
+                                span,
+                            );
+                            if let Some(best) = closest_match(name, &candidates) {
+                                let repl = format!("\"{}\"", best);
+                                diag = diag
+                                    .with_hint(format!("Did you mean model '{}'?", best))
+                                    .with_fix(format!("Replace with {}", repl), span, repl);
+                            } else {
+                                diag = diag.with_hint(
+                                    "'json.decode' decodes into a declared 'model': json.decode(\"Model\", text).",
+                                );
+                            }
+                            self.diagnostics.push(diag);
+                            Ty::Unknown
+                        }
+                    }
+                    _ => Ty::Unknown,
+                };
+                Ty::Result(Box::new(target), Box::new(Ty::Str))
+            }
             _ => Ty::Unknown,
         }
     }

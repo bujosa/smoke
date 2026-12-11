@@ -135,6 +135,13 @@ impl Parser {
                         items.push(Item::Fn(f));
                     }
                 }
+                TokenKind::Ident(kw)
+                    if kw == "extern" && matches!(self.peek_nth(1).kind, TokenKind::Fn) =>
+                {
+                    if let Some(f) = self.parse_extern_fn() {
+                        items.push(Item::Fn(f));
+                    }
+                }
                 TokenKind::Test => {
                     if let Some(t) = self.parse_test() {
                         items.push(Item::Test(t));
@@ -159,15 +166,207 @@ impl Parser {
                 }
             }
         }
-        Program { items }
+        Program {
+            items,
+            modules: Vec::new(),
+        }
     }
 
-    fn parse_import(&mut self) -> Option<ImportDecl> {
-        let start = self.expect(&TokenKind::Import, "'import'")?.span;
+    fn eat_contextual(&mut self, word: &str) -> Option<Token> {
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == word) {
+            Some(self.advance())
+        } else {
+            None
+        }
+    }
+
+    /// `extern fn name(a: T) -> R from "./mod.mjs" uses [...]` (contextual `extern` / `from`).
+    fn parse_extern_fn(&mut self) -> Option<FnDecl> {
+        let keyword_span = self.advance().span; // `extern`
+        self.expect(&TokenKind::Fn, "'fn'")?;
+        let (name, name_span) = self.expect_ident("extern function name")?;
+        let params = self.parse_param_list()?;
+        let return_type = if self.eat(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let (mut uses, mut uses_span) = self.parse_optional_uses();
+        if self.eat_contextual("from").is_none() {
+            let tok = self.peek().clone();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0021",
+                    "syntax",
+                    format!(
+                        "Expected 'from \"./module.mjs\"' in extern fn '{}', found {:?}",
+                        name, tok.kind
+                    ),
+                    tok.span,
+                )
+                .with_hint(format!(
+                    "Write: extern fn {}(...) -> Type from \"./module.mjs\" uses [server.capability]",
+                    name
+                )),
+            );
+            return None;
+        }
         let (path, path_span) = match self.peek_kind().clone() {
             TokenKind::StringLit(s) => {
                 let sp = self.advance().span;
                 (s, sp)
+            }
+            _ => {
+                let tok = self.peek().clone();
+                self.diagnostics.push(Diagnostic::error(
+                    "E0021",
+                    "syntax",
+                    "Expected string literal module path after 'from' in extern fn",
+                    tok.span,
+                ));
+                return None;
+            }
+        };
+        if uses_span.is_none() {
+            let (u, us) = self.parse_optional_uses();
+            uses = u;
+            uses_span = us;
+        }
+        let mut end = uses_span.unwrap_or(path_span);
+        if end.end < path_span.end {
+            end = path_span;
+        }
+        let header_end_span = Span::new(end.end, end.end);
+        if self.check(&TokenKind::LBrace) && !self.peek().newline_before {
+            let tok = self.peek().clone();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0021",
+                    "syntax",
+                    format!("extern fn '{}' cannot have a body", name),
+                    tok.span,
+                )
+                .with_hint("Extern functions are implemented in the host module named after 'from'; remove the '{ ... }' block."),
+            );
+            let _ = self.parse_block();
+        }
+        self.eat(&TokenKind::Semi);
+        let out_rel = path.trim_start_matches("./").to_string();
+        Some(FnDecl {
+            name,
+            name_span,
+            params,
+            return_type,
+            uses,
+            uses_span,
+            header_end_span,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body: Block {
+                stmts: Vec::new(),
+                span: header_end_span,
+            },
+            extern_from: Some(ExternSource {
+                path,
+                path_span,
+                keyword_span,
+                abs_path: None,
+                out_rel,
+            }),
+            span: keyword_span.merge(end),
+        })
+    }
+
+    /// Parses `A` or a dotted qualified name `m.A` / `m.A.B` into a single string.
+    fn parse_dotted_tail(&mut self, first: String, first_span: Span) -> (String, Span) {
+        let mut name = first;
+        let mut span = first_span;
+        while self.check(&TokenKind::Dot) && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) {
+            self.advance();
+            if let Some((part, pspan)) = self.expect_ident("qualified name") {
+                name.push('.');
+                name.push_str(&part);
+                span = span.merge(pspan);
+            }
+        }
+        (name, span)
+    }
+
+    fn parse_import(&mut self) -> Option<ImportDecl> {
+        let start = self.expect(&TokenKind::Import, "'import'")?.span;
+
+        // Selective form: import { A, B as C } from "./m.ae"
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let mut names = Vec::new();
+            while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+                let Some((name, name_span)) = self.expect_ident("imported name") else {
+                    self.advance();
+                    continue;
+                };
+                let alias = if self.eat_contextual("as").is_some() {
+                    self.expect_ident("alias name after 'as'")
+                        .map(|(n, sp)| ImportAlias { name: n, span: sp })
+                } else {
+                    None
+                };
+                names.push(ImportName {
+                    name,
+                    name_span,
+                    alias,
+                });
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            if self.eat_contextual("from").is_none() {
+                let tok = self.peek().clone();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0014",
+                        "syntax",
+                        "Expected 'from \"./module.ae\"' after selective import list",
+                        tok.span,
+                    )
+                    .with_hint("Write: import { Product, Cart as C } from \"./models.ae\""),
+                );
+                return None;
+            }
+            let (path, path_span) = self.parse_import_path()?;
+            self.eat(&TokenKind::Semi);
+            return Some(ImportDecl {
+                path,
+                path_span,
+                alias: None,
+                names: Some(names),
+                span: start.merge(path_span),
+            });
+        }
+
+        let (path, path_span) = self.parse_import_path()?;
+        let mut end = path_span;
+        let alias = if self.eat_contextual("as").is_some() {
+            let (n, sp) = self.expect_ident("module alias after 'as'")?;
+            end = sp;
+            Some(ImportAlias { name: n, span: sp })
+        } else {
+            None
+        };
+        self.eat(&TokenKind::Semi);
+        Some(ImportDecl {
+            path,
+            path_span,
+            alias,
+            names: None,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_import_path(&mut self) -> Option<(String, Span)> {
+        match self.peek_kind().clone() {
+            TokenKind::StringLit(s) => {
+                let sp = self.advance().span;
+                Some((s, sp))
             }
             _ => {
                 let tok = self.peek().clone();
@@ -180,15 +379,9 @@ impl Parser {
                     )
                     .with_hint("Write: import \"./models.ae\""),
                 );
-                return None;
+                None
             }
-        };
-        self.eat(&TokenKind::Semi);
-        Some(ImportDecl {
-            path,
-            path_span,
-            span: start.merge(path_span),
-        })
+        }
     }
 
     fn parse_model(&mut self) -> Option<ModelDecl> {
@@ -426,7 +619,8 @@ impl Parser {
             }
         };
         self.expect(&TokenKind::Arrow, "'->'")?;
-        let (view_name, view_span) = self.expect_ident("view name")?;
+        let (view_first, view_first_span) = self.expect_ident("view name")?;
+        let (view_name, view_span) = self.parse_dotted_tail(view_first, view_first_span);
         self.eat(&TokenKind::Semi);
         Some(RouteDecl {
             path,
@@ -475,6 +669,7 @@ impl Parser {
             requires,
             ensures,
             body,
+            extern_from: None,
             span,
         })
     }
@@ -559,7 +754,8 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Option<TypeExpr> {
-        let (name, start) = self.expect_ident("type name")?;
+        let (first, first_span) = self.expect_ident("type name")?;
+        let (name, start) = self.parse_dotted_tail(first, first_span);
         let mut end = start;
         let mut args = Vec::new();
         if self.eat(&TokenKind::Lt).is_some() {
@@ -833,7 +1029,8 @@ impl Parser {
                 })
             }
             TokenKind::Ident(_) => {
-                let (tag, tag_span) = self.expect_ident("UI component name")?;
+                let (tag_first, tag_first_span) = self.expect_ident("UI component name")?;
+                let (tag, tag_span) = self.parse_dotted_tail(tag_first, tag_first_span);
                 let mut end = tag_span;
                 let mut props = Vec::new();
                 if self.eat(&TokenKind::LParen).is_some() {
@@ -1076,7 +1273,12 @@ impl Parser {
         let mut expr = self.parse_primary()?;
         loop {
             if self.eat(&TokenKind::Dot).is_some() {
-                let (field, fspan) = self.expect_ident("field or method name")?;
+                // `where` is a keyword (model constraints) but also the `db.where(...)` method.
+                let (field, fspan) = if self.peek_kind() == &TokenKind::Where {
+                    ("where".to_string(), self.advance().span)
+                } else {
+                    self.expect_ident("field or method name")?
+                };
                 let span = expr.span.merge(fspan);
                 expr = Expr {
                     kind: ExprKind::Field {
@@ -1441,7 +1643,19 @@ impl Parser {
             TokenKind::Ident(s) => {
                 self.advance();
                 if self.eat(&TokenKind::Dot).is_some() {
-                    let (variant, vspan) = self.expect_ident("enum variant name")?;
+                    let (mut variant, mut vspan) = self.expect_ident("enum variant name")?;
+                    let mut s = s;
+                    // Qualified enum via module alias: `m.Status.Active`
+                    while self.check(&TokenKind::Dot)
+                        && matches!(self.peek_nth(1).kind, TokenKind::Ident(_))
+                    {
+                        self.advance();
+                        let (next, nspan) = self.expect_ident("enum variant name")?;
+                        s.push('.');
+                        s.push_str(&variant);
+                        variant = next;
+                        vspan = nspan;
+                    }
                     let mut end = vspan;
                     let (binding, has_parens) = if self.eat(&TokenKind::LParen).is_some() {
                         let b = if self.check(&TokenKind::RParen) {

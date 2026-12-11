@@ -58,10 +58,19 @@ function __ae_len(v) {
 }
 function len(v) { return __ae_len(v); }
 function uid() {
-  if (typeof crypto !== "undefined" && crypto.randomUUID) {
-    return crypto.randomUUID().slice(0, 8);
+  // 64-bit random id rendered as 16 hex chars (collision-safe for app-level ids).
+  const c = typeof crypto !== "undefined" ? crypto : undefined;
+  if (c && typeof c.randomBytes === "function") return c.randomBytes(8).toString("hex");
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = new Uint8Array(8);
+    c.getRandomValues(bytes);
+    let out = "";
+    for (const b of bytes) out += b.toString(16).padStart(2, "0");
+    return out;
   }
-  return Math.random().toString(36).slice(2, 10);
+  let out = "";
+  for (let i = 0; i < 16; i++) out += Math.floor(Math.random() * 16).toString(16);
+  return out;
 }
 function now() { return Date.now(); }
 function print(...args) { console.log(...args); }
@@ -74,6 +83,175 @@ function abs(n) { return Math.abs(Number(n)); }
 const time = {
   wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); }
 };
+
+// ---- Typed decoders (RPC arguments, json.decode, extern return values) ----
+function __ae_kind(v) {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "List";
+  if (typeof v === "number") return Number.isInteger(v) ? "Int" : "Float";
+  if (typeof v === "string") return "String";
+  if (typeof v === "boolean") return "Bool";
+  return typeof v;
+}
+function __ae_fail(path, msg) { throw new Error(path + ": " + msg); }
+function __ae_own(o, k) { return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined; }
+function __ae_dec_any(v, p) { return v; }
+function __ae_dec_void(v, p) { return undefined; }
+function __ae_dec_string(v, p) {
+  if (typeof v !== "string") __ae_fail(p, "expected String, got " + __ae_kind(v));
+  return v;
+}
+function __ae_dec_int(v, p) {
+  if (typeof v !== "number" || !Number.isInteger(v)) __ae_fail(p, "expected Int, got " + __ae_kind(v));
+  return v;
+}
+function __ae_dec_float(v, p) {
+  if (typeof v !== "number" || !Number.isFinite(v)) __ae_fail(p, "expected Float, got " + __ae_kind(v));
+  return v;
+}
+function __ae_dec_bool(v, p) {
+  if (typeof v !== "boolean") __ae_fail(p, "expected Bool, got " + __ae_kind(v));
+  return v;
+}
+function __ae_dec_list(v, p, f) {
+  if (!Array.isArray(v)) __ae_fail(p, "expected List, got " + __ae_kind(v));
+  return v.map((x, i) => f(x, p + "[" + i + "]"));
+}
+function __ae_dec_option(v, p, f) {
+  if (v === null || v === undefined) return None;
+  if (typeof v === "object" && v._tag === "None") return None;
+  if (typeof v === "object" && v._tag === "Some") return some(f(v.value, p));
+  return __ae_fail(p, "expected Option (Some/None), got " + __ae_kind(v));
+}
+function __ae_dec_result(v, p, fo, fe) {
+  if (v && typeof v === "object" && v._tag === "Ok") return ok(fo(v.value, p));
+  if (v && typeof v === "object" && v._tag === "Err") return err(fe(v.error, p));
+  return __ae_fail(p, "expected Result (Ok/Err), got " + __ae_kind(v));
+}
+function __ae_dec_map(v, p, f) {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) __ae_fail(p, "expected Map, got " + __ae_kind(v));
+  const out = {};
+  for (const k of Object.keys(v)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    out[k] = f(v[k], p + "." + k);
+  }
+  return out;
+}
+function __ae_dec_enum(v, p, name, units, payloads) {
+  if (typeof v === "string") {
+    if (units.includes(v)) return v;
+    return __ae_fail(p, "'" + v + "' is not a variant of " + name);
+  }
+  if (v && typeof v === "object" && typeof v._tag === "string"
+      && Object.prototype.hasOwnProperty.call(payloads, v._tag)) {
+    return { _tag: v._tag, value: payloads[v._tag](v.value, p + "." + v._tag) };
+  }
+  return __ae_fail(p, "expected " + name + ", got " + __ae_kind(v));
+}
+function __ae_dec_object(v, p, name) {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    __ae_fail(p, "expected " + name + " object, got " + __ae_kind(v));
+  }
+  return v;
+}
+function __ae_errmsg(e) { return String(e && e.message ? e.message : e); }
+function __ae_json_decode(dec, text) {
+  if (typeof text !== "string") return err("json.decode expects a String");
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    return err("Invalid JSON: " + __ae_errmsg(e));
+  }
+  try {
+    return ok(dec(raw, "$"));
+  } catch (e) {
+    return err(__ae_errmsg(e));
+  }
+}
+// Converts a host (extern) return value into a typed Aether value.
+function __ae_extern_value(kind, raw, label, d1, d2) {
+  if (kind === "result") {
+    if (raw && typeof raw === "object" && raw._tag === "Err") return err(d2(raw.error, label));
+    if (raw && typeof raw === "object" && raw._tag === "Ok") return ok(d1(raw.value, label));
+    return ok(d1(raw, label));
+  }
+  if (kind === "option") {
+    if (raw === null || raw === undefined) return None;
+    if (typeof raw === "object" && raw._tag === "None") return None;
+    if (typeof raw === "object" && raw._tag === "Some") return some(d1(raw.value, label));
+    return some(d1(raw, label));
+  }
+  return d1(raw, label);
+}
+
+// ---- net: outbound HTTP (uses [net]) ----
+let __aeNetMocks = null; // null = real network; array = test mode (unmocked calls return Err)
+function __ae_net_glob(pattern, target) {
+  const parts = String(pattern).split("*").map((s) => s.replace(/[.+?^${}()|[\]\\\/-]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".*") + "$").test(target);
+}
+async function __ae_net_request(method, url, body, opts) {
+  const o = opts || {};
+  const target = String(url);
+  const label = "net." + method.toLowerCase();
+  if (__aeNetMocks !== null) {
+    for (let i = __aeNetMocks.length - 1; i >= 0; i--) {
+      const m = __aeNetMocks[i];
+      if ((m.method === null || m.method === method) && __ae_net_glob(m.pattern, target)) {
+        if (m.status >= 200 && m.status < 300) return ok(m.body);
+        return err("HTTP " + m.status + ": " + m.body.slice(0, 300));
+      }
+    }
+    return err(label + " blocked in tests: no net.mock matches '" + target + "'");
+  }
+  if (typeof fetch !== "function") return err(label + ": fetch is not available in this runtime");
+  const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 10000;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers = {};
+    if (o.headers && typeof o.headers === "object") {
+      for (const k of Object.keys(o.headers)) headers[k] = String(o.headers[k]);
+    }
+    if (o.auth) headers["Authorization"] = String(o.auth);
+    const init = { method, headers };
+    if (controller) init.signal = controller.signal;
+    if (method !== "GET") {
+      init.body = typeof body === "string" ? body : JSON.stringify(body === undefined ? null : body);
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = o.content_type ? String(o.content_type) : "application/json";
+      }
+    }
+    const res = await fetch(target, init);
+    const text = await res.text();
+    if (!res.ok) return err("HTTP " + res.status + ": " + text.slice(0, 300));
+    return ok(text);
+  } catch (e) {
+    if (e && e.name === "AbortError") return err(label + " timed out after " + timeoutMs + "ms");
+    return err("Network error: " + __ae_errmsg(e));
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+const net = {
+  get(url, opts) { return __ae_net_request("GET", url, undefined, opts); },
+  post(url, body, opts) { return __ae_net_request("POST", url, body, opts); },
+  mock(pattern, status, body) {
+    if (__aeNetMocks === null) __aeNetMocks = [];
+    let method = null;
+    let pat = String(pattern);
+    const m = /^(GET|POST)\s+(.*)$/.exec(pat);
+    if (m) { method = m[1]; pat = m[2]; }
+    __aeNetMocks.push({
+      method,
+      pattern: pat,
+      status: Number(status),
+      body: typeof body === "string" ? body : JSON.stringify(body === undefined ? null : body),
+    });
+  },
+};
+function __ae_net_test_mode() { __aeNetMocks = []; }
 "#;
 
 #[derive(Clone, Default)]
@@ -84,11 +262,35 @@ pub struct EmitCtx {
     pub views: HashSet<String>,
     pub state_vars: HashSet<String>,
     pub derived_vars: HashSet<String>,
+    /// Functions that are async in *every* realm: top-level fns / extern fns that transitively
+    /// reach `time.wait`, `net.get`/`net.post` or an `extern fn` (computed by `from_program`),
+    /// plus view methods inserted by the web/mobile emitters.
     pub async_fns: HashSet<String>,
+    /// Top-level fns that are additionally async on the client (they reach a service RPC call).
+    pub client_async_fns: HashSet<String>,
+    /// `"Service.method"` keys that are async on the server.
+    pub async_methods: HashSet<String>,
+    /// Parameter names of top-level fns (incl. extern) for named-argument reordering.
+    pub fn_params: HashMap<String, Vec<String>>,
+    /// Parameter names of service methods keyed by `"Service.method"`.
+    pub method_params: HashMap<String, Vec<String>>,
+    /// View-local methods by name (one entry per declaring view).
+    pub view_methods: HashMap<String, Vec<ViewMethodSig>>,
+    pub extern_fns: HashSet<String>,
+    /// Test harness mode: import extern modules by absolute `file://` URL.
+    pub extern_file_urls: bool,
     pub state_prefix: String,
     pub schedule_fn: String,
     pub state_setter_mode: StateMode,
+    /// Client realm: every `Service.method(...)` call is an awaited RPC.
     pub async_service_calls: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewMethodSig {
+    pub params: Vec<String>,
+    pub view_methods: Vec<String>,
+    pub view_states: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -119,18 +321,141 @@ impl EmitCtx {
                 }
                 Item::Service(s) => {
                     ctx.services.insert(s.name.clone());
+                    for m in &s.methods {
+                        ctx.method_params.insert(
+                            format!("{}.{}", s.name, m.name),
+                            m.params.iter().map(|p| p.name.clone()).collect(),
+                        );
+                    }
                 }
                 Item::View(v) => {
                     ctx.views.insert(v.name.clone());
+                    let method_names: Vec<String> =
+                        v.methods.iter().map(|m| m.name.clone()).collect();
+                    let state_names: Vec<String> = v.states.iter().map(|s| s.name.clone()).collect();
+                    for m in &v.methods {
+                        ctx.view_methods
+                            .entry(m.name.clone())
+                            .or_default()
+                            .push(ViewMethodSig {
+                                params: m.params.iter().map(|p| p.name.clone()).collect(),
+                                view_methods: method_names.clone(),
+                                view_states: state_names.clone(),
+                            });
+                    }
+                }
+                Item::Fn(f) => {
+                    ctx.fn_params.insert(
+                        f.name.clone(),
+                        f.params.iter().map(|p| p.name.clone()).collect(),
+                    );
+                    if f.extern_from.is_some() {
+                        ctx.extern_fns.insert(f.name.clone());
+                        ctx.async_fns.insert(f.name.clone());
+                    }
                 }
                 _ => {}
             }
         }
+        ctx.infer_async(program);
         ctx
+    }
+
+    /// Fixpoint async inference over the call graph.
+    ///
+    /// Server realm: a top-level fn / service method is async when it (transitively) calls
+    /// `time.wait`, `net.get`/`net.post`, an `extern fn`, or another async fn / service method.
+    /// Client realm: additionally, any call to a `Service.method` (RPC) is async.
+    fn infer_async(&mut self, program: &Program) {
+        // --- server realm ---
+        loop {
+            let mut changed = false;
+            for item in &program.items {
+                match item {
+                    Item::Fn(f) if f.extern_from.is_none() => {
+                        if !self.async_fns.contains(&f.name) && fn_contains_async_call(f, self) {
+                            self.async_fns.insert(f.name.clone());
+                            changed = true;
+                        }
+                    }
+                    Item::Service(s) => {
+                        for m in &s.methods {
+                            let key = format!("{}.{}", s.name, m.name);
+                            if !self.async_methods.contains(&key) && fn_contains_async_call(m, self)
+                            {
+                                self.async_methods.insert(key);
+                                changed = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // --- client realm ---
+        let mut client = self.clone();
+        client.async_service_calls = true;
+        loop {
+            let mut changed = false;
+            for item in &program.items {
+                if let Item::Fn(f) = item {
+                    if f.extern_from.is_none()
+                        && !client.fn_is_async(&f.name)
+                        && fn_contains_async_call(f, &client)
+                    {
+                        client.client_async_fns.insert(f.name.clone());
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.client_async_fns = client.client_async_fns;
+    }
+
+    /// Is a call to the function / view method `name` awaited in the current realm?
+    pub fn fn_is_async(&self, name: &str) -> bool {
+        self.async_fns.contains(name)
+            || (self.async_service_calls && self.client_async_fns.contains(name))
+    }
+
+    /// Is a call to `Service.method` awaited in the current realm?
+    pub fn service_call_is_async(&self, service: &str, method: &str) -> bool {
+        self.async_service_calls
+            || self
+                .async_methods
+                .contains(&format!("{}.{}", service, method))
+    }
+
+    /// Parameter names for a call to `name(...)` (view method in scope first, then top-level fn).
+    fn callee_params(&self, name: &str) -> Option<Vec<String>> {
+        if self.async_service_calls {
+            if let Some(cands) = self.view_methods.get(name) {
+                let best = cands
+                    .iter()
+                    .filter(|c| c.view_methods.iter().all(|m| self.async_fns.contains(m)))
+                    .max_by_key(|c| {
+                        c.view_states
+                            .iter()
+                            .filter(|st| self.state_vars.contains(*st))
+                            .count()
+                    });
+                if let Some(sig) = best {
+                    return Some(sig.params.clone());
+                }
+            }
+        }
+        self.fn_params.get(name).cloned()
     }
 }
 
 pub fn emit_enums_js(program: &Program) -> String {
+    let names = DeclNames::from_program(program);
     let mut out = String::new();
     for item in &program.items {
         if let Item::Enum(e) = item {
@@ -150,13 +475,93 @@ pub fn emit_enums_js(program: &Program) -> String {
             }
             entries.push(format!("  values: () => [{}]", unit_vals.join(", ")));
             out.push_str(&format!(
-                "const {} = Object.freeze({{\n{}\n}});\n\n",
+                "const {} = Object.freeze({{\n{}\n}});\n",
                 e.name,
                 entries.join(",\n")
+            ));
+            let payload_decs: Vec<String> = e
+                .variants
+                .iter()
+                .filter_map(|v| {
+                    v.payload.as_ref().map(|ty| {
+                        format!(
+                            "{}: {}",
+                            v.name,
+                            decoder_expr_with(ty, &|n| names.models.contains(n), &|n| names
+                                .enums
+                                .contains(n))
+                        )
+                    })
+                })
+                .collect();
+            out.push_str(&format!(
+                "function __ae_decode_{}(v, p = {}) {{\n  return __ae_dec_enum(v, p, {}, [{}], {{ {} }});\n}}\n\n",
+                e.name,
+                escape_str(&e.name),
+                escape_str(&e.name),
+                unit_vals.join(", "),
+                payload_decs.join(", ")
             ));
         }
     }
     out
+}
+
+struct DeclNames {
+    models: HashSet<String>,
+    enums: HashSet<String>,
+}
+
+impl DeclNames {
+    fn from_program(program: &Program) -> Self {
+        let mut models = HashSet::new();
+        let mut enums = HashSet::new();
+        for item in &program.items {
+            match item {
+                Item::Model(m) => {
+                    models.insert(m.name.clone());
+                }
+                Item::Enum(e) => {
+                    enums.insert(e.name.clone());
+                }
+                _ => {}
+            }
+        }
+        Self { models, enums }
+    }
+}
+
+/// JS expression `(value, path) => decoded` that validates/normalizes a value of type `ty`.
+pub fn decoder_expr(ty: &TypeExpr, ctx: &EmitCtx) -> String {
+    decoder_expr_with(ty, &|n| ctx.models.contains_key(n), &|n| {
+        ctx.enums.contains_key(n)
+    })
+}
+
+fn decoder_expr_with(
+    ty: &TypeExpr,
+    is_model: &dyn Fn(&str) -> bool,
+    is_enum: &dyn Fn(&str) -> bool,
+) -> String {
+    let arg = |idx: usize| -> String {
+        ty.args
+            .get(idx)
+            .map(|a| decoder_expr_with(a, is_model, is_enum))
+            .unwrap_or_else(|| "__ae_dec_any".to_string())
+    };
+    match ty.name.as_str() {
+        "String" | "Id" => "__ae_dec_string".to_string(),
+        "Int" => "__ae_dec_int".to_string(),
+        "Float" => "__ae_dec_float".to_string(),
+        "Bool" => "__ae_dec_bool".to_string(),
+        "Void" => "__ae_dec_void".to_string(),
+        "List" => format!("((v, p) => __ae_dec_list(v, p, {}))", arg(0)),
+        "Option" => format!("((v, p) => __ae_dec_option(v, p, {}))", arg(0)),
+        "Result" => format!("((v, p) => __ae_dec_result(v, p, {}, {}))", arg(0), arg(1)),
+        "Map" => format!("((v, p) => __ae_dec_map(v, p, {}))", arg(1)),
+        name if is_model(name) || is_enum(name) => format!("__ae_decode_{}", name),
+        _ => "__ae_dec_any".to_string(),
+    }
 }
 
 pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
@@ -188,17 +593,64 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
             }
             let names: Vec<String> = m.fields.iter().map(|f| f.name.clone()).collect();
             out.push_str(&format!("  return {{ {} }};\n", names.join(", ")));
-            out.push_str("}\n\n");
+            out.push_str("}\n");
+
+            // Typed decoder: validates shape + primitives, applies defaults and `where`
+            // constraints (through the constructor) and strips unknown keys.
+            out.push_str(&format!(
+                "function __ae_decode_{}(v, p = {}) {{\n  const o = __ae_dec_object(v, p, {});\n  const input = {{}};\n  let f;\n",
+                m.name,
+                escape_str(&m.name),
+                escape_str(&m.name)
+            ));
+            for f in &m.fields {
+                let key = escape_str(&f.name);
+                let path = format!("p + {}", escape_str(&format!(".{}", f.name)));
+                let dec = decoder_expr(&f.ty, ctx);
+                out.push_str(&format!("  f = __ae_own(o, {});\n", key));
+                if f.default.is_some() {
+                    out.push_str(&format!(
+                        "  if (f !== undefined && f !== null) input.{} = {}(f, {});\n",
+                        f.name, dec, path
+                    ));
+                } else if f.ty.name == "Option" {
+                    out.push_str(&format!("  input.{} = {}(f, {});\n", f.name, dec, path));
+                } else {
+                    out.push_str(&format!(
+                        "  if (f === undefined || f === null) __ae_fail({}, \"missing required field\");\n  input.{} = {}(f, {});\n",
+                        path, f.name, dec, path
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "  try {{\n    return {}(input);\n  }} catch (e) {{\n    return __ae_fail(p, __ae_errmsg(e));\n  }}\n}}\n\n",
+                m.name
+            ));
         }
     }
     out
 }
 
 pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
+    use crate::checker::{effect_realm, EffectRealm};
     let mut out = String::new();
     for item in &program.items {
         if let Item::Fn(f) = item {
-            out.push_str(&emit_fn_js(f, ctx, false));
+            if f.extern_from.is_some() {
+                // Client-realm host modules are never loaded on the server (tests load everything).
+                let client_only = f.uses.iter().any(|e| {
+                    matches!(
+                        effect_realm(&e.name),
+                        EffectRealm::ClientOnly | EffectRealm::MobileOnly
+                    )
+                });
+                if client_only && !ctx.extern_file_urls {
+                    continue;
+                }
+                out.push_str(&emit_extern_fn_js(f, ctx));
+            } else {
+                out.push_str(&emit_fn_js(f, ctx, ctx.fn_is_async(&f.name)));
+            }
             out.push('\n');
         }
     }
@@ -213,11 +665,122 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
                 crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly
             });
             if !is_server_only {
-                out.push_str(&emit_fn_js(f, ctx, false));
+                if f.extern_from.is_some() {
+                    out.push_str(&emit_extern_fn_js(f, ctx));
+                } else {
+                    out.push_str(&emit_fn_js(f, ctx, ctx.fn_is_async(&f.name)));
+                }
                 out.push('\n');
             }
         }
     }
+    out
+}
+
+/// Import specifier for an extern host module in generated code.
+pub fn extern_import_spec(ext: &ExternSource, ctx: &EmitCtx) -> String {
+    if ctx.extern_file_urls {
+        match &ext.abs_path {
+            Some(abs) => escape_str(&file_url(abs)),
+            // In-memory source: resolve relative to the working directory at runtime.
+            None => format!(
+                "new URL({}, \"file://\" + process.cwd() + \"/\").href",
+                escape_str(&ext.path)
+            ),
+        }
+    } else {
+        escape_str(&format!("./extern/{}", ext.out_rel))
+    }
+}
+
+fn file_url(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(b as char)
+            }
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+/// `extern fn` wrapper: lazily imports the host module, always awaits the host call, decodes the
+/// returned value against the declared type and turns thrown errors into `Err(...)` when the
+/// declared return type is `Result`.
+pub fn emit_extern_fn_js(f: &FnDecl, ctx: &EmitCtx) -> String {
+    let Some(ext) = &f.extern_from else {
+        return String::new();
+    };
+    let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let label = escape_str(&format!("extern {}()", f.name));
+    let (kind, d1, d2) = match &f.return_type {
+        Some(t) if t.name == "Result" => (
+            "result",
+            t.args
+                .first()
+                .map(|a| decoder_expr(a, ctx))
+                .unwrap_or_else(|| "__ae_dec_any".to_string()),
+            t.args
+                .get(1)
+                .map(|a| decoder_expr(a, ctx))
+                .unwrap_or_else(|| "__ae_dec_any".to_string()),
+        ),
+        Some(t) if t.name == "Option" => (
+            "option",
+            t.args
+                .first()
+                .map(|a| decoder_expr(a, ctx))
+                .unwrap_or_else(|| "__ae_dec_any".to_string()),
+            "__ae_dec_any".to_string(),
+        ),
+        Some(t) => ("value", decoder_expr(t, ctx), "__ae_dec_any".to_string()),
+        None => ("value", "__ae_dec_void".to_string(), "__ae_dec_any".to_string()),
+    };
+    let returns_result = kind == "result";
+    let mut out = String::new();
+    out.push_str(&format!("async function {}({}) {{\n", f.name, params.join(", ")));
+    let ind = if returns_result { "    " } else { "  " };
+    if returns_result {
+        out.push_str("  try {\n");
+    }
+    out.push_str(&format!(
+        "{}const __mod = await import({});\n",
+        ind,
+        extern_import_spec(ext, ctx)
+    ));
+    out.push_str(&format!(
+        "{}if (typeof __mod.{} !== \"function\") throw new Error({});\n",
+        ind,
+        f.name,
+        escape_str(&format!(
+            "extern module '{}' does not export function '{}'",
+            ext.path, f.name
+        ))
+    ));
+    out.push_str(&format!(
+        "{}const __raw = await __mod.{}({});\n",
+        ind,
+        f.name,
+        params.join(", ")
+    ));
+    out.push_str(&format!(
+        "{}return __ae_extern_value({}, __raw, {}, {}, {});\n",
+        ind,
+        escape_str(kind),
+        label,
+        d1,
+        d2
+    ));
+    if returns_result {
+        out.push_str("  } catch (__e) {\n    return err(__ae_errmsg(__e));\n  }\n");
+    }
+    out.push_str("}\n");
     out
 }
 
@@ -655,6 +1218,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 && ctx.state_setter_mode == StateMode::SyncState
             {
                 format!("derived_{}()", name)
+            } else if name == "none" {
+                // Bare `none` is the Option sentinel (same value as `None` / `none()`).
+                "None".to_string()
             } else {
                 name.clone()
             }
@@ -712,12 +1278,8 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 inner_ctx.state_vars.remove(p);
                 inner_ctx.derived_vars.remove(p);
             }
-            let is_async = expr_contains_service_call(body, ctx);
-            let prefix = if is_async && ctx.async_service_calls {
-                "async "
-            } else {
-                ""
-            };
+            let is_async = expr_contains_async_call(body, ctx);
+            let prefix = if is_async { "async " } else { "" };
             match &body.kind {
                 ExprKind::Block(blk) => {
                     format!(
@@ -738,7 +1300,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             }
         }
         ExprKind::Block(blk) => {
-            let is_async = block_contains_service_call(blk, ctx) && ctx.async_service_calls;
+            let is_async = block_contains_async_call(blk, ctx);
             let aw = if is_async { "await (async () => {\n" } else { "(() => {\n" };
             format!("{}{}}})()", aw, emit_block_body(blk, ctx, true, "  "))
         }
@@ -747,11 +1309,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             then_block,
             else_block,
         } => {
-            let is_async = (block_contains_service_call(then_block, ctx)
+            let is_async = expr_contains_async_call(cond, ctx)
+                || block_contains_async_call(then_block, ctx)
                 || else_block
                     .as_ref()
-                    .map_or(false, |b| block_contains_service_call(b, ctx)))
-                && ctx.async_service_calls;
+                    .map_or(false, |b| block_contains_async_call(b, ctx));
             let head = if is_async {
                 "await (async () => { if ("
             } else {
@@ -773,11 +1335,10 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             out
         }
         ExprKind::Match { subject, arms } => {
-            let is_async = (expr_contains_service_call(subject, ctx)
+            let is_async = expr_contains_async_call(subject, ctx)
                 || arms
                     .iter()
-                    .any(|a| expr_contains_service_call(&a.body, ctx)))
-                && ctx.async_service_calls;
+                    .any(|a| expr_contains_async_call(&a.body, ctx));
             let head = if is_async {
                 "await (async () => {\n"
             } else {
@@ -811,6 +1372,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             out
         }
         ExprKind::Call { callee, args } => {
+            if args.is_empty() && matches!(&callee.kind, ExprKind::Ident(n) if n == "none") {
+                return "None".to_string();
+            }
             // Helper methods on Result/Option/List/String
             if let ExprKind::Field { object, field } = &callee.kind {
                 let obj_js = emit_expr(object, ctx);
@@ -854,23 +1418,54 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     _ => {}
                 }
 
-                // Service RPC call or async time.wait(...)
+                // Capability namespaces, service calls and async intrinsics
                 if let ExprKind::Ident(root) = &object.kind {
                     if root == "time" && field == "wait" {
                         let rendered_args: Vec<String> =
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
-                        let call = format!("time.wait({})", rendered_args.join(", "));
-                        return if ctx.async_service_calls {
-                            format!("(await {})", call)
-                        } else {
-                            call
+                        return format!("(await time.wait({}))", rendered_args.join(", "));
+                    }
+                    if root == "net" && (field == "get" || field == "post") {
+                        return format!(
+                            "(await net.{}({}))",
+                            field,
+                            emit_positional_then_options(args, ctx)
+                        );
+                    }
+                    if root == "db" && matches!(field.as_str(), "where" | "first" | "count") {
+                        return format!(
+                            "db.{}({})",
+                            field,
+                            emit_positional_then_options(args, ctx)
+                        );
+                    }
+                    if root == "json" && field == "encode" && args.len() == 1 {
+                        return format!("JSON.stringify({})", emit_expr(&args[0].value, ctx));
+                    }
+                    if root == "json" && field == "decode" && args.len() == 2 {
+                        let dec = match &args[0].value.kind {
+                            ExprKind::Str(name)
+                                if ctx.models.contains_key(name) || ctx.enums.contains_key(name) =>
+                            {
+                                format!("__ae_decode_{}", name)
+                            }
+                            _ => "__ae_dec_any".to_string(),
                         };
+                        return format!(
+                            "__ae_json_decode({}, {})",
+                            dec,
+                            emit_expr(&args[1].value, ctx)
+                        );
                     }
                     if ctx.services.contains(root) {
-                        let rendered_args: Vec<String> =
-                            args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
-                        let call = format!("{}.{}({})", root, field, rendered_args.join(", "));
-                        return if ctx.async_service_calls {
+                        let key = format!("{}.{}", root, field);
+                        let call = emit_call_ordered(
+                            &format!("{}.{}", root, field),
+                            ctx.method_params.get(&key).map(|v| v.as_slice()),
+                            args,
+                            ctx,
+                        );
+                        return if ctx.service_call_is_async(root, field) {
                             format!("(await {})", call)
                         } else {
                             call
@@ -892,12 +1487,14 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     }
                     return format!("{}({{ {} }})", name, pairs.join(", "));
                 }
-                // Async view method call
-                if ctx.async_fns.contains(name) && ctx.async_service_calls {
-                    let rendered_args: Vec<String> =
-                        args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
-                    return format!("(await {}({}))", name, rendered_args.join(", "));
-                }
+                // Top-level fn / extern fn / view method: reorder named args, await when async
+                let params = ctx.callee_params(name);
+                let call = emit_call_ordered(name, params.as_deref(), args, ctx);
+                return if ctx.fn_is_async(name) {
+                    format!("(await {})", call)
+                } else {
+                    call
+                };
             }
 
             let rendered_args: Vec<String> =
@@ -907,70 +1504,188 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
     }
 }
 
-pub fn block_contains_service_call(block: &Block, ctx: &EmitCtx) -> bool {
+/// `f(a, b, opt: x, other: y)` -> `a, b, { opt: x, other: y }` (named args become one options /
+/// filter object). Used by `net.get`/`net.post` options and `db.where`/`db.first`/`db.count` filters.
+fn emit_positional_then_options(args: &[CallArg], ctx: &EmitCtx) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut named: Vec<String> = Vec::new();
+    for arg in args {
+        match &arg.name {
+            Some(n) => named.push(format!("{}: {}", n, emit_expr(&arg.value, ctx))),
+            None => parts.push(emit_expr(&arg.value, ctx)),
+        }
+    }
+    if !named.is_empty() {
+        parts.push(format!("{{ {} }}", named.join(", ")));
+    }
+    parts.join(", ")
+}
+
+fn expr_is_trivially_pure(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Ident(_)
+    )
+}
+
+/// Emits `callee(args...)`, placing named arguments into their declared parameter slots so
+/// `sub(b: 1, a: 10)` calls `sub(10, 1)`. Source evaluation order is preserved when reordering
+/// would move an argument with possible side effects.
+fn emit_call_ordered(
+    callee_js: &str,
+    params: Option<&[String]>,
+    args: &[CallArg],
+    ctx: &EmitCtx,
+) -> String {
+    let rendered: Vec<String> = args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
+    let has_named = args.iter().any(|a| a.name.is_some());
+    let Some(params) = params.filter(|_| has_named) else {
+        return format!("{}({})", callee_js, rendered.join(", "));
+    };
+
+    let mut slots: Vec<Option<usize>> = vec![None; params.len().max(args.len())];
+    let mut overflow: Vec<usize> = Vec::new();
+    for (idx, arg) in args.iter().enumerate() {
+        let slot = match &arg.name {
+            Some(n) => params.iter().position(|p| p == n),
+            None => Some(idx),
+        };
+        match slot {
+            Some(sl) if sl < slots.len() && slots[sl].is_none() => slots[sl] = Some(idx),
+            _ => overflow.push(idx),
+        }
+    }
+    let mut order: Vec<Option<usize>> = slots;
+    while matches!(order.last(), Some(None)) {
+        order.pop();
+    }
+    order.extend(overflow.into_iter().map(Some));
+
+    let identity = order.len() == args.len()
+        && order.iter().enumerate().all(|(i, s)| *s == Some(i));
+    if identity {
+        return format!("{}({})", callee_js, rendered.join(", "));
+    }
+    if args.iter().all(|a| expr_is_trivially_pure(&a.value)) {
+        let ordered: Vec<String> = order
+            .iter()
+            .map(|s| match s {
+                Some(i) => rendered[*i].clone(),
+                None => "undefined".to_string(),
+            })
+            .collect();
+        return format!("{}({})", callee_js, ordered.join(", "));
+    }
+    // Evaluate in source order, then pass in parameter order.
+    let temps: Vec<String> = (0..args.len()).map(|i| format!("__a{}", i)).collect();
+    let ordered: Vec<String> = order
+        .iter()
+        .map(|s| match s {
+            Some(i) => temps[*i].clone(),
+            None => "undefined".to_string(),
+        })
+        .collect();
+    format!(
+        "(({}) => {}({}))({})",
+        temps.join(", "),
+        callee_js,
+        ordered.join(", "),
+        rendered.join(", ")
+    )
+}
+
+/// Does calling `callee` produce a promise that generated code awaits?
+pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
+    match &callee.kind {
+        ExprKind::Field { object, field } => {
+            if let ExprKind::Ident(root) = &object.kind {
+                if root == "time" && field == "wait" {
+                    return true;
+                }
+                if root == "net" && (field == "get" || field == "post") {
+                    return true;
+                }
+                if ctx.services.contains(root) {
+                    return ctx.service_call_is_async(root, field);
+                }
+            }
+            false
+        }
+        ExprKind::Ident(name) => !ctx.models.contains_key(name) && ctx.fn_is_async(name),
+        _ => false,
+    }
+}
+
+/// True when the function body (or its `requires` clauses) contains an awaited call.
+pub fn fn_contains_async_call(f: &FnDecl, ctx: &EmitCtx) -> bool {
+    f.requires.iter().any(|r| expr_contains_async_call(r, ctx))
+        || block_contains_async_call(&f.body, ctx)
+}
+
+pub fn block_contains_async_call(block: &Block, ctx: &EmitCtx) -> bool {
     block.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } => expr_contains_service_call(value, ctx),
+        Stmt::Let { value, .. } => expr_contains_async_call(value, ctx),
         Stmt::Assign { target, value, .. } => {
-            expr_contains_service_call(target, ctx) || expr_contains_service_call(value, ctx)
+            expr_contains_async_call(target, ctx) || expr_contains_async_call(value, ctx)
         }
         Stmt::Return { value, .. } => value
             .as_ref()
-            .map_or(false, |v| expr_contains_service_call(v, ctx)),
-        Stmt::Assert { cond, .. } => expr_contains_service_call(cond, ctx),
-        Stmt::For { iter, body, .. } => {
-            expr_contains_service_call(iter, ctx) || block_contains_service_call(body, ctx)
+            .map_or(false, |v| expr_contains_async_call(v, ctx)),
+        Stmt::Assert { cond, message, .. } => {
+            expr_contains_async_call(cond, ctx)
+                || message
+                    .as_ref()
+                    .map_or(false, |m| expr_contains_async_call(m, ctx))
         }
-        Stmt::Expr(e) => expr_contains_service_call(e, ctx),
+        Stmt::For { iter, body, .. } => {
+            expr_contains_async_call(iter, ctx) || block_contains_async_call(body, ctx)
+        }
+        Stmt::Expr(e) => expr_contains_async_call(e, ctx),
     })
 }
 
-pub fn expr_contains_service_call(expr: &Expr, ctx: &EmitCtx) -> bool {
+pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { object, field } = &callee.kind {
-                if let ExprKind::Ident(root) = &object.kind {
-                    if ctx.services.contains(root) || (root == "time" && field == "wait") {
-                        return true;
-                    }
-                }
+            if call_is_async(callee, ctx) {
+                return true;
             }
-            if let ExprKind::Ident(name) = &callee.kind {
-                if ctx.async_fns.contains(name) {
-                    return true;
-                }
-            }
-            expr_contains_service_call(callee, ctx)
-                || args.iter().any(|a| expr_contains_service_call(&a.value, ctx))
+            expr_contains_async_call(callee, ctx)
+                || args.iter().any(|a| expr_contains_async_call(&a.value, ctx))
         }
         ExprKind::Unary { expr, .. } | ExprKind::Try(expr) => {
-            expr_contains_service_call(expr, ctx)
+            expr_contains_async_call(expr, ctx)
         }
         ExprKind::Binary { left, right, .. } => {
-            expr_contains_service_call(left, ctx) || expr_contains_service_call(right, ctx)
+            expr_contains_async_call(left, ctx) || expr_contains_async_call(right, ctx)
         }
-        ExprKind::Field { object, .. } => expr_contains_service_call(object, ctx),
+        ExprKind::Field { object, .. } => expr_contains_async_call(object, ctx),
         ExprKind::Index { object, index } => {
-            expr_contains_service_call(object, ctx) || expr_contains_service_call(index, ctx)
+            expr_contains_async_call(object, ctx) || expr_contains_async_call(index, ctx)
         }
-        ExprKind::List(items) => items.iter().any(|i| expr_contains_service_call(i, ctx)),
-        ExprKind::Block(blk) => block_contains_service_call(blk, ctx),
+        ExprKind::List(items) => items.iter().any(|i| expr_contains_async_call(i, ctx)),
+        ExprKind::Block(blk) => block_contains_async_call(blk, ctx),
         ExprKind::If {
             cond,
             then_block,
             else_block,
         } => {
-            expr_contains_service_call(cond, ctx)
-                || block_contains_service_call(then_block, ctx)
+            expr_contains_async_call(cond, ctx)
+                || block_contains_async_call(then_block, ctx)
                 || else_block
                     .as_ref()
-                    .map_or(false, |b| block_contains_service_call(b, ctx))
+                    .map_or(false, |b| block_contains_async_call(b, ctx))
         }
         ExprKind::Match { subject, arms } => {
-            expr_contains_service_call(subject, ctx)
-                || arms.iter().any(|a| expr_contains_service_call(&a.body, ctx))
+            expr_contains_async_call(subject, ctx)
+                || arms.iter().any(|a| expr_contains_async_call(&a.body, ctx))
         }
         ExprKind::Template(parts) => parts.iter().any(|p| match p {
-            TemplatePart::Expr(e) => expr_contains_service_call(e, ctx),
+            TemplatePart::Expr(e) => expr_contains_async_call(e, ctx),
             TemplatePart::Literal(_) => false,
         }),
         ExprKind::Lambda { .. }
