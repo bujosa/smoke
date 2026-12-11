@@ -1,41 +1,41 @@
-# Aether Language Specification (v0.4)
+# Aether Language Specification (v0.5)
 
-**Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**.
+**Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
 ---
 
 ## 1. Filosofía: ¿Por qué Aether es "AI-Agent First"?
 
 1. **Localidad de razonamiento (Cero magia implícita):**
-   Cada función, servicio y vista declara sus efectos (`uses [...]`), contratos (`requires` / `ensures`) y tipos en su firma. Un agente nunca necesita adivinar si una función toca base de datos, red, secretos o UI.
-2. **Sin "function coloring" (`async`/`await` invisible):**
-   En Aether se llama `Store.checkout(...)` o `time.wait(1100)` de forma directa. El compilador analiza qué llamadas cruzan la red (RPC) o son asíncronas y genera `async`/`await` automáticamente en los targets que lo requieren (rechazando llamadas async dentro de `derived`/`render` con `E0304`).
+   Cada función, servicio y vista declara sus efectos (`uses [...]`), contratos (`requires` / `ensures`) y tipos en su firma. Un agente nunca necesita adivinar si una función toca base de datos, red, entorno, secretos o UI.
+2. **Sin "function coloring" (`async`/`await` inferido por punto fijo):**
+   En Aether se llama `Store.checkout(...)`, `net.get(...)`, `extern fn` o `time.wait(1100)` de forma directa. El compilador calcula el grafo transitivo de asincronía en todos los targets y rechaza en compilación cualquier llamada async dentro de `derived`, `render`, defaults o constraints de `model`, y `db.transaction` (`E0304`, `E0305`, `E0306`).
 3. **Sin `null` ni `undefined`:**
-   Solo `Option<T>` (`some(x)` / `None`) y `Result<T, E>` (`ok(x)` / `err(e)`), con `match` exhaustivo (`E0120`), `if let`, y propagación temprana con `?` y `.ok_or("msg")`.
+   Solo `Option<T>` (`some(x)` / `None`) y `Result<T, E>` (`ok(x)` / `err(e)`), con `match` exhaustivo (`E0120`), `if let`, propagación temprana con `?` y `.ok_or("msg")`, y decodificación tipada en fronteras RPC, `json.decode` y `extern fn`.
 4. **Fronteras Server / Web / Mobile verificadas al compilar:**
    - Efectos server-only: `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `auth.user`, `auth.admin`.
    - Efectos client-only: `ui`, `storage.local`.
    - Efectos mobile-only: `device.camera`, `device.gps`, `device.haptics`, `device.push`, `device.biometrics`.
    - Efectos universales: `net`, `time`, `rand`, `log`.
-   El compilador impide estáticamente usar `db.*` o `secrets` dentro de un `view` (`E0301`), o `ui` dentro de un `service` (`E0302`), y elimina funciones server-only de los bundles de cliente.
-5. **Protocolo de Compilador para Agentes (`--json`):**
-   - `aether spec`: referencia compacta de ~1,000 tokens pensada para entrar limpia en la ventana de contexto.
-   - `aether check <file> --json`: diagnósticos estructurados con archivo exacto, span en bytes/líneas, explicación y `suggested_fixes` deterministas.
-   - `aether fix <file> --json`: aplica automáticamente los `suggested_fixes` a través de proyectos de uno o múltiples módulos.
-   - `aether outline <file> --json`: mapa semántico compacto multi-archivo con modelos, enums, endpoints RPC, vistas, rutas y rangos de líneas exactos por archivo.
-   - `aether test <file> --json`: ejecuta tests inline con SQLite `:memory:` y auth limpio por test.
+   El compilador impide estáticamente usar `db.*`, `env` o `secrets` dentro de un `view` (`E0301`), o `ui` dentro de un `service` (`E0302`), y elimina funciones server-only de los bundles de cliente.
+5. **Protocolo de Compilador y Tooling (`--json`, LSP, Dev Server, Scaffolding):**
+   - `aether spec`: referencia compacta pensada para entrar limpia en la ventana de contexto de un agente.
+   - `aether new <name> [--template fullstack|api|minimal]`: scaffolding instantáneo con `aether.json`, `.env.example`, `.gitignore` y tests listos.
+   - `aether dev <file> [--port 3000]`: servidor de desarrollo con hot-reload SSE (`/_aether/hmr`), overlay de errores en el navegador, recarga de `.env` y reinicio inteligente del backend.
+   - `aether lsp`: Language Server Protocol sobre stdio (diagnósticos multi-archivo UTF-16, hover, go-to-definition y quick-fix) + extensión VS Code / Cursor sin npm (`editors/vscode/`).
+   - `aether check / fix / outline / test <file> --json`: diagnósticos estructurados, auto-fix multi-archivo, mapa semántico y tests inline con SQLite `:memory:` y mocking de `net` y `env`.
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.4)
+## 2. Primitivas Full-Stack del Lenguaje (v0.5)
 
-### `import` (Sistema de módulos multi-archivo)
+### `import` (Módulos multi-archivo con aliases e imports selectivos)
 ```aether
 import "./shop/models.ae"
-import "./shop/store.ae"
-import "./shop/components.ae"
+import "./shop/store.ae" as store
+import { Product, CartTotals as Totals } from "./shop/models.ae"
 ```
-Soporta deduplicación de diamantes, detección de ciclos (`E0040`), archivos faltantes (`E0041`) y diagnósticos/outline/auto-fix con coordenadas exactas por archivo.
+Soporta deduplicación de diamantes, detección de ciclos (`E0040`), archivos faltantes (`E0041`), nombres no exportados (`E0042`), shadowing (`E0045`) y diagnósticos/LSP/auto-fix con coordenadas exactas por archivo.
 
 ### `enum` + `match` exhaustivo (`E0120`)
 ```aether
@@ -47,7 +47,7 @@ enum OrderStatus {
 ```
 Variantes unitarias serializan como strings y exponen `Enum.values()`; variantes con payload transportan 1 valor tipado. `match` funciona tanto en expresiones como dentro de `render {}` con verificación exhaustiva obligatoria (`E0120`).
 
-### `model` (Esquema compartido: Server + Web + Mobile)
+### `model` (Esquema compartido + Tablas SQLite relacionales)
 ```aether
 model Task {
   id: String
@@ -55,76 +55,77 @@ model Task {
   done: Bool = false
 }
 ```
-Genera validación automática de constraints `where`, valores por defecto, `.with(...)` inmutable y verificación gradual de tipos (`E0110`–`E0115`).
+- Genera validación de constraints `where`, valores por defecto, `.with(...)` inmutable, decodificadores tipados `__ae_decode_<Model>` y verificación gradual de tipos (`E0110`–`E0119`).
+- Cada `model` compila a su propia tabla SQLite relacional con columnas tipadas, evolución automática de esquema (`ALTER TABLE ADD COLUMN`) y migración automática desde v0.4 (`aether_records`).
 
-### `service` (Backend HTTP + RPC + SQLite WAL + Auth HMAC-SHA256)
+### `service` (Backend HTTP + RPC + SQLite Relacional + ACID + Auth)
 ```aether
 service Store {
-  fn admin_login(pin: String) -> Result<String, String> uses [secrets, net] {
-    if pin.trim() != "aether-admin" {
-      return err("PIN inválido")
-    }
-    ok(auth.issue_token("admin-1", "admin"))
+  fn by_category(cat: String) -> Result<List<Product>, String> uses [db.read, net] {
+    ok(db.where("Product", category: cat))
   }
 
-  fn restock() -> Result<List<Product>, String> uses [db.read, db.write, auth.admin, net] {
-    // Enforced automatically via HTTP 401/403 + AsyncLocalStorage
-    ok(db.all("Product"))
+  fn transfer(from_id: String, to_id: String, amount: Int) -> Result<Bool, String> uses [db.read, db.write, net] {
+    db.transaction(() => {
+      let src = db.get("Account", from_id).ok_or("Cuenta no encontrada")?
+      if src.balance < amount {
+        return err("Fondos insuficientes") // Rollback automático
+      }
+      db.upsert("Account", src.with(balance: src.balance - amount))
+      ok(true)
+    })
   }
 }
 ```
-- Persiste en **SQLite nativo (WAL)** vía `bun:sqlite` o `node:sqlite` (con fallback automático a JSON atómico) y cero paquetes npm.
-- Expone `POST /_aether/rpc/<Service>/<method>` con límite de body 1 MiB (`413`), validación `application/json` (`415`) y verificación Bearer HMAC-SHA256 (`401`/`403`).
+- **SQLite relacional (`db.*`):** `db.get`, `db.all`, `db.where(model, field: val)`, `db.first`, `db.count`, `db.insert` (estricto, falla si el `id` ya existe), `db.upsert`, `db.delete`, y `db.transaction(() => { ... })` (`BEGIN IMMEDIATE` + `SAVEPOINT` anidados, rollback automático ante `Err` o `?`).
+- **RPC hardened:** `POST /_aether/rpc/<Service>/<method>` con validación tipada de argumentos (`400`), `405` para métodos no-POST, límite de body 1 MiB (`413`), `application/json` (`415`), Bearer HMAC-SHA256 (`401`/`403`) y `PRAGMA busy_timeout = 5000`.
 
-### `view` (Componentes con estado, `Slot()`, `match`/`if let` en `render`)
+### Interop del Mundo Real (`env`, `net`, `json`, `extern fn`)
 ```aether
-view Panel(title: String) uses [ui] {
+extern fn sign_payload(secret: String, msg: String) -> Result<String, String> from "./lib/crypto.mjs" uses [secrets]
+
+fn sync_rate() -> Result<Rate, String> uses [env, net] {
+  let api_key = env.require("RATES_API_KEY")?
+  let body = net.get("https://api.example.com/rate", headers: map_of("Authorization", "Bearer {api_key}"))?
+  json.decode("Rate", body)
+}
+```
+- **`env` (`uses [env]`):** `env.get(key, fallback)` y `env.require(key) -> Result<String, String>` (+ `env.set` en `test {}`).
+- **`net` (`uses [net]`):** `net.get(url, headers:, timeout_ms:)` y `net.post(url, body, headers:, timeout_ms:)` con `net.mock(...)` obligatorio en `test {}` (red real bloqueada por defecto en tests).
+- **`json` (puro):** `json.encode(val)` y `json.decode("Model", text) -> Result<Model, String>` con soporte nativo para campos `Option<T>` presentes o `null`.
+- **`extern fn`:** bindings tipados a módulos ESM `.mjs` copiados automáticamente en `build` y observados en `aether dev`, con efectos obligatorios y verificación de realm (`E0021`, `E0043`, `E0308`).
+
+### `view` (UI Full-Stack: Web + React Native / Expo)
+```aether
+view HomePage() uses [ui, net] {
+  state note: String = ""
+  state loading: Bool = false
+
   render {
-    Card(padding: 16) {
-      Text(title)
-      Slot()
-    }
-  }
-}
-
-view ReviewComposer(product_id: String, on_posted: Action) uses [ui, net] {
-  state author: String = ""
-  state comment: String = ""
-
-  fn submit() uses [ui, net] { ... }
-
-  render {
-    Panel(title: "Escribe una reseña") {
-      Input(value: bind author, placeholder: "Tu nombre")
-      Input(value: bind comment, placeholder: "Comentario", on_submit: submit)
-      Button(label: "Publicar", on_click: submit)
+    Page(title: "Notas", theme: "focus") {
+      Column(gap: 16, width: "lg") {
+        Textarea(value: bind note, rows: 3, max_length: 400, placeholder: "Escribe...")
+        if loading {
+          Spinner(label: "Guardando...", size: "md")
+        }
+        Link(to: "/about", label: "Acerca de →", variant: "muted")
+      }
     }
   }
 }
 ```
-- **Target Web:** Compila a HTML + CSS + JS con patching DOM keyed, ciclo de vida de estado por instancia de componente (`__compCtx`), motor de animaciones y router SPA History API.
-- **Target Mobile:** Compila a React Native / Expo (`App.tsx`) con componentes React de nivel superior (`__Views.<Name>`) y stack router nativo.
+- **Primitivas UI:** `Page`, `Column`, `Row`, `Split`, `Grid`, `Card`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Divider`, `Image`, `Price`, `SpecRow`, `Splash`, `Modal`, `Slot`, `Input`, `Textarea`, `Select`, `Button`, `Checkbox`, `Link`, `Spinner`.
+- **Tokens tipados de layout:** `width` (`sm|md|lg|full`), `grow` (`Bool`), `radius` (`none|sm|md|lg|full`), `tone` (`neutral|accent|success|warning|danger|info|error`), `hide_on` (`mobile|desktop`), verificados en compilación (`E0137`).
+- **Persistencia cliente:** `storage.local` y `ui.set_token`/`get_token` persisten en `localStorage` en Web y memoria reactiva en Mobile.
 
-### `route` (Enrutamiento multi-ruta con parámetros dinámicos)
-```aether
-route "/" -> ShopApp
-route "/product/:id" -> ProductPage
-```
-Valida en compilación que los parámetros `:param` coincidan exactamente con los parámetros `String` de la vista destino (`E0132`). Navegación con `ui.navigate("/product/{id}")` y `ui.back()`.
-
-### `test` (Verificación inline)
-```aether
-test "restock exige rol admin" {
-  assert Store.restock().is_err()
-  auth.act_as("admin-1", "admin")
-  assert Store.restock().is_ok()
-}
-```
+### `route` & `test`
+- `route "/product/:id" -> ProductPage` valida parámetros en compilación (`E0132`).
+- `test "nombre" { ... }` corre en SQLite `:memory:` aislado por test con `auth.act_as(...)`, `env.set(...)` y `net.mock(...)`.
 
 ---
 
-## 3. Roadmap hacia v0.5 – v1.0
+## 3. Roadmap hacia v0.6 – v1.0
 
-1. **Base de datos avanzada:** Transacciones SQLite (`db.transaction { ... }`), queries filtradas/indexadas en SQL y migraciones automáticas derivadas de `model`.
-2. **DX & Tooling:** Hot-reload con file watcher en `aether dev`, edición por símbolo (`aether edit --symbol`), y servidor MCP nativo (`aether mcp`).
-3. **Real-Time & Interop:** Live Queries reactivas vía SSE/WebSockets, UI optimista declarativa (`optimistic`), y FFI tipado con paquetes npm vía `extern`.
+1. **Consultas relacionales avanzadas:** operadores de comparación (`>`, `<`, `LIKE`), `order_by`, `limit`/`offset`, índices compuestos declarados en `model` y relaciones/foreign keys verificadas.
+2. **Real-Time & Live Queries:** suscripciones reactivas vía SSE/WebSockets y actualizaciones optimistas declarativas (`optimistic`).
+3. **Tooling de Agentes:** servidor MCP nativo (`aether mcp`), edición por símbolo (`aether edit --symbol`), `aether fmt` y empaquetado `.vsix` oficial de la extensión VS Code.

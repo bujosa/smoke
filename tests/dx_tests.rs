@@ -2,11 +2,14 @@ use std::fs;
 use std::io::Cursor;
 
 use aether::analyze_file;
-use aether::codegen::{build_program, test_runner, BuildTarget};
-use aether::dev::{ensure_dev_secret, parse_dotenv, write_dev_hook, write_hmr_state};
+use aether::codegen::{build_program, build_program_with_files, test_runner, BuildTarget};
+use aether::dev::{
+    build_server_env, ensure_dev_secret, parse_dotenv, server_fingerprint, write_dev_hook,
+    write_hmr_state,
+};
 use aether::json_parse::{parse_json, JsonVal};
 use aether::lsp::{
-    discover_entry_file, path_to_uri, read_lsp_message, write_lsp_message, LspServer,
+    discover_entry_file, path_to_uri, read_lsp_message, uri_to_path, write_lsp_message, LspServer,
 };
 use aether::scaffold::{scaffold_project, ProjectTemplate};
 
@@ -224,6 +227,159 @@ fn dev_dotenv_secret_and_hmr_hook_are_valid() {
         "dev-hook.mjs failed node --check: {}",
         String::from_utf8_lossy(&check.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lsp_unrelated_sibling_isolation_and_utf8_uri_roundtrip() {
+    // M3: UTF-8 percent-encoding round-trip (no Latin-1 mojibake)
+    let unicode_path = std::path::PathBuf::from("/tmp/aether_español_🚀/app.ae");
+    let uri = path_to_uri(&unicode_path);
+    assert!(
+        uri.contains("%C3%B1"),
+        "Expected UTF-8 percent-encoding for 'ñ', got: {}",
+        uri
+    );
+    assert_eq!(uri_to_path(&uri).as_deref(), Some(unicode_path.as_path()));
+
+    // M1 & M2: Sibling standalone file next to aether.json gets its own diagnostics
+    // and never wipes diagnostics of the project entry.
+    let dir = std::env::temp_dir().join(format!("aether_v05_lsp_iso_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    fs::write(dir.join("aether.json"), r#"{"name":"shop","entry":"shop.ae"}"#).unwrap();
+    let shop_path = dir.join("shop.ae");
+    let shop_broken = "fn broken_shop() -> Int {\n  const x = 1\n  x\n}\n";
+    fs::write(&shop_path, shop_broken).unwrap();
+
+    let sibling_path = dir.join("standalone.ae");
+    let sibling_broken = "fn helper_sib() -> Int {\n  const y = 2\n  y\n}\n";
+    fs::write(&sibling_path, sibling_broken).unwrap();
+
+    let mut srv = LspServer::new();
+    let root_uri = path_to_uri(&fs::canonicalize(&dir).unwrap());
+    let shop_uri = path_to_uri(&fs::canonicalize(&shop_path).unwrap());
+    let sibling_uri = path_to_uri(&fs::canonicalize(&sibling_path).unwrap());
+
+    let init_msg = parse_json(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"rootUri":"{}"}}}}"#,
+        root_uri
+    ))
+    .unwrap();
+    let _ = srv.handle_message(&init_msg);
+
+    // 1. Open shop.ae -> gets E0030
+    let open_shop = parse_json(&format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","languageId":"aether","version":1,"text":{}}}}}}}"#,
+        shop_uri,
+        aether::json::escape_str(shop_broken)
+    ))
+    .unwrap();
+    let (shop_notifs, _) = srv.handle_message(&open_shop);
+    assert!(shop_notifs.iter().any(|n| n.contains(&shop_uri) && n.contains("E0030")));
+
+    // 2. Open unrelated standalone.ae -> MUST emit E0030 for standalone.ae (M1)
+    // AND MUST NOT wipe shop.ae diagnostics (M2)!
+    let open_sib = parse_json(&format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","languageId":"aether","version":1,"text":{}}}}}}}"#,
+        sibling_uri,
+        aether::json::escape_str(sibling_broken)
+    ))
+    .unwrap();
+    let (sib_notifs, _) = srv.handle_message(&open_sib);
+    assert!(
+        sib_notifs.iter().any(|n| n.contains(&sibling_uri) && n.contains("E0030")),
+        "Unrelated sibling must still receive its own diagnostics, got: {:?}",
+        sib_notifs
+    );
+    assert!(
+        !sib_notifs.iter().any(|n| n.contains(&shop_uri)),
+        "Analyzing sibling must NOT clear shop.ae diagnostics, got: {:?}",
+        sib_notifs
+    );
+
+    // Hover on standalone.ae works
+    let hover_sib = parse_json(&format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":0,"character":5}}}}}}"#,
+        sibling_uri
+    ))
+    .unwrap();
+    let (hover_resps, _) = srv.handle_message(&hover_sib);
+    assert!(
+        hover_resps[0].contains("fn helper_sib()"),
+        "Expected hover on standalone.ae, got: {}",
+        hover_resps[0]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_parser_linear_speed_and_depth_limit() {
+    // M7a: 256 KB string must parse in linear time (well under 500ms)
+    let big_str = "a".repeat(256 * 1024);
+    let payload = format!(r#"{{"text":"{}"}}"#, big_str);
+    let start = std::time::Instant::now();
+    let val = parse_json(&payload).expect("large JSON failed");
+    assert_eq!(val.get("text").and_then(|v| v.as_str()).map(|s| s.len()), Some(256 * 1024));
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "JSON parser took too long ({:?}), likely quadratic",
+        start.elapsed()
+    );
+
+    // M7b: Deep nesting returns Err instead of overflowing the stack
+    let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+    let err = parse_json(&deep).expect_err("deeply nested JSON should error");
+    assert!(err.to_lowercase().contains("depth"), "Unexpected error: {}", err);
+}
+
+#[test]
+fn dev_server_env_precedence_and_extern_fingerprint() {
+    // M6: CLI --port and dev hook vars override .env; .env still supplies app secrets/vars
+    let dotenv = vec![
+        ("PORT".to_string(), "3000".to_string()),
+        ("AETHER_DEV_HOOK".to_string(), "file:///evil.mjs".to_string()),
+        ("STRIPE_KEY".to_string(), "sk_test_123".to_string()),
+    ];
+    let env = build_server_env(
+        "4318",
+        "file:///real-hook.mjs",
+        std::path::Path::new("/tmp/hmr.json"),
+        "dev-secret-abc",
+        &dotenv,
+    );
+    assert_eq!(env.get("PORT").map(String::as_str), Some("4318"));
+    assert_eq!(env.get("AETHER_DEV_HOOK").map(String::as_str), Some("file:///real-hook.mjs"));
+    assert_eq!(env.get("STRIPE_KEY").map(String::as_str), Some("sk_test_123"));
+    assert_eq!(env.get("AETHER_AUTH_SECRET").map(String::as_str), Some("dev-secret-abc"));
+
+    // M5: Server fingerprint detects edits to a server-realm extern .mjs module
+    let dir = std::env::temp_dir().join(format!("aether_v05_dev_ext_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("helper.mjs"), "export function hi(s) { return 'v1:' + s; }\n").unwrap();
+    let app = dir.join("app.ae");
+    fs::write(
+        &app,
+        "extern fn hi(s: String) -> String from \"./helper.mjs\" uses [log]\n\nservice S {\n  fn greet(s: String) -> String uses [log] {\n    hi(s)\n  }\n}\n",
+    )
+    .unwrap();
+
+    let res = analyze_file(&app).unwrap();
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+    let dist = dir.join("dist");
+    build_program_with_files(&res.program, &res.files, BuildTarget::Server, &dist).unwrap();
+    let server_path = dist.join("server/server.mjs");
+    let fp1 = server_fingerprint(&res.program, &server_path);
+
+    // Edit helper.mjs and rebuild -> server.mjs is identical, but server_fingerprint MUST change
+    fs::write(dir.join("helper.mjs"), "export function hi(s) { return 'v2:' + s; }\n").unwrap();
+    build_program_with_files(&res.program, &res.files, BuildTarget::Server, &dist).unwrap();
+    let fp2 = server_fingerprint(&res.program, &server_path);
+    assert_ne!(fp1, fp2, "server_fingerprint must detect server-realm extern edits");
 
     let _ = fs::remove_dir_all(&dir);
 }

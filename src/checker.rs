@@ -606,7 +606,13 @@ impl<'a> Checker<'a> {
                 let mut scope = HashSet::new();
                 scope.insert(field.name.clone());
                 let mut effects = BTreeMap::new();
+                let prev_sync = self.sync_only_context;
+                let prev_realm = self.client_realm;
+                self.sync_only_context = Some("model constraint");
+                self.client_realm = true;
                 self.check_expr(c, &scope, ContextKind::SharedFn, &HashSet::new(), &mut effects);
+                self.sync_only_context = prev_sync;
+                self.client_realm = prev_realm;
             }
             if let Some(d) = &field.default {
                 let mut effects = BTreeMap::new();

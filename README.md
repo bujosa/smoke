@@ -6,7 +6,7 @@
 
 *`.ae` modules → Backend HTTP + RPC + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.4.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.5.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,9 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Relational SQLite + ACID Tx (`v0.5`)** | One SQLite table per `model` with schema evolution, parameterized `db.where`/`db.first`/`db.count`, ACID `db.transaction` (rollback on `Err` or `?`), strict `db.insert`/`db.upsert`, and validated RPC decoders. |
+| **External Interop (`v0.5`)** | Server `env.get`/`env.require`, typed HTTP `net.get`/`net.post` (+ `net.mock` in tests), `json.encode`/`json.decode`, and effect-tracked `extern fn ... from "./mod.mjs"` FFI across Server/Web/Mobile. |
+| **LSP, VS Code, HMR & Scaffolder (`v0.5`)** | Zero-dep `aether lsp` + `editors/vscode/` extension, live file-watching `aether dev` with SSE HMR + error overlay + `.env`, `aether new`, plus `Link`, `Textarea`, `Spinner`, layout tokens (`E0137`), and module aliases (`import ... as` / `import { ... }`). |
 | **Multi-File Modules (`v0.4`)** | Split apps cleanly with `import "./models.ae"`, diamond deduplication, cycle (`E0040`) & missing-file (`E0041`) checks, and exact per-file diagnostics. |
 | **Native SQLite + HMAC Auth (`v0.4`)** | Zero-dependency SQLite WAL storage (`node:sqlite`/`bun:sqlite` + JSON fallback) and real HMAC-SHA256 Bearer auth (`uses [secrets]`, `uses [auth.user]`, `uses [auth.admin]`) isolated per request via `AsyncLocalStorage`. |
 | **Stateful Components, `Slot()` & Router (`v0.4`)** | Any `view` can hold local `state`, `on_mount`, `fn` methods, and `Slot()` children; `route "/product/:id" -> View` + `ui.navigate`/`ui.back` compile to SPA History (Web) and stack navigation (Mobile). |
@@ -117,7 +120,9 @@ route "/" -> TodoApp
 | `aether outline <file> [--json]` | Emits a token-compact map of models, RPC paths, views, and effects | `~1ms` |
 | `aether test <file> [--json]` | Runs inline `test` blocks with isolated DB per test | `~1ms` |
 | `aether build <file> --target all --out dist` | Compiles Backend + Web + Mobile bundles | `~2ms` |
-| `aether dev <file> --port 3123` | Compiles and launches live full-stack Backend + Web server | `<50ms` |
+| `aether dev <file> --port 3123` | Live-reloading full-stack dev server (watcher + `.env` + SSE HMR) | `<50ms` |
+| `aether new <name> [--template ...]` | Scaffolds `fullstack`, `api`, or `minimal` project with `aether.json` | `<10ms` |
+| `aether lsp` | Zero-dependency Language Server Protocol over stdio (`editors/vscode/`) | `<2ms` |
 
 ---
 
@@ -127,7 +132,7 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite (35 Rust tests)
+# 2. Run the compiler test suite (64 Rust tests)
 cargo test
 
 # 3. Check, test, and run the included full-stack apps (Todo + Store)

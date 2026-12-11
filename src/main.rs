@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process;
 use std::time::Instant;
 
-use aether::{analyze_file, codegen::{build_program, test_runner, BuildTarget}};
+use aether::{analyze_file, codegen::{build_program_with_files, test_runner, BuildTarget}};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
@@ -37,7 +37,7 @@ fn main() {
         "new" => cmd_new(rest),
         "lsp" => run_lsp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.4.0");
+            println!("aether 0.5.0");
             0
         }
         other => {
@@ -51,7 +51,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.4.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.5.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -252,7 +252,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     }
 
-    match build_program(&res.program, target, &out_dir) {
+    match build_program_with_files(&res.program, &res.files, target, &out_dir) {
         Ok(artifacts) => {
             let ms = start.elapsed().as_millis();
             if json_mode {

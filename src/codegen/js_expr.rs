@@ -121,7 +121,7 @@ function __ae_dec_option(v, p, f) {
   if (v === null || v === undefined) return None;
   if (typeof v === "object" && v._tag === "None") return None;
   if (typeof v === "object" && v._tag === "Some") return some(f(v.value, p));
-  return __ae_fail(p, "expected Option (Some/None), got " + __ae_kind(v));
+  return some(f(v, p));
 }
 function __ae_dec_result(v, p, fo, fe) {
   if (v && typeof v === "object" && v._tag === "Ok") return ok(fo(v.value, p));
@@ -1274,6 +1274,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
         }
         ExprKind::Lambda { params, body } => {
             let mut inner_ctx = ctx.clone();
+            if inner_ctx.state_prefix == "snap" {
+                inner_ctx.state_prefix = "state".to_string();
+            }
             for p in params {
                 inner_ctx.state_vars.remove(p);
                 inner_ctx.derived_vars.remove(p);

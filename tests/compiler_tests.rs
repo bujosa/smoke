@@ -2171,7 +2171,7 @@ fn v05_rpc_arguments_are_decoded_and_validated_over_http() {
         ("Notes/list", r#"[1,2]"#, "body must be a JSON object"),
         ("Notes/tag", r#"{"args":["n1",["a"],"Urgent",null]}"#, "is not a variant of Level"),
         ("Notes/tag", r#"{"args":["n1","a","Low",null]}"#, "tags: expected List, got String"),
-        ("Notes/tag", r#"{"args":["n1",["a"],"Low",5]}"#, "meta: expected Option (Some/None), got Int"),
+        ("Notes/tag", r#"{"args":["n1",["a"],"Low",5]}"#, "meta: expected String, got Int"),
         ("Notes/tag", r#"{"args":[1.5,["a"],"Low",null]}"#, "id: expected String, got Float"),
     ] {
         let (status, body) = server.rpc(endpoint, payload);
@@ -2182,8 +2182,8 @@ fn v05_rpc_arguments_are_decoded_and_validated_over_http() {
     assert_eq!(status, 400, "{}", body);
     assert!(body.contains("Invalid JSON body"));
 
-    // Valid calls still work, with every Option wire form accepted.
-    for meta in ["null", r#"{"_tag":"None"}"#, r#"{"_tag":"Some","value":"m"}"#] {
+    // Valid calls still work, with every Option wire form (including plain JSON value) accepted.
+    for meta in ["null", r#"{"_tag":"None"}"#, r#"{"_tag":"Some","value":"m"}"#, r#""m""#] {
         let (status, body) = server.rpc(
             "Notes/tag",
             &format!(r#"{{"args":["n1",["a","b"],"High",{}]}}"#, meta),
@@ -3697,4 +3697,78 @@ fn process(x: Int) -> Int {
     let json = diagnostics_to_json(&res.file, &res.diagnostics);
     assert!(json.contains("Service name 'Math' shadows a JavaScript runtime global"));
     assert!(json.contains("Function name 'process' shadows a JavaScript runtime global"));
+}
+
+#[test]
+fn v05_json_decode_accepts_plain_option_values_and_rejects_wrong_types() {
+    let src = r#"
+model Profile {
+  id: String
+  nickname: Option<String>
+  age: Option<Int>
+}
+
+test "json.decode handles standard JSON Option fields and tagged Option values" {
+  let plain = json.decode("Profile", "\{\"id\":\"1\",\"nickname\":\"bob\",\"age\":30}")
+  assert plain.is_ok()
+  match plain {
+    Ok(p) => {
+      assert p.id == "1"
+      assert p.nickname == some("bob")
+      assert p.age == some(30)
+    }
+    Err(_) => { assert false }
+  }
+
+  let absent = json.decode("Profile", "\{\"id\":\"2\",\"nickname\":null}")
+  assert absent.is_ok()
+  match absent {
+    Ok(p) => {
+      assert p.nickname == None
+      assert p.age == None
+    }
+    Err(_) => { assert false }
+  }
+
+  let tagged = json.decode("Profile", "\{\"id\":\"3\",\"nickname\":\{\"_tag\":\"Some\",\"value\":\"alice\"},\"age\":\{\"_tag\":\"None\"}}")
+  assert tagged.is_ok()
+  match tagged {
+    Ok(p) => {
+      assert p.nickname == some("alice")
+      assert p.age == None
+    }
+    Err(_) => { assert false }
+  }
+
+  let bad_type = json.decode("Profile", "\{\"id\":\"4\",\"nickname\":123}")
+  assert bad_type.is_err()
+}
+"#;
+    let res = analyze("json_option_decode.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    let (ok, out) = test_runner::run_inline_tests(&res.program).expect("test runner failed");
+    assert!(ok, "Tests failed:\n{}", out);
+}
+
+#[test]
+fn v05_model_constraint_rejects_async_calls() {
+    let src = r#"
+fn slow_valid(x: Int) -> Bool uses [time] {
+  time.wait(1)
+  x > 0
+}
+
+model Item {
+  id: String
+  qty: Int where slow_valid(qty)
+}
+"#;
+    let res = analyze("async_constraint.ae", src);
+    v05_assert_code(&res, "E0304", 1);
+    let json = diagnostics_to_json(&res.file, &res.diagnostics);
+    assert!(
+        json.contains("model constraint"),
+        "Expected model constraint message, got: {}",
+        json
+    );
 }

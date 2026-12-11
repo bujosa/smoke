@@ -10,15 +10,19 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::analyze_file;
-use crate::codegen::{build_program, BuildTarget};
+use crate::ast::{Item, Program};
+use crate::checker::{effect_realm, EffectRealm};
+use crate::codegen::{build_program_with_files, BuildTarget};
 use crate::diagnostic::Diagnostic;
 use crate::json::Json;
+use crate::lsp::path_to_uri;
 use crate::span::FileMap;
 
 pub fn parse_dotenv(content: &str) -> Vec<(String, String)> {
@@ -72,13 +76,35 @@ pub fn ensure_dev_secret(out_dir: &Path) -> Result<String, String> {
             return Ok(trimmed);
         }
     }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let secret = format!("aether-dev-{:x}-{:x}-{:x}", nanos, pid, nanos ^ (pid as u128 * 0x9e3779b9));
+    let mut rnd = [0u8; 24];
+    let got_urandom = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut rnd))
+        .is_ok();
+    let secret = if got_urandom {
+        let mut hex = String::from("aether-dev-");
+        for b in rnd {
+            hex.push_str(&format!("{:02x}", b));
+        }
+        hex
+    } else {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        format!(
+            "aether-dev-{:x}-{:x}-{:x}",
+            nanos,
+            pid,
+            nanos ^ (pid as u128 * 0x9e3779b9)
+        )
+    };
     fs::write(&secret_path, &secret).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&secret_path, fs::Permissions::from_mode(0o600));
+    }
     Ok(secret)
 }
 
@@ -147,13 +173,27 @@ fn snapshot_mtimes(paths: &[PathBuf]) -> BTreeMap<PathBuf, Option<SystemTime>> {
     map
 }
 
-fn collect_watch_paths(files: &FileMap, dotenv_path: Option<&Path>, entry_path: &Path) -> Vec<PathBuf> {
+fn collect_watch_paths(
+    program: &Program,
+    files: &FileMap,
+    dotenv_path: Option<&Path>,
+    entry_path: &Path,
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for fe in &files.entries {
         if let Some(abs) = &fe.abs_path {
             paths.push(abs.clone());
         } else {
             paths.push(PathBuf::from(&fe.file.name));
+        }
+    }
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            if let Some(ext) = &f.extern_from {
+                if let Some(abs) = &ext.abs_path {
+                    paths.push(abs.clone());
+                }
+            }
         }
     }
     if let Some(env_p) = dotenv_path {
@@ -172,6 +212,71 @@ fn detect_runtime() -> &'static str {
     }
 }
 
+/// Compute a content fingerprint covering `server.mjs` plus all server-realm `extern`
+/// host modules so editing an external `.mjs` module triggers a backend restart.
+pub fn server_fingerprint(program: &Program, server_path: &Path) -> String {
+    let mut fp = fs::read_to_string(server_path).unwrap_or_default();
+    let server_dir = server_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let Some(ext) = &f.extern_from else {
+                continue;
+            };
+            let client_only = f.uses.iter().any(|e| {
+                matches!(
+                    effect_realm(&e.name),
+                    EffectRealm::ClientOnly | EffectRealm::MobileOnly
+                )
+            });
+            if client_only {
+                continue;
+            }
+            let target_path = server_dir.join("extern").join(&ext.out_rel);
+            let content = fs::read_to_string(&target_path)
+                .or_else(|_| {
+                    ext.abs_path
+                        .as_ref()
+                        .map(fs::read_to_string)
+                        .unwrap_or_else(|| Ok(String::new()))
+                })
+                .unwrap_or_default();
+            seen.insert(ext.out_rel.clone(), content);
+        }
+    }
+    for (rel, content) in seen {
+        fp.push_str("\n---EXTERN:");
+        fp.push_str(&rel);
+        fp.push_str("---\n");
+        fp.push_str(&content);
+    }
+    fp
+}
+
+/// Build the environment map for the dev server child process.
+/// Precedence: persistent dev secret (default) < `.env` variables < CLI `--port` and dev-hook vars.
+pub fn build_server_env(
+    port: &str,
+    hook_url: &str,
+    hmr_path: &Path,
+    secret: &str,
+    dotenv_vars: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("AETHER_AUTH_SECRET".to_string(), secret.to_string());
+    for (k, v) in dotenv_vars {
+        env.insert(k.clone(), v.clone());
+    }
+    // CLI --port and internal dev-hook variables always take precedence over .env
+    env.insert("PORT".to_string(), port.to_string());
+    env.insert("AETHER_DEV_HOOK".to_string(), hook_url.to_string());
+    env.insert(
+        "AETHER_HMR_PATH".to_string(),
+        hmr_path.to_string_lossy().to_string(),
+    );
+    env
+}
+
 fn spawn_server(
     runtime: &str,
     server_path: &Path,
@@ -182,13 +287,8 @@ fn spawn_server(
     dotenv_vars: &[(String, String)],
 ) -> Result<Child, String> {
     let mut cmd = Command::new(runtime);
-    cmd.arg(server_path)
-        .env("PORT", port)
-        .env("AETHER_DEV_HOOK", hook_url)
-        .env("AETHER_HMR_PATH", hmr_path)
-        .env("AETHER_AUTH_SECRET", secret)
-        .stdin(Stdio::piped());
-    for (k, v) in dotenv_vars {
+    cmd.arg(server_path).stdin(Stdio::piped());
+    for (k, v) in build_server_env(port, hook_url, hmr_path, secret, dotenv_vars) {
         cmd.env(k, v);
     }
     cmd.spawn()
@@ -229,10 +329,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
             return 1;
         }
     };
-    let hook_url = format!(
-        "file://{}",
-        hook_path.to_string_lossy().replace('\\', "/")
-    );
+    let hook_url = path_to_uri(&hook_path);
     let hmr_path = fs::canonicalize(&out_dir)
         .unwrap_or_else(|_| out_dir.clone())
         .join("hmr.json");
@@ -252,7 +349,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         return 1;
     }
 
-    if let Err(e) = build_program(&initial.program, BuildTarget::All, &out_dir) {
+    if let Err(e) = build_program_with_files(&initial.program, &initial.files, BuildTarget::All, &out_dir) {
         eprintln!("Build failed: {}", e);
         return 1;
     }
@@ -261,9 +358,10 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     let _ = write_hmr_state(&out_dir, build_id, true, Some(&initial.files), &[]);
 
     let server_path = out_dir.join("server").join("server.mjs");
-    let mut last_server_src = fs::read_to_string(&server_path).unwrap_or_default();
+    let mut last_server_fp = server_fingerprint(&initial.program, &server_path);
+    let mut pending_env_restart = false;
     let (mut dotenv_path, mut dotenv_vars) = load_dotenv_for(&entry_path);
-    let mut watched_paths = collect_watch_paths(&initial.files, dotenv_path.as_deref(), &entry_path);
+    let mut watched_paths = collect_watch_paths(&initial.program, &initial.files, dotenv_path.as_deref(), &entry_path);
     let mut last_mtimes = snapshot_mtimes(&watched_paths);
 
     let runtime = detect_runtime();
@@ -315,13 +413,15 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
 
         let rebuild_start = Instant::now();
         let (new_dotenv_path, new_dotenv_vars) = load_dotenv_for(&entry_path);
-        let env_changed = new_dotenv_vars != dotenv_vars;
+        if new_dotenv_vars != dotenv_vars {
+            pending_env_restart = true;
+        }
         dotenv_path = new_dotenv_path;
         dotenv_vars = new_dotenv_vars;
 
         match analyze_file(&entry_path) {
             Ok(res) => {
-                watched_paths = collect_watch_paths(&res.files, dotenv_path.as_deref(), &entry_path);
+                watched_paths = collect_watch_paths(&res.program, &res.files, dotenv_path.as_deref(), &entry_path);
                 last_mtimes = snapshot_mtimes(&watched_paths);
                 build_id += 1;
 
@@ -340,14 +440,15 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                     continue;
                 }
 
-                if let Err(e) = build_program(&res.program, BuildTarget::All, &out_dir) {
+                if let Err(e) = build_program_with_files(&res.program, &res.files, BuildTarget::All, &out_dir) {
                     eprintln!("[aether] Build failed: {}", e);
                     continue;
                 }
 
-                let new_server_src = fs::read_to_string(&server_path).unwrap_or_default();
-                let server_changed = new_server_src != last_server_src || env_changed || child.is_none();
-                last_server_src = new_server_src;
+                let new_server_fp = server_fingerprint(&res.program, &server_path);
+                let server_changed =
+                    new_server_fp != last_server_fp || pending_env_restart || child.is_none();
+                last_server_fp = new_server_fp;
 
                 let _ = write_hmr_state(&out_dir, build_id, true, Some(&res.files), &[]);
 
@@ -366,7 +467,10 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                         &secret,
                         &dotenv_vars,
                     ) {
-                        Ok(c) => child = Some(c),
+                        Ok(c) => {
+                            child = Some(c);
+                            pending_env_restart = false;
+                        }
                         Err(e) => eprintln!("{}", e),
                     }
                 } else {

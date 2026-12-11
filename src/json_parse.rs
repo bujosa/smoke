@@ -54,10 +54,14 @@ impl JsonVal {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 256;
+
 pub fn parse_json(input: &str) -> Result<JsonVal, String> {
     let mut p = Parser {
+        input,
         bytes: input.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     p.skip_ws();
     let val = p.parse_value()?;
@@ -69,8 +73,10 @@ pub fn parse_json(input: &str) -> Result<JsonVal, String> {
 }
 
 struct Parser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -173,12 +179,25 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else {
-                // Decode full UTF-8 scalar cleanly
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "Invalid UTF-8 in JSON string".to_string())?;
-                let ch = rest.chars().next().unwrap();
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                // Fast O(n) slice scan: self.input is already validated UTF-8, and '"', '\\', and
+                // control bytes (< 0x20) are single-byte ASCII so stopping at them always lands on
+                // a UTF-8 character boundary.
+                let chunk_start = self.pos;
+                while let Some(ch_b) = self.peek() {
+                    if ch_b == b'"' || ch_b == b'\\' {
+                        break;
+                    }
+                    if ch_b < 0x20 {
+                        return Err(format!(
+                            "Unescaped control byte 0x{:02X} in JSON string at offset {}",
+                            ch_b, self.pos
+                        ));
+                    }
+                    self.pos += 1;
+                }
+                if self.pos > chunk_start {
+                    out.push_str(&self.input[chunk_start..self.pos]);
+                }
             }
         }
         Err("Unterminated JSON string".to_string())
@@ -239,6 +258,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<JsonVal, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeds limit".to_string());
+        }
+        self.depth += 1;
+        let res = self.parse_array_inner();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_array_inner(&mut self) -> Result<JsonVal, String> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -263,6 +292,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<JsonVal, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeds limit".to_string());
+        }
+        self.depth += 1;
+        let res = self.parse_object_inner();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_object_inner(&mut self) -> Result<JsonVal, String> {
         self.pos += 1; // '{'
         let mut entries = Vec::new();
         self.skip_ws();

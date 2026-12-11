@@ -32,3 +32,9 @@ jobs:
           ./target/release/aether build apps/shop.ae --target all --out dist-shop
           node --check dist-shop/server/server.mjs
           node --check dist-shop/web/app.js
+          node --check editors/vscode/extension.js
+          for tmpl in fullstack api minimal; do
+            ./target/release/aether new "/tmp/ci-aether-$tmpl" --template "$tmpl"
+            ./target/release/aether check "/tmp/ci-aether-$tmpl/app.ae"
+            ./target/release/aether test "/tmp/ci-aether-$tmpl/app.ae"
+          done

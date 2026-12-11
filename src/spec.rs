@@ -1,74 +1,66 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r#"# Aether (.ae) v0.4 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r#"# Aether (.ae) v0.5 — AI-Agent Quick Reference
 
-Aether compiles `.ae` modules into:
-- Backend HTTP + Typed RPC Server (Node/Bun, native SQLite WAL via `node:sqlite`/`bun:sqlite` with JSON fallback, real HMAC-SHA256 Bearer token auth via `AsyncLocalStorage`)
-- Reactive Web App (HTML/CSS/JS with keyed VDOM patching, stateful component lifecycle, SPA History router, motion engine)
+Aether compiles modular `.ae` files into:
+- Backend HTTP + Typed RPC Server (Node/Bun, relational per-model SQLite WAL + auto schema evolution + ACID transactions + validated RPC decoders + HMAC-SHA256 Bearer auth)
+- Reactive Web App (HTML/CSS/JS with keyed VDOM, stateful components, SPA History router, localStorage, motion engine)
 - Mobile App (React Native / Expo `App.tsx` with top-level stateful components & stack router)
 
 ## Core Rules (Read First)
-1. Use `let` (immutable) and `let mut` (mutable) — NEVER `const` or `var`. Reassigning an immutable `let` is error `E0112`.
+1. Use `let` (immutable) and `let mut` (mutable) — NEVER `const` or `var` (`E0112` on immutable reassignment).
 2. Use `fn` — NEVER `function` or `def`.
-3. NO `async` or `await` keywords — Aether handles RPC/async automatically.
+3. NO `async` or `await` keywords — Aether infers async transitively across the call graph on every target (seeds: `time.wait`, `net.get`/`net.post`, `extern fn`, client RPCs). Async calls inside non-handler lambdas (`.map`/`.filter`) are rejected (`E0305` — use a `for` loop).
 4. Strict equality is `==` and `!=` — NEVER `===` or `!==`.
-5. NO `null` or `undefined` — use `Option<T>` (`some(x)` / `None`) and `Result<T, E>` (`ok(x)` / `err(msg)`).
+5. NO `null` or `undefined` — use `Option<T>` (`some(x)` / `None` / `none`) and `Result<T, E>` (`ok(x)` / `err(msg)`).
 6. Use `.` (NEVER `::`) for enum variants: `OrderStatus.Confirmed`, `OrderStatus.Cancelled("reason")`.
-7. `match` works in BOTH expressions AND `render {}` blocks, and is exhaustively checked (`E0120`): cover all enum variants, `Ok`/`Err`, `Some`/`None`, or add `_ => ...`. `if let Some(x) = opt { ... } else { ... }` works in both expressions and `render {}`.
-8. Propagate errors with `?` + `.ok_or("msg")`: `let prod = db.find("Product", id).ok_or("Not found")?`. Legal only in functions returning `Result` or `Option` (never inside lambdas).
+7. `match` works in expressions AND `render {}` and is exhaustively checked (`E0120`). `if let Some(x) = opt { ... } else { ... }` works in both expressions and `render {}`.
+8. Propagate errors with `?` + `.ok_or("msg")`: legal in functions returning `Result`/`Option` AND inside `db.transaction(() => { ... })` callbacks (where `?` or `err(...)` rolls back atomically!).
 9. Explicit effects via `uses [...]`:
-   - Server-only (`service` / server `fn`, stripped from client bundles): `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `auth.user`, `auth.admin`
-   - Client-only (`view`): `ui`, `storage.local`
+   - Server-only (`service` / server `fn`, stripped from clients): `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `auth.user`, `auth.admin`, `server.<custom>`
+   - Client-only (`view`): `ui`, `storage.local`, `client.<custom>`
    - Mobile-only (`view`): `device.camera`, `device.gps`, `device.haptics`, `device.push`, `device.biometrics`
-   - Universal: `net`, `time`, `rand`, `log`
-   - Calling `auth.issue_token(id, role)` or `auth.verify_token(tok)` requires `uses [secrets]` (server-only).
-   - Declaring `uses [auth.user]` or `uses [auth.admin]` on a `service` method automatically enforces HMAC-SHA256 Bearer auth (`401`/`403`) on HTTP RPC AND inside inline tests.
-   - Calling any `Service.method(...)` from a `view` requires `net` on BOTH the enclosing `view` AND any view-local `fn`. `on_mount` inherits the view's effects.
-   - NEVER call `db.*` or `auth.issue_token` inside a `view`; always go through a `service`.
-   - Inside a `view`, never shadow a `state` or `derived` variable name with a param, `let`, `for`, lambda, or `match` binding (`E0109`).
+   - Universal: `net`, `time`, `rand`, `log`, `shared.<custom>`
+   - `uses [auth.user]` / `uses [auth.admin]` on a `service` method automatically enforces Bearer HMAC-SHA256 auth (`401`/`403`) on HTTP RPC and inline tests.
+   - `uses [secrets]` is required for `auth.issue_token` / `auth.verify_token` (server-only).
+   - Never shadow a view's `state` or `derived` name (`E0109`), and never name top-level items after JS globals like `Math` or `process` (`E0036`).
 
 ## Top-Level Declarations
-- `import "./relative/file.ae"` — Multi-file module loading with diamond deduplication, cycle checks (`E0040`), missing-file checks (`E0041`), and exact per-file diagnostics.
-- `enum Name { VariantA, VariantB, VariantC(PayloadType) }`
-  Unit variants serialize as strings (`"VariantA"`); `Name.values()` returns all unit variants (ideal for `Select`). Payload variants carry 1 positional value.
-- `model Name { field: Type [where expr] [= default] }` (newline-separated fields)
-  Built-in types: `String`, `Int`, `Float`, `Bool`, `Void`, `List<T>`, `Option<T>`, `Result<T, E>`, `Map<K, V>`, `Id<T>`, `Action`, `Action<T>`.
-- `fn name(a: Type) -> RetType [uses [...]] [requires expr] { ... }` (shared pure logic or server-only helper; last expr is returned)
-- `service Name { fn method(...) -> RetType uses [...] [requires expr] { ... } }`
-  Auto-exposed at `POST /_aether/rpc/Name/method`. Returning `Result<T, String>` turns failed `requires` or failed auth into `Err(...)`.
-- `view ComponentName(prop: Type, on_action: Action) uses [ui] { state ...; derived ...; on_mount { ... }; fn ...; render { ... Slot() ... } }`
-  ANY view can declare local `state`, `derived`, `on_mount`, `fn` methods, and `Slot()` to render passed children blocks! Call with named props + optional `key`: `ReviewComposer(product_id: p.id, on_posted: reload, key: p.id)`.
-- `route "/" -> HomeView` / `route "/product/:id" -> ProductPage`
-  Dynamic `:param` segments are extracted as `String` props and validated against the target view's parameters (`E0132`). Navigate with `ui.navigate("/product/{id}")` and `ui.back()`.
-- `test "description" { assert cond }` (runs with isolated `:memory:` SQLite DB and cleared auth per test; use `auth.act_as(id, role)` / `auth.clear()` to test protected endpoints).
+- `import "./models.ae"` (glob), `import "./models.ae" as m` (`m.Product`, `m.Svc.method()`), `import { Product, Cart as C } from "./models.ae"` (selective; `E0040` cycle, `E0041` missing, `E0042` unknown export, `E0045` alias collision).
+- `enum Name { UnitA, PayloadB(Type) }` — `Name.values()` lists unit variants.
+- `model Name { id: String; field: Type [where expr] [= default] }` — models persisted with `db.*` must declare `id: String` (`E0116`); RPC arguments are decoded and `where`-validated automatically.
+- `fn name(a: Type) -> RetType [uses [...]] [requires expr] { ... }` — supports named arguments in any order.
+- `extern fn name(a: Type) -> RetType from "./mod.mjs" uses [server.x | client.x | shared.x]` — effect-tracked JS/TS FFI (always awaited; `E0308` mixed realms, `E0043` unsafe path).
+- `service Name { fn method(...) -> RetType uses [...] [requires expr] { ... } }` — auto-exposed at `POST /_aether/rpc/Name/method` (GET returns `405`).
+- `view Name(prop: Type, on_act: Action) uses [ui] { state ...; derived ...; on_mount { ... }; fn ...; render { ... Slot() ... } }` — any view may hold local state and accept children via `Slot()`.
+- `route "/" -> Home` / `route "/product/:id" -> ProductPage` — dynamic `:param` validated against view params (`E0132`).
+- `test "description" { assert cond }` — isolated `:memory:` SQLite, cleared auth, and strict `net.mock` per test.
 
-## Gradual Type Checker & Built-ins
-Aether validates types (`E0111`), model fields + `.with()` (`E0110`), mutability (`E0112`), `Bool` conditions (`E0113`), method names (`E0114`), `db` table names (`E0115`), UI tags/props (`E0130`/`E0131`/`E0134`/`E0136`), routes (`E0132`), and `Option?` in `Result` fns (`E0403`).
-- Globals: `ok(v)`, `err(e)`, `some(v)`, `None`, `len(x)`, `uid()`, `now()`, `print(x)`, `floor(x)`, `ceil(x)`, `round(x)`, `min(a, b)`, `max(a, b)`, `abs(x)`
-- Result/Option methods: `.is_ok()`, `.is_err()`, `.is_some()`, `.is_none()`, `.unwrap()`, `.ok_or(err_msg)`
-- String methods: `.len()`, `.trim()`, `.toLowerCase()`, `.toUpperCase()`, `.includes(sub)`, `.startsWith(p)`, `.endsWith(s)`, `.slice(...)`, `.split(sep)`, `.replace(...)`
-- List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.sorted((a, b) => Int)`, `.some((x) => ...)`, `.find((x) => ...)`, `.includes(x)`, `.join(sep)`, `list[0]`
-- Record update: `record.with(field1: val1, field2: val2)`
-- Client UI helpers (`uses [ui]`): `ui.navigate(path)`, `ui.back()`, `ui.set_token(tok)`, `ui.clear_token()`, `ui.get_token()`, `ui.focus(control_id)`, `ui.toast(msg)`, `ui.celebrate()`, `ui.pulse(control_id)`, `ui.burst(control_id, "+1")`
-- Client storage (`uses [storage.local]`): `storage.get(key) -> String`, `storage.set(key, val)`, `storage.remove(key)`
-- Auth (`uses [secrets]` / `uses [auth.user]` / `uses [auth.admin]`): `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.user`, `auth.admin`, `auth.act_as(id, role)`, `auth.clear()`
-- Async timer (`uses [time]`): `time.wait(ms)`
+## Backend `db`, `env`, `net`, `json` & `auth` APIs
+- **Relational SQLite `db`** (`db.read` / `db.write`, one table per model + auto `ALTER TABLE ADD COLUMN`):
+  - Read (`db.read`): `db.all("M")`, `db.find("M", id) -> Option<M>`, `db.where("M", field: val, ...) -> List<M>`, `db.first("M", field: val, ...) -> Option<M>`, `db.count("M" [, field: val]) -> Int` (`E0117`–`E0119` static filter checks).
+  - Write (`db.write`): `db.insert("M", rec)` (strict on duplicate id), `db.upsert("M", rec)`, `db.update("M", id, rec)`, `db.delete("M", id) -> Bool`.
+  - ACID Transaction (`db.write`): `db.transaction(() => { ... ok(v) }) -> Result<T, E>` (`BEGIN IMMEDIATE`, nested `SAVEPOINT`s, rolls back on `err(...)` or `?`; callback must return `Result` `E0405` and be synchronous `E0306`).
+- **Env (`uses [env]`, server-only):** `env.get(key) -> Option<String>`, `env.require(key) -> Result<String, String>`, `env.set(key, val)` (test-only `E0307`).
+- **HTTP Client (`uses [net]`):** `net.get(url [, headers, auth, timeout_ms]) -> Result<String, String>`, `net.post(url, body [, headers, auth, content_type, timeout_ms]) -> Result<String, String>`, `net.mock(pattern, status, body)` (test-only `E0307`).
+- **JSON:** `json.encode(x) -> String`, `json.decode("Model", text) -> Result<Model, String>`.
+- **Auth:** `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.user`, `auth.admin`, `auth.act_as(id, role)`, `auth.clear()`.
+- **Globals & Built-ins:** `ok`, `err`, `some`, `None`/`none`, `len`, `uid()` (64-bit hex), `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `record.with(...)`, `time.wait(ms)`.
 
-## Backend `db` API (`db.read` / `db.write` — SQLite WAL + JSON Fallback)
-- Read: `db.all("Model") -> List<Model>`, `db.find("Model", id) -> Option<Model>`, `db.count("Model") -> Int`
-- Write: `db.insert("Model", record)`, `db.update("Model", id, record)`, `db.delete("Model", id) -> Bool`
+## Declarative UI Primitives & Layout Tokens
+- Layout (+ typed tokens `width: "auto"|"full"|"sm"|"md"|"lg"`, `grow: Bool`, `radius: "none"|"sm"|"md"|"lg"|"full"`, `tone`, `hide_on: "mobile"|"desktop"`, checked by `E0137`):
+  `Page(title, theme: "focus"|"store"|"dark")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider()`, `Slot()`
+- Display & Navigation: `Link(to, label, variant: "default"|"muted"|"button")`, `Spinner(label, size: "sm"|"md"|"lg")`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
+- Controls: `Input`, `Textarea(value: bind s, rows, max_length, placeholder, label, on_submit)`, `Select`, `Button`, `Checkbox`
+- Client helpers (`uses [ui]` / `uses [storage.local]`): `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get`, `storage.set`, `storage.remove`
 
-## Declarative UI Components (validated statically inside `render { ... }`)
-- Layout: `Page(title, theme: "focus"|"store"|"dark")`, `Column(gap, padding)`, `Grid(columns, gap, padding)`, `Split(gap, padding)`, `Row(gap, align, justify, compact: "wrap"|"stack"|"keep")`, `Card(padding, variant: "default"|"elevated"|"list"|"item"|"product", key)`, `Divider()`, `Slot()`
-- Display: `Image(src, alt, height, on_click)`, `Price(cents, size: "lg"|"md"|"sm")`, `SpecRow(label, value)`, `Heading(text)`, `Subheading(text)`, `Text(text, strike, muted)`, `Badge(text, tone, control_id)`, `Stat(label, value, tone)`, `ProgressBar(value, max, label)`, `Banner(tone, text) { ... }`, `EmptyState(title, subtitle) { ... }`
-- Overlays: `Splash(title, subtitle, badge, visible) { ... }`, `Modal(open, title, subtitle, on_close) { ... }`
-- Controls: `Input(value: bind s, placeholder, label, disabled, control_id, grow, on_submit, on_cancel)`, `Select(value: bind s, options, label, disabled, control_id, on_cancel)`, `Button(label, variant, size, active, disabled, control_id, on_click, on_cancel)`, `Checkbox(checked, label, disabled, control_id, on_change)`
-- Control Flow in `render {}`: `if`, `if let`, `match` (exhaustive), `for x in list { ... }`
-
-## CLI Workflow for Agents
-1. `aether check app.ae --json`  — Type, exhaustiveness, UI, route, effect & boundary check with `suggested_fixes`
-2. `aether fix app.ae --json`    — Auto-apply deterministic compiler fixes
-3. `aether test app.ae --json`   — Run inline `test` blocks with isolated `:memory:` SQLite DBs
-4. `aether outline app.ae --json`— Compact symbol/enum/component/RPC map
-5. `aether build app.ae --target all --out dist` — Emit Backend + Web + Mobile
+## CLI Workflow
+1. `aether new <name> [--template fullstack|api|minimal]` — Scaffold ready-to-run project with `aether.json` & `AGENTS.md`
+2. `aether check app.ae --json`   — Multi-file check with exact spans & `suggested_fixes`
+3. `aether fix app.ae --json`     — Multi-file deterministic auto-fix
+4. `aether outline app.ae --json` — Compact cross-file symbol/RPC map
+5. `aether test app.ae --json`    — Inline tests on isolated `:memory:` SQLite
+6. `aether dev app.ae --port 3000`— Live file watcher + `.env` + SSE browser hot-reload & error overlay
+7. `aether lsp`                   — Stdio Language Server Protocol (for VS Code / Cursor / Zed)
+8. `aether build app.ae --target all --out dist` — Emit Backend + Web + Mobile
 "#;

@@ -870,12 +870,13 @@ const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let data = "";
+    const chunks = [];
     let size = 0;
     let aborted = false;
     req.on("data", (chunk) => {
       if (aborted) return;
-      size += chunk.length;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      size += buf.length;
       if (size > MAX_BODY_BYTES) {
         aborted = true;
         const err = new Error("Payload too large");
@@ -884,9 +885,9 @@ function readBody(req) {
         req.destroy();
         return;
       }
-      data += chunk;
+      chunks.push(buf);
     });
-    req.on("end", () => { if (!aborted) resolve(data); });
+    req.on("end", () => { if (!aborted) resolve(Buffer.concat(chunks).toString("utf8")); });
     req.on("error", (e) => { if (!aborted) reject(e); });
   });
 }

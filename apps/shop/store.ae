@@ -1,4 +1,4 @@
-// Aether Store v0.4 — Backend Service (SQLite WAL + HMAC-SHA256 Token Auth) & Tests
+// Aether Store v0.5 — Backend Service (Relational SQLite + ACID Transactions + HMAC Auth) & Tests
 
 import "./models.ae"
 
@@ -42,14 +42,12 @@ service Store {
   }
 
   fn reviews(product_id: String) -> Result<List<Review>, String> uses [db.read, db.write, net] {
-    let existing = db.all("Review")
-    if len(existing) == 0 {
+    if db.count("Review") == 0 {
       for r in default_reviews() {
         db.insert("Review", r)
       }
     }
-    let list = db.all("Review")
-      .filter((r) => r.product_id == product_id)
+    let list = db.where("Review", product_id: product_id)
       .sorted((a, b) => b.created_at - a.created_at)
     ok(list)
   }
@@ -111,44 +109,50 @@ service Store {
     }
 
     let consolidated = merge_cart_items(items)?
-    let mut verified_items: List<CartItem> = []
-    let mut summary_text = ""
-    for req in consolidated {
-      let line = verify_line(req)?
-      verified_items.push(line)
-      if len(summary_text) > 0 {
-        summary_text = "{summary_text}, {line.qty}× {line.name}"
-      } else {
-        summary_text = "{line.qty}× {line.name}"
+    db.transaction(() => {
+      let mut verified_items: List<CartItem> = []
+      let mut summary_text = ""
+      for req in consolidated {
+        let line = verify_line(req)?
+        verified_items.push(line)
+        if len(summary_text) > 0 {
+          summary_text = "{summary_text}, {line.qty}× {line.name}"
+        } else {
+          summary_text = "{line.qty}× {line.name}"
+        }
       }
-    }
 
-    for line in verified_items {
-      let prod = db.find("Product", line.product_id).ok_or("Producto no encontrado: {line.name}")?
-      db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
-    }
+      for line in verified_items {
+        let prod = db.find("Product", line.product_id).ok_or("Producto no encontrado: {line.name}")?
+        db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
+      }
 
-    let totals = calc_totals(verified_items, coupon_code)
-    let order = Order(
-      id: safe_id,
-      customer_name: customer_name.trim(),
-      customer_email: customer_email.trim().toLowerCase(),
-      items_summary: summary_text,
-      subtotal_cents: totals.subtotal_cents,
-      discount_cents: totals.discount_cents,
-      shipping_cents: totals.shipping_cents,
-      total_cents: totals.total_cents,
-      coupon_code: coupon_code.trim().toUpperCase(),
-      status: OrderStatus.Confirmed,
-      created_at: now()
-    )
-    db.insert("Order", order)
-    ok(order)
+      let totals = calc_totals(verified_items, coupon_code)
+      let order = Order(
+        id: safe_id,
+        customer_name: customer_name.trim(),
+        customer_email: customer_email.trim().toLowerCase(),
+        items_summary: summary_text,
+        subtotal_cents: totals.subtotal_cents,
+        discount_cents: totals.discount_cents,
+        shipping_cents: totals.shipping_cents,
+        total_cents: totals.total_cents,
+        coupon_code: coupon_code.trim().toUpperCase(),
+        status: OrderStatus.Confirmed,
+        created_at: now()
+      )
+      db.insert("Order", order)
+      ok(order)
+    })
   }
 
-  // Issues a real HMAC-SHA256 signed Bearer token (server-only via uses [secrets])
-  fn admin_login(pin: String) -> Result<String, String> uses [secrets, net] {
-    if pin.trim() != "aether-admin" {
+  // Issues a real HMAC-SHA256 signed Bearer token (reads optional AETHER_ADMIN_PIN via uses [env])
+  fn admin_login(pin: String) -> Result<String, String> uses [secrets, env, net] {
+    let expected_pin = match env.get("AETHER_ADMIN_PIN") {
+      Some(v) => v
+      None => "aether-admin"
+    }
+    if pin.trim() != expected_pin {
       return err("PIN de administrador incorrecto.")
     }
     ok(auth.issue_token("admin-demo", "admin"))
@@ -156,13 +160,12 @@ service Store {
 
   // Protected endpoint: enforced automatically by the server RPC layer (401/403) via uses [auth.admin]
   fn restock_demo() -> Result<List<Product>, String> uses [db.read, db.write, auth.admin, net] {
-    for p in default_products() {
-      match db.find("Product", p.id) {
-        Some(_) => db.update("Product", p.id, p)
-        None => db.insert("Product", p)
+    db.transaction(() => {
+      for p in default_products() {
+        db.upsert("Product", p)
       }
-    }
-    ok(db.all("Product"))
+      ok(db.all("Product"))
+    })
   }
 }
 
@@ -347,4 +350,15 @@ test "restock_demo exige rol auth.admin y admin_login emite token HMAC-SHA256 v�
   auth.act_as("admin-demo", "admin")
   let refreshed = Store.restock_demo().unwrap()
   assert len(refreshed) == 6
+}
+
+test "v0.5: db.where filtra reseñas en SQL y env.get configura PIN admin" {
+  Store.catalog()
+  let audio_revs = Store.reviews("p-audio-1").unwrap()
+  assert len(audio_revs) == 2
+  assert db.count("Review", product_id: "p-audio-1") == 2
+
+  env.set("AETHER_ADMIN_PIN", "custom-v05-pin")
+  assert Store.admin_login("aether-admin").is_err()
+  assert Store.admin_login("custom-v05-pin").is_ok()
 }

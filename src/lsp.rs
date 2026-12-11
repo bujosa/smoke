@@ -22,7 +22,9 @@ use crate::symbols::{ident_at_offset, SymbolIndex};
 pub struct LspServer {
     workspace_root: Option<PathBuf>,
     overlays: HashMap<PathBuf, String>,
-    published_uris: HashSet<String>,
+    /// Per-entry set of URIs that have had diagnostics published, so analyzing one
+    /// entry never wipes diagnostics owned by an unrelated entry in the same workspace.
+    published_uris: HashMap<PathBuf, HashSet<String>>,
     /// Cache last analysis per entry file for fast hover/definition/codeAction
     last_entry: Option<PathBuf>,
     last_files: Option<FileMap>,
@@ -42,7 +44,7 @@ impl LspServer {
         Self {
             workspace_root: None,
             overlays: HashMap::new(),
-            published_uris: HashSet::new(),
+            published_uris: HashMap::new(),
             last_entry: None,
             last_files: None,
             last_diagnostics: Vec::new(),
@@ -174,6 +176,21 @@ impl LspServer {
                         if canon.exists() {
                             return (self.reanalyze_and_publish(&canon), false);
                         }
+                        let closed_uri = path_to_uri(&canon);
+                        for uris in self.published_uris.values_mut() {
+                            uris.remove(&closed_uri);
+                            uris.remove(uri);
+                        }
+                        return (
+                            vec![rpc_notification(
+                                "textDocument/publishDiagnostics",
+                                Json::obj(vec![
+                                    ("uri", Json::s(uri)),
+                                    ("diagnostics", Json::Arr(Vec::new())),
+                                ]),
+                            )],
+                            false,
+                        );
                     }
                 }
                 (Vec::new(), false)
@@ -202,33 +219,62 @@ impl LspServer {
     }
 
     fn ensure_analyzed_for(&mut self, file_path: &Path) {
-        let entry = discover_entry_file(file_path, self.workspace_root.as_deref());
-        if self.last_entry.as_ref() == Some(&entry) && self.last_files.is_some() {
-            return;
+        if let Some(files) = &self.last_files {
+            if files
+                .entries
+                .iter()
+                .any(|e| e.abs_path.as_deref() == Some(file_path))
+            {
+                return;
+            }
         }
         let _ = self.reanalyze_and_publish(file_path);
     }
 
     fn reanalyze_and_publish(&mut self, changed_path: &Path) -> Vec<String> {
-        let entry = discover_entry_file(changed_path, self.workspace_root.as_deref());
+        let mut entry = discover_entry_file(changed_path, self.workspace_root.as_deref());
         let overlays_ref = &self.overlays;
         let analyzed = panic::catch_unwind(AssertUnwindSafe(|| {
             analyze_file_with_overlay(&entry, overlays_ref)
         }));
 
-        let Ok(Ok(out)) = analyzed else {
+        let Ok(Ok(mut out)) = analyzed else {
             return Vec::new();
         };
 
-        let mut by_uri: HashMap<String, Vec<Json>> = HashMap::new();
-        // Ensure every file in FileMap gets a publishDiagnostics notification (clearing fixed errors)
-        for fe in &out.files.entries {
-            if let Some(abs) = &fe.abs_path {
-                by_uri.entry(path_to_uri(abs)).or_default();
+        // If `aether.json` or reverse-import pointed at an entry that doesn't actually
+        // include `changed_path` (e.g. a sibling standalone `.ae` app), analyze `changed_path`
+        // directly so its own diagnostics, hover, and definitions still work.
+        let contains_changed = out
+            .files
+            .entries
+            .iter()
+            .any(|e| e.abs_path.as_deref() == Some(changed_path));
+        if !contains_changed && entry != changed_path {
+            let fallback = panic::catch_unwind(AssertUnwindSafe(|| {
+                analyze_file_with_overlay(changed_path, overlays_ref)
+            }));
+            if let Ok(Ok(fb_out)) = fallback {
+                entry = changed_path.to_path_buf();
+                out = fb_out;
             }
         }
-        for prev_uri in &self.published_uris {
-            by_uri.entry(prev_uri.clone()).or_default();
+
+        let mut by_uri: HashMap<String, Vec<Json>> = HashMap::new();
+        let mut current_uris: HashSet<String> = HashSet::new();
+        // Ensure every file in this entry's FileMap gets a publishDiagnostics notification
+        for fe in &out.files.entries {
+            if let Some(abs) = &fe.abs_path {
+                let u = path_to_uri(abs);
+                current_uris.insert(u.clone());
+                by_uri.entry(u).or_default();
+            }
+        }
+        // Only clear stale URIs previously published by THIS entry (never other entries)
+        if let Some(prev_uris) = self.published_uris.get(&entry) {
+            for prev_uri in prev_uris {
+                by_uri.entry(prev_uri.clone()).or_default();
+            }
         }
 
         for diag in &out.diagnostics {
@@ -238,6 +284,7 @@ impl LspServer {
                 .as_ref()
                 .map(|p| path_to_uri(p))
                 .unwrap_or_else(|| path_to_uri(Path::new(&fe.file.name)));
+            current_uris.insert(uri.clone());
             let (sl, sc) = fe.file.utf16_line_col(local.start);
             let (el, ec) = fe.file.utf16_line_col(local.end.max(local.start));
             let sev = match diag.severity {
@@ -257,7 +304,7 @@ impl LspServer {
             ]));
         }
 
-        self.published_uris = by_uri.keys().cloned().collect();
+        self.published_uris.insert(entry.clone(), current_uris);
         self.last_symbols = SymbolIndex::build(&out.program, &out.files);
         self.last_diagnostics = out.diagnostics;
         self.last_files = Some(out.files);
@@ -581,11 +628,10 @@ pub fn path_to_uri(path: &Path) -> String {
     }
     for b in raw.bytes() {
         match b {
-            b' ' => encoded.push_str("%20"),
-            b'#' => encoded.push_str("%23"),
-            b'?' => encoded.push_str("%3F"),
-            b'%' => encoded.push_str("%25"),
-            _ => encoded.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                encoded.push(b as char)
+            }
+            other => encoded.push_str(&format!("%{:02X}", other)),
         }
     }
     encoded
@@ -617,6 +663,7 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 
 pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
     let mut content_length: Option<usize> = None;
+    let mut saw_header = false;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line)?;
@@ -625,8 +672,12 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
-            break;
+            if saw_header {
+                break;
+            }
+            continue;
         }
+        saw_header = true;
         if let Some((name, val)) = trimmed.split_once(':') {
             if name.trim().eq_ignore_ascii_case("Content-Length") {
                 if let Ok(len) = val.trim().parse::<usize>() {
@@ -636,7 +687,10 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>
         }
     }
     let Some(len) = content_length else {
-        return Ok(None);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Missing Content-Length header",
+        ));
     };
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
@@ -678,6 +732,7 @@ pub fn run_lsp_stdio() -> i32 {
                 }
             }
             Ok(None) => return 0,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
             Err(_) => return 1,
         }
     }

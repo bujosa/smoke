@@ -1,6 +1,18 @@
-// Aether Store v0.4 — Composable Components (Stateful Views + Slot() Children)
+// Aether Store v0.5 — Composable Components (Selective Imports, Stateful Views, Slot(), Link, Textarea)
 
-import "./models.ae"
+import {
+  Product,
+  Review,
+  CartItem,
+  CartTotals,
+  Order,
+  badge_tone,
+  format_rating,
+  stars_text,
+  parse_rating_str,
+  status_label,
+  status_tone
+} from "./models.ae"
 import "./store.ae"
 
 // Wrapper component using Slot() children composition
@@ -58,7 +70,7 @@ view ReviewComposer(product_id: String, on_posted: Action) uses [ui, net] {
           Input(value: bind author, placeholder: "Tu nombre", label: "Autor de la reseña", control_id: "review-author", grow: true)
           Select(value: bind rating, options: ["5", "4", "3", "2", "1"], label: "Estrellas", control_id: "review-rating")
         }
-        Input(value: bind comment, placeholder: "¿Qué te pareció el producto?", label: "Comentario", control_id: "review-comment", grow: true, on_submit: submit)
+        Textarea(value: bind comment, rows: 3, max_length: 400, placeholder: "¿Qué te pareció el producto?", label: "Comentario", control_id: "review-comment", on_submit: submit)
         if error_msg != "" {
           Banner(tone: "error", text: error_msg)
         }
@@ -75,7 +87,7 @@ view ReviewComposer(product_id: String, on_posted: Action) uses [ui, net] {
   }
 }
 
-view ProductCard(product: Product, disabled: Bool, on_detail: Action, on_page: Action, on_add: Action) uses [ui] {
+view ProductCard(product: Product, disabled: Bool, on_detail: Action, on_add: Action) uses [ui] {
   render {
     Card(padding: 14, variant: "product") {
       Column(gap: 10, padding: 0) {
@@ -110,12 +122,11 @@ view ProductCard(product: Product, disabled: Bool, on_detail: Action, on_page: A
               control_id: "detail-{product.id}",
               on_click: on_detail
             )
-            Button(
+            Link(
+              to: "/product/{product.id}",
               label: "↗",
-              variant: "ghost",
-              size: "sm",
-              control_id: "page-{product.id}",
-              on_click: on_page
+              variant: "muted",
+              control_id: "page-{product.id}"
             )
             Button(
               label: if product.stock == 0 { "Agotado" } else { "+ Agregar" },

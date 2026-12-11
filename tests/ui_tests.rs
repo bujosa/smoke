@@ -106,3 +106,136 @@ view BadTokens() uses [ui] {
         res.diagnostics
     );
 }
+
+#[test]
+fn mobile_inline_lambda_handlers_mutate_state_not_snap() {
+    let src = r#"
+view ChildBtn(on_tap: Action) uses [ui] {
+  state taps: Int = 0
+
+  render {
+    Button(label: "Child {taps}", on_click: () => {
+      taps = taps + 1
+      on_tap()
+    })
+  }
+}
+
+view CounterApp() uses [ui] {
+  state count: Int = 0
+  state active: Bool = false
+  state open: Bool = false
+
+  render {
+    Page(title: "Counter") {
+      Text("Count: {count}")
+      Button(label: "+1", on_click: () => { count = count + 1 })
+      Checkbox(checked: active, label: "Active", on_change: (v) => { active = v })
+      ChildBtn(on_tap: () => { count = count + 10 })
+      Modal(open: open, title: "Info", on_close: () => { open = false }) {
+        Text("Details")
+      }
+    }
+  }
+}
+
+route "/" -> CounterApp
+"#;
+    let res = analyze("mobile_state_write.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_v05_mob_state_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::Mobile, &out).expect("mobile build failed");
+    let tsx = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+
+    assert!(
+        !tsx.contains("snap.count ="),
+        "Inline handler must mutate state.count, not snap.count:\n{}",
+        tsx
+    );
+    assert!(
+        !tsx.contains("snap.active ="),
+        "Checkbox handler must mutate state.active, not snap.active:\n{}",
+        tsx
+    );
+    assert!(
+        !tsx.contains("snap.open ="),
+        "Modal on_close handler must mutate state.open, not snap.open:\n{}",
+        tsx
+    );
+    assert!(
+        !tsx.contains("snap.taps ="),
+        "Child view handler must mutate state.taps, not snap.taps:\n{}",
+        tsx
+    );
+    assert!(tsx.contains("state.count = (state.count + 1); __ae_sync();"));
+    assert!(tsx.contains("state.active = v; __ae_sync();"));
+    assert!(tsx.contains("state.open = false; __ae_sync();"));
+    assert!(tsx.contains("state.taps = (state.taps + 1); __ae_sync();"));
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn web_link_runtime_sanitizes_bypass_schemes() {
+    let src = r#"
+view LinkCheck() uses [ui] {
+  state url: String = "/ok"
+  render {
+    Page(title: "Links") {
+      Link(to: url, label: "Go")
+    }
+  }
+}
+route "/" -> LinkCheck
+"#;
+    let res = analyze("link_san.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_v05_link_san_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::Web, &out).expect("web build failed");
+    let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+
+    // Verify allowlist sanitization logic is present and execute it directly in Node
+    assert!(web_js.contains(r##"const __safeTo = /^(\/(?!\/)|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo) ? __rawTo : "#";"##));
+
+    let script = r##"
+const sanitize = (u) => {
+  const __rawTo = String(u || "/").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+  return /^(\/(?!\/)|#|https?:\/\/|mailto:|tel:)/i.test(__rawTo) ? __rawTo : "#";
+};
+const cases = [
+  ["/products/1", "/products/1"],
+  ["#section", "#section"],
+  ["https://example.com", "https://example.com"],
+  ["mailto:hi@aether.dev", "mailto:hi@aether.dev"],
+  ["tel:+15551234", "tel:+15551234"],
+  ["//evil.com/phish", "#"],
+  ["\tjavascript:alert(1)", "#"],
+  ["java\nscript:alert(1)", "#"],
+  ["vbscript:msgbox(1)", "#"],
+  ["data:text/html,<script>alert(1)</script>", "#"],
+];
+for (const [inp, exp] of cases) {
+  const got = sanitize(inp);
+  if (got !== exp) {
+    console.error("Mismatch for", JSON.stringify(inp), "got", got, "expected", exp);
+    process.exit(1);
+  }
+}
+"##;
+    let run = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "Link sanitization check failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&out);
+}

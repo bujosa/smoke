@@ -16,10 +16,20 @@ class AetherLspClient {
   start() {
     this.proc = spawn(this.binaryPath, ["lsp"], {
       cwd: this.workspaceRoot || undefined,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "ignore"],
     });
     this.proc.stdout.on("data", (chunk) => this.onData(chunk));
+    this.proc.stdin.on("error", () => {});
+    this.proc.on("error", (err) => {
+      this.proc = null;
+      for (const { resolve } of this.pending.values()) resolve(null);
+      this.pending.clear();
+      vscode.window.showErrorMessage(
+        `Aether LSP failed to start ('${this.binaryPath}'): ${err.message}. Set 'aether.binaryPath' in Settings.`
+      );
+    });
     this.proc.on("exit", () => {
+      this.proc = null;
       for (const { resolve } of this.pending.values()) resolve(null);
       this.pending.clear();
     });
@@ -28,8 +38,8 @@ class AetherLspClient {
       processId: process.pid,
       rootUri: this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot).toString() : null,
       capabilities: {},
-    }).then(() => {
-      this.notify("initialized", {});
+    }).then((res) => {
+      if (res) this.notify("initialized", {});
     });
   }
 
@@ -40,20 +50,33 @@ class AetherLspClient {
       this.proc.kill();
     } catch (_) {}
     this.proc = null;
+    for (const { resolve } of this.pending.values()) resolve(null);
+    this.pending.clear();
   }
 
   sendRaw(obj) {
-    if (!this.proc || !this.proc.stdin.writable) return;
+    if (!this.proc || !this.proc.stdin || !this.proc.stdin.writable) return false;
     const body = Buffer.from(JSON.stringify(obj), "utf8");
     const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "utf8");
-    this.proc.stdin.write(Buffer.concat([header, body]));
+    try {
+      this.proc.stdin.write(Buffer.concat([header, body]));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   request(method, params) {
+    if (!this.proc || !this.proc.stdin || !this.proc.stdin.writable) {
+      return Promise.resolve(null);
+    }
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.pending.set(id, { resolve });
-      this.sendRaw({ jsonrpc: "2.0", id, method, params });
+      if (!this.sendRaw({ jsonrpc: "2.0", id, method, params })) {
+        this.pending.delete(id);
+        resolve(null);
+      }
     });
   }
 

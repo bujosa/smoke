@@ -68,7 +68,7 @@ view HomePage() uses [ui, net] {
               Card(padding: 14, variant: "item", key: n.id) {
                 Row(gap: 10, align: "center", justify: "between") {
                   Row(gap: 8, align: "center") {
-                    Checkbox(checked: n.done, label: n.title, on_change: (_) => toggle_note(n.id))
+                    Checkbox(checked: n.done, label: "Toggle {n.title}", on_change: (_) => toggle_note(n.id))
                     Text(n.title, strike: n.done)
                   }
                   Link(to: "/note/{n.id}", label: "Open →", variant: "muted")

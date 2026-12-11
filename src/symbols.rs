@@ -197,6 +197,62 @@ impl SymbolIndex {
                 Item::Import(_) | Item::Route(_) | Item::Test(_) => {}
             }
         }
+        // Index module aliases (`import "./m.ae" as m`) and selective aliases (`import { A as B }`)
+        let module_of = |span: Span| -> Option<usize> {
+            program
+                .modules
+                .iter()
+                .position(|m| span.start >= m.span.start && span.start < m.span.end)
+        };
+        let mut by_module: HashMap<usize, Vec<(String, SymbolInfo)>> = HashMap::new();
+        for item in &program.items {
+            let (name, span) = match item {
+                Item::Model(m) => (m.name.as_str(), m.name_span),
+                Item::Enum(e) => (e.name.as_str(), e.name_span),
+                Item::Service(s) => (s.name.as_str(), s.name_span),
+                Item::View(v) => (v.name.as_str(), v.name_span),
+                Item::Fn(f) => (f.name.as_str(), f.name_span),
+                _ => continue,
+            };
+            if let (Some(mod_idx), Some(info)) = (module_of(span), idx.top_level.get(name).cloned())
+            {
+                by_module
+                    .entry(mod_idx)
+                    .or_default()
+                    .push((name.to_string(), info));
+            }
+        }
+        for module in &program.modules {
+            for imp in &module.imports {
+                let Some(target_idx) = imp.target else {
+                    continue;
+                };
+                let Some(target_syms) = by_module.get(&target_idx) else {
+                    continue;
+                };
+                if let Some(alias) = &imp.decl.alias {
+                    for (sym_name, info) in target_syms {
+                        idx.members
+                            .entry((alias.name.clone(), sym_name.clone()))
+                            .or_insert_with(|| info.clone());
+                    }
+                }
+                if let Some(names) = &imp.decl.names {
+                    for n in names {
+                        if let Some(local_alias) = &n.alias {
+                            if let Some((_, info)) =
+                                target_syms.iter().find(|(sn, _)| sn == &n.name)
+                            {
+                                idx.top_level
+                                    .entry(local_alias.name.clone())
+                                    .or_insert_with(|| info.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         idx
     }
 
@@ -210,6 +266,7 @@ impl SymbolIndex {
                     return Some(&fields[0]);
                 }
             }
+            return None;
         }
         self.top_level.get(ident)
     }
@@ -232,7 +289,18 @@ fn format_fn_sig(f: &FnDecl) -> String {
         let u: Vec<String> = f.uses.iter().map(|e| e.name.clone()).collect();
         format!(" uses [{}]", u.join(", "))
     };
-    format!("fn {}({}){}{}", f.name, params.join(", "), ret, uses)
+    if let Some(ext) = &f.extern_from {
+        format!(
+            "extern fn {}({}){} from \"{}\"{}",
+            f.name,
+            params.join(", "),
+            ret,
+            ext.path,
+            uses
+        )
+    } else {
+        format!("fn {}({}){}{}", f.name, params.join(", "), ret, uses)
+    }
 }
 
 fn loc_for(files: &FileMap, span: Span) -> SymbolLocation {
