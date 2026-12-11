@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.7)
+# Aether Language Specification (v0.8)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -29,7 +29,7 @@
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.7)
+## 2. Primitivas Full-Stack del Lenguaje (v0.8)
 
 ### `import` (Módulos multi-archivo con aliases e imports selectivos)
 ```aether
@@ -152,13 +152,19 @@ service Api {
 - **Bucles & stdlib `snake_case`:** `while cond {}`, `break`, `continue` (`E0406` fuera de bucles), `.is_empty()`, `.first()`, `.last()`, `.to_lower()`, `.to_upper()`, `.starts_with()`, `.ends_with()`, `.unwrap_or(def)`.
 - **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `aether test`).
 
+### Producción API, Claves Foráneas y Ergonomía (`v0.7.1` – `v0.8`)
+- **OpenAPI 3.1.0 + Explorer interactivo (`v0.8`):** todo servidor expone `GET /_aether/openapi.json` y `GET /_aether/docs` sin dependencias externas; disponibles también vía `aether openapi <file.ae> [--out]` y MCP `aether_openapi`, más diagnóstico local con `aether doctor [--json]`.
+- **Políticas declarativas (`v0.8`):** `@rate_limit <rpm>` (ventana deslizante por IP con `429` + `Retry-After`) y `@cache <ttl_secs>` (invalidación automática ante escrituras en `db`, cabecera `X-Aether-Cache: HIT|MISS`), más cabeceras de seguridad y logs JSON opcionales (`AETHER_LOG=json`).
+- **Integridad relacional & DB (`v0.7.2`):** `@ref(Model[, restrict|cascade|set_null])` en SQLite (`PRAGMA foreign_keys = ON`) y JSON fallback, junto a `db.exists`, `db.patch` y `db.delete_where`.
+- **Runtime universal y Webhooks (`v0.7.1`):** `log`, `rand`, `time.now`/`time.iso` en Server/Web/Mobile, rangos inclusivos (`..=`), `list.find` (`Option<T>`), `reduce`, `flat_map`, `sum`, `unique`, `parse_int`, `parse_float`, `map.set`/`remove`, `auth.hmac_sha256`/`timing_safe_eq` y `http.header`/`method`/`path`/`ip`.
+
 ### `route` & `test`
 - `route "/product/:id" -> ProductPage` valida parámetros en compilación (`E0132`).
-- `test "nombre" { ... }` corre en SQLite `:memory:` aislado por test con `auth.act_as(...)`, `env.set(...)`, `fs.*` en memoria y `net.mock(...)`.
+- `test "nombre" { ... }` corre en SQLite `:memory:` aislado por test con `auth.act_as(...)`, `env.set(...)`, `http.set_header(...)`, `fs.*` en memoria y `net.mock(...)`.
 
 ---
 
-## 3. Roadmap hacia v0.8 – v1.0
+## 3. Roadmap hacia v0.9 – v1.0
 
 1. **Relaciones y migraciones avanzadas:** foreign keys declarativas (`@ref(Model)`), `JOIN`/preload tipado y migraciones versionadas.
 2. **UI Optimista y WebSockets bidireccionales:** bloques `optimistic { ... }` con rollback visual automático y canales de presencia en tiempo real.

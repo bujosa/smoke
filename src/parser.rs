@@ -275,6 +275,8 @@ impl Parser {
             }),
             http_route: None,
             schedule: None,
+            rate_limit_rpm: None,
+            cache_ttl_secs: None,
             span: keyword_span.merge(end),
         })
     }
@@ -569,6 +571,8 @@ impl Parser {
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let mut http_route: Option<HttpRouteAttr> = None;
             let mut schedule: Option<ScheduleAttr> = None;
+            let mut rate_limit_rpm: Option<(i64, Span)> = None;
+            let mut cache_ttl_secs: Option<(i64, Span)> = None;
             let mut attr_start: Option<Span> = None;
 
             while let Some(at_tok) = self.eat(&TokenKind::At) {
@@ -716,6 +720,70 @@ impl Parser {
                             });
                         }
                     }
+                    "rate_limit" | "cache" => {
+                        let (val, num_span) = match self.peek_kind().clone() {
+                            TokenKind::IntLit(n) => {
+                                let sp = self.advance().span;
+                                (n, sp)
+                            }
+                            TokenKind::Minus => {
+                                let msp = self.advance().span;
+                                if let TokenKind::IntLit(n) = self.peek_kind().clone() {
+                                    let nsp = self.advance().span;
+                                    (-n, msp.merge(nsp))
+                                } else {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E0022",
+                                            "syntax",
+                                            format!("Expected positive integer after '@{}'", attr_name),
+                                            msp,
+                                        ),
+                                    );
+                                    continue;
+                                }
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        format!("Expected integer after '@{}'", attr_name),
+                                        tok.span,
+                                    )
+                                    .with_hint(if attr_name == "rate_limit" {
+                                        "Write: @rate_limit 60 (requests per minute per IP)"
+                                    } else {
+                                        "Write: @cache 30 (cache TTL in seconds)"
+                                    }),
+                                );
+                                continue;
+                            }
+                        };
+                        let full_span = at_tok.span.merge(num_span);
+                        if attr_name == "rate_limit" {
+                            if rate_limit_rpm.is_some() {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Duplicate '@rate_limit' attribute on the same method",
+                                    full_span,
+                                ));
+                            } else {
+                                rate_limit_rpm = Some((val, full_span));
+                            }
+                        } else if cache_ttl_secs.is_some() {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0022",
+                                "syntax",
+                                "Duplicate '@cache' attribute on the same method",
+                                full_span,
+                            ));
+                        } else {
+                            cache_ttl_secs = Some((val, full_span));
+                        }
+                    }
                     other => {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -724,7 +792,7 @@ impl Parser {
                                 format!("Unknown service method attribute '@{}'", other),
                                 at_tok.span.merge(attr_span),
                             )
-                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron."),
+                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron, @rate_limit, @cache."),
                         );
                     }
                 }
@@ -737,6 +805,8 @@ impl Parser {
                     }
                     m.http_route = http_route;
                     m.schedule = schedule;
+                    m.rate_limit_rpm = rate_limit_rpm;
+                    m.cache_ttl_secs = cache_ttl_secs;
                     methods.push(m);
                 }
             } else {
@@ -953,6 +1023,8 @@ impl Parser {
             extern_from: None,
             http_route: None,
             schedule: None,
+            rate_limit_rpm: None,
+            cache_ttl_secs: None,
             span,
         })
     }

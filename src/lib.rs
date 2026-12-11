@@ -11,6 +11,7 @@ pub mod lexer;
 pub mod loader;
 pub mod lsp;
 pub mod mcp;
+pub mod openapi;
 pub mod outline;
 pub mod parser;
 pub mod resolve;

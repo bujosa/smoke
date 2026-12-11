@@ -556,6 +556,8 @@ impl LspServer {
                     ("delete".to_string(), "keyword", "@delete \"/api/...\" — expose service method as HTTP DELETE endpoint".to_string()),
                     ("every".to_string(), "keyword", "@every 60 — run zero-arg service method every N seconds".to_string()),
                     ("cron".to_string(), "keyword", "@cron \"*/5 * * * *\" — run zero-arg service method on a 5-field cron schedule".to_string()),
+                    ("rate_limit".to_string(), "keyword", "@rate_limit 60 — per-IP sliding-window rate limit (req/min)".to_string()),
+                    ("cache".to_string(), "keyword", "@cache 30 — auto-invalidating read cache TTL in seconds".to_string()),
                 ],
                 pre,
             ),

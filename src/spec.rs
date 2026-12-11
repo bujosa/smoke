@@ -1,8 +1,8 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.7 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.8 — AI-Agent Quick Reference
 
-Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + Typed RPC + Cron Jobs + Live SSE + Indexed SQLite + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
+Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + OpenAPI 3.1 + `/_aether/docs` + Rate Limit + Cache + Typed RPC + Cron Jobs + Live SSE + Relational SQLite FKs + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
 
 ## Core Rules
 1. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`.
@@ -24,7 +24,7 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + Typed R
 - `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`.
 - `model M { id: String; @ref(Parent, cascade) @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `@ref(Target[, restrict|cascade|set_null])` enforces SQLite & JSON FKs; `rec.with(f: v)` updates immutably.
 - `fn f(a: T) -> R [uses [...]] [requires expr] { ... }` | `extern fn f(...) -> R from "./mod.mjs" uses [...]`
-- `service S { @get "/api/x/:id" fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete` with `:params`, query, raw `body: String`, or decoded JSON model, automatic `auth.user`/`auth.admin` 401/403 & `Result` 200/400/404 mapping), and zero-arg background jobs (`@every N` / `@cron "m h dom mon dow"`).
+- `service S { @get "/api/x/:id" @cache 30 @rate_limit 120 fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete`), auto OpenAPI 3.1 (`/_aether/openapi.json` + `/_aether/docs`), sliding-window `@rate_limit N` (429), DB-write-invalidated `@cache N` (X-Aether-Cache), and background jobs (`@every`/`@cron`).
 - `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} fn act() {} render { ... Slot() ... } }`
 - `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`).
 
@@ -45,5 +45,5 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + Typed R
 - Client helpers: `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
 ## CLI & MCP
-`aether new` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `test --json` · `dev --port 3000` · `build --target all` · `lsp` · `mcp`
+`aether new` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all` · `lsp` · `mcp`
 "##;

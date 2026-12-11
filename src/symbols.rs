@@ -177,6 +177,12 @@ impl SymbolIndex {
                             };
                             lines.push(format!("Schedule: `{}`", sdesc));
                         }
+                        if let Some((rpm, _)) = m.rate_limit_rpm {
+                            lines.push(format!("Rate limit: `{} req/min` per IP", rpm));
+                        }
+                        if let Some((ttl, _)) = m.cache_ttl_secs {
+                            lines.push(format!("Cache TTL: `{}s` (auto-invalidates on DB writes)", ttl));
+                        }
                         let hover = lines.join("\n\n");
                         idx.members.insert(
                             (s.name.clone(), m.name.clone()),

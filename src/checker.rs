@@ -898,6 +898,56 @@ impl<'a> Checker<'a> {
             if let Some(sched) = &method.schedule {
                 self.check_schedule_attr(service, method, sched);
             }
+            if let Some((rpm, sp)) = method.rate_limit_rpm {
+                if rpm <= 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0139",
+                            "policy",
+                            format!("@rate_limit must be a positive requests-per-minute value, got {}", rpm),
+                            sp,
+                        )
+                        .with_hint("Example: @rate_limit 60 (allows 60 requests per minute per IP)."),
+                    );
+                }
+            }
+            if let Some((ttl, sp)) = method.cache_ttl_secs {
+                if ttl <= 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0139",
+                            "policy",
+                            format!("@cache TTL must be a positive number of seconds, got {}", ttl),
+                            sp,
+                        )
+                        .with_hint("Example: @cache 30 (caches read responses for 30s, auto-invalidated on DB writes)."),
+                    );
+                }
+                if let Some(hr) = &method.http_route {
+                    if hr.method != "GET" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0139",
+                                "policy",
+                                format!("@cache can only be used on '@get' routes (found '@{}')", hr.method.to_lowercase()),
+                                sp,
+                            )
+                            .with_hint("Remove '@cache' from mutating HTTP endpoints."),
+                        );
+                    }
+                }
+                if method.uses.iter().any(|u| u.name == "fs.write") {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0139",
+                            "policy",
+                            format!("@cache cannot be placed on '{}.{}' because it writes to the filesystem", service.name, method.name),
+                            sp,
+                        )
+                        .with_hint("Use '@cache' only on read-oriented endpoints."),
+                    );
+                }
+            }
         }
     }
 

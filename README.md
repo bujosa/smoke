@@ -4,9 +4,9 @@
 
 **An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-*`.ae` modules → Backend HTTP REST/Webhooks + RPC + Cron Jobs + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
+*`.ae` modules → Backend HTTP REST/Webhooks + OpenAPI 3.1 + Cache/RateLimit + RPC + Cron + SQLite FKs + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.7.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.8.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,9 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Production API Engine (`v0.8`)** | Auto-generated **OpenAPI 3.1.0** (`GET /_aether/openapi.json` & `aether openapi` & MCP `aether_openapi`), zero-dep interactive API Explorer at `GET /_aether/docs`, per-IP sliding-window `@rate_limit N` (`429` + `Retry-After`), DB-write-auto-invalidated `@cache N` (`X-Aether-Cache`), security headers, JSON access logging (`AETHER_LOG=json`) and `aether doctor`. |
+| **Relational Foreign Keys & Bulk DB (`v0.7.2`)** | Declarative `@ref(Model[, restrict\|cascade\|set_null])` enforced on **both** SQLite (`PRAGMA foreign_keys = ON`) and JSON fallback, plus `db.exists`, partial `db.patch`, and filtered `db.delete_where`. |
+| **Universal Runtime & Webhook Crypto (`v0.7.1`)** | Universal `log`, `rand` (`int`/`float`/`bool`/`uuid`/`pick`), `time.now`/`time.iso`, inclusive ranges (`..=`), Option-safe `list.find`, `reduce`/`flat_map`/`sum`/`unique`/`parse_int`/`parse_float`, `map.set`/`remove`, `auth.hmac_sha256`/`timing_safe_eq` & server `http.header/method/path/ip`. |
 | **Declarative REST, Webhooks & Cron Jobs (`v0.7`)** | Annotate `service` methods with `@get`, `@post`, `@put`, `@patch`, `@delete` (`:params`, query strings, raw `body: String` webhooks, decoded JSON models, automatic `auth.user`/`auth.admin` 401/403 & `Result` 200/400/404 mapping) and zero-arg `@every N` / `@cron "*/5 * * * *"` background jobs. |
 | **First-Class Mobile Parity & New UI (`v0.6.2`)** | Real Expo `device.*` runtime (`haptics`, `camera`, `gps`, `biometrics`, `push`), animated Toast banner overlay, `AsyncStorage` persistence & token hydration, full layout tokens, auto-generated Expo `package.json`/`app.json`, plus `Tabs`, `Avatar`, and `Table` across Web & Mobile. |
 | **Zero-Friction LLM Ergonomics (`v0.6.1`)** | Raw strings (`r"..."`, `r#"..."#`), map literals (`{ "k": v }`, `{:}`), `while`/`break`/`continue`, unified `snake_case` stdlib + `.unwrap_or()`, `scrypt` password hashing (`auth.hash_password`/`verify_password`), sandboxed `fs` capability, and `Input(kind: "password"|"email"|...)`. |

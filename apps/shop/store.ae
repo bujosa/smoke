@@ -1,4 +1,4 @@
-// Aether Store v0.7 — Backend Service (REST HTTP + Typed RPC + Indexed SQLite + Rich Queries + ACID Transactions + Live SSE + HMAC Auth) & Tests
+// Aether Store v0.8 — Backend Service (REST HTTP + OpenAPI 3.1 + @cache + @rate_limit + Typed RPC + Relational SQLite FKs + Live SSE + HMAC Auth) & Tests
 
 import "./models.ae"
 
@@ -21,6 +21,8 @@ fn verify_line(req: CartItem) -> Result<CartItem, String> uses [db.read] {
 
 service Store {
   @get "/api/products"
+  @cache 30
+  @rate_limit 120
   fn catalog() -> Result<List<Product>, String> uses [db.read, db.write, net] {
     let existing = db.all("Product")
     if len(existing) == 0 {
@@ -33,6 +35,8 @@ service Store {
   }
 
   @get "/api/products/:id"
+  @cache 30
+  @rate_limit 120
   fn product(id: String) -> Result<Product, String> uses [db.read, db.write, net] {
     if db.count("Product") == 0 {
       for p in default_products() {

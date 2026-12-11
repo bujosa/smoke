@@ -11,6 +11,7 @@ use aether::fmt::format_file;
 use aether::json::Json;
 use aether::lsp::run_lsp_stdio;
 use aether::mcp::run_mcp_stdio;
+use aether::openapi::build_openapi_json;
 use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
 use aether::scaffold::{scaffold_project, ProjectTemplate};
 use aether::spec::AETHER_AGENT_SPEC;
@@ -38,10 +39,12 @@ fn main() {
         "dev" => cmd_dev(rest),
         "new" => cmd_new(rest),
         "fmt" => cmd_fmt(rest),
+        "openapi" => cmd_openapi(rest),
+        "doctor" => cmd_doctor(rest),
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.7.2");
+            println!("aether 0.8.0");
             0
         }
         other => {
@@ -55,7 +58,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.7.2 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.8.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -63,6 +66,8 @@ USAGE:
   aether fix     <file.ae> [--json]                           Auto-apply deterministic compiler fixes in-place
   aether fmt     <file.ae> [--write] [--check]                Format .ae source canonically (2-space, comment-preserving)
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
+  aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
+  aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
   aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--json]
                                                               Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
@@ -421,4 +426,91 @@ fn cmd_fmt(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn cmd_openapi(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether openapi <file.ae> [--out openapi.json]");
+        return 1;
+    };
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if res.has_errors() {
+        eprintln!("Cannot emit OpenAPI spec: '{}' has compile errors. Run 'aether check {}' first.", file_path, file_path);
+        return 1;
+    }
+    let spec = build_openapi_json(&res.program);
+    if let Some(out_path) = get_opt(args, "--out") {
+        if let Err(e) = std::fs::write(&out_path, &spec) {
+            eprintln!("Failed writing '{}': {}", out_path, e);
+            return 1;
+        }
+        println!("Wrote OpenAPI 3.1.0 spec to '{}'.", out_path);
+    } else {
+        println!("{}", spec);
+    }
+    0
+}
+
+fn probe_cmd(bin: &str, args: &[&str]) -> Option<String> {
+    std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn cmd_doctor(args: &[String]) -> i32 {
+    let json_mode = has_flag(args, "--json");
+    let bun_ver = probe_cmd("bun", &["--version"]);
+    let node_ver = probe_cmd("node", &["--version"]);
+    let bun_sqlite = bun_ver.is_some()
+        && probe_cmd("bun", &["-e", "import { Database } from 'bun:sqlite'; new Database(':memory:'); console.log('ok')"])
+            .as_deref()
+            == Some("ok");
+    let node_sqlite = node_ver.is_some()
+        && probe_cmd("node", &["-e", "import('node:sqlite').then(m => { new m.DatabaseSync(':memory:'); console.log('ok'); })"])
+            .as_deref()
+            == Some("ok");
+    let has_runtime = bun_ver.is_some() || node_ver.is_some();
+    let has_sqlite = bun_sqlite || node_sqlite;
+
+    if json_mode {
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("ok", Json::Bool(has_runtime)),
+                ("compiler_version", Json::s("0.8.0")),
+                ("bun", bun_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
+                ("node", node_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
+                ("sqlite_bun", Json::Bool(bun_sqlite)),
+                ("sqlite_node", Json::Bool(node_sqlite)),
+                ("sqlite_ready", Json::Bool(has_sqlite)),
+            ])
+            .to_pretty()
+        );
+    } else {
+        println!("Aether Doctor (v0.8.0)");
+        println!("  Bun runtime:   {}", bun_ver.as_deref().unwrap_or("not found"));
+        println!("  Node runtime:  {}", node_ver.as_deref().unwrap_or("not found"));
+        println!("  SQLite (Bun):  {}", if bun_sqlite { "ready" } else { "unavailable" });
+        println!("  SQLite (Node): {}", if node_sqlite { "ready" } else { "unavailable" });
+        println!(
+            "  Status:        {}",
+            if has_runtime && has_sqlite {
+                "OK — ready for full-stack SQLite, HTTP/REST, Live SSE, and tests"
+            } else if has_runtime {
+                "OK — runtime ready (JSON fallback DB; upgrade Node >= 22.5 or install Bun for SQLite)"
+            } else {
+                "ERROR — install Bun or Node.js (>= 20) to run Aether servers and tests"
+            }
+        );
+    }
+    if has_runtime { 0 } else { 1 }
 }

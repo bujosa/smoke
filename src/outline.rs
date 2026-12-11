@@ -279,6 +279,12 @@ fn fn_outline_json(
         };
         fields.push(("schedule", Json::s(label)));
     }
+    if let Some((rpm, _)) = f.rate_limit_rpm {
+        fields.push(("rate_limit_rpm", Json::Num(rpm)));
+    }
+    if let Some((ttl, _)) = f.cache_ttl_secs {
+        fields.push(("cache_ttl_secs", Json::Num(ttl)));
+    }
     Json::obj(fields)
 }
 
@@ -361,6 +367,12 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                             ScheduleKind::EverySeconds(n) => tags.push(format!("@every {}s", n)),
                             ScheduleKind::CronExpr(e) => tags.push(format!("@cron \"{}\"", e)),
                         }
+                    }
+                    if let Some((rpm, _)) = m.rate_limit_rpm {
+                        tags.push(format!("@rate_limit {}/min", rpm));
+                    }
+                    if let Some((ttl, _)) = m.cache_ttl_secs {
+                        tags.push(format!("@cache {}s", ttl));
                     }
                     let extra = if tags.is_empty() {
                         String::new()

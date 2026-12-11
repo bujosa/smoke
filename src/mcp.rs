@@ -23,6 +23,7 @@ use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
 use crate::json::Json;
 use crate::json_parse::{parse_json, JsonVal};
+use crate::openapi::build_openapi_json;
 use crate::outline::build_outline_json_with_map;
 use crate::spec::AETHER_AGENT_SPEC;
 use crate::symbols::SymbolIndex;
@@ -213,6 +214,12 @@ fn tools_manifest() -> Json {
             ],
             vec!["file"],
         ),
+        tool_schema(
+            "aether_openapi",
+            "Generate an OpenAPI 3.1.0 JSON specification from an .ae project's models, enums, HTTP routes, and RPC endpoints.",
+            vec![("file", str_prop("Path to the entry .ae file"))],
+            vec!["file"],
+        ),
     ])
 }
 
@@ -377,6 +384,17 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                 ("formatted", Json::s(res.formatted)),
             ])
             .to_pretty())
+        }
+        "aether_openapi" => {
+            let file = req_str(args, "file")?;
+            let res = analyze_file(file)?;
+            if res.has_errors() {
+                return Err(format!(
+                    "Cannot generate OpenAPI spec: '{}' has compile errors",
+                    file
+                ));
+            }
+            Ok(build_openapi_json(&res.program))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

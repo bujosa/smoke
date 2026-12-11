@@ -265,7 +265,7 @@ service Items {
     // 1. Health reports v0.7 and 7 HTTP routes
     let (hs, _, hbody) = srv.request("GET", "/_aether/health", "", &[]);
     assert_eq!(hs, 200);
-    assert!(hbody.contains("\"runtime\":\"aether-v0.7\""), "{}", hbody);
+    assert!(hbody.contains("\"runtime\":\"aether-v0."), "{}", hbody);
     assert!(hbody.contains("\"http_routes\":7"), "{}", hbody);
 
     // 2. POST /api/items with decoded JSON Model

@@ -233,6 +233,10 @@ pub struct FnDecl {
     pub http_route: Option<HttpRouteAttr>,
     /// Optional declarative background schedule (`@every 60` or `@cron "*/5 * * * *"`).
     pub schedule: Option<ScheduleAttr>,
+    /// Optional per-IP rate limit in requests per minute (`@rate_limit 60`).
+    pub rate_limit_rpm: Option<(i64, Span)>,
+    /// Optional auto-invalidating read cache TTL in seconds (`@cache 30`).
+    pub cache_ttl_secs: Option<(i64, Span)>,
     pub span: Span,
 }
 
