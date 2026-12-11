@@ -430,3 +430,176 @@ service Scheduler {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v071_runtime_stdlib_ranges_rand_time_log_and_webhook_hmac_headers() {
+    // 1. Boundary check: client view cannot call http.header()
+    let bad_view = r#"
+view BadClient uses [ui] {
+  fn leak() {
+    let _h = http.header("x-secret")
+  }
+  render {
+    Page(title: "Bad") { Text("nope") }
+  }
+}
+"#;
+    let bad_res = analyze("bad_http_client.ae", bad_view);
+    assert!(
+        bad_res.diagnostics.iter().any(|d| d.code == "E0301"),
+        "Expected E0301 for http.header in client view: {:#?}",
+        bad_res.diagnostics
+    );
+
+    // 2. Full runtime test: ranges (.. and ..=), rand, time, log, stdlib, map.set/remove, HMAC webhook with http.header
+    let src = r##"
+fn stdlib_demo() -> Int {
+  let r1 = 1..5
+  let r2 = 1..=5
+  let s1 = r1.sum()
+  let s2 = r2.sum()
+  let doubled = r2.flat_map((x) => [x, x])
+  let uniq = doubled.unique()
+  let found = uniq.find((x) => x > 3).unwrap_or(0)
+  let missing = uniq.find((x) => x > 99).unwrap_or(-1)
+  let reduced = uniq.reduce(0, (acc, x) => acc + x)
+  let parsed = "42".parse_int().unwrap_or(0)
+  let bad_int = "abc".parse_int().unwrap_or(-5)
+  let parsed_f = "3.5".parse_float().unwrap_or(0.0)
+  let chars_len = "hola".chars().len()
+  let str_check = 99.to_string() == "99" && true.to_string() == "true"
+  let mut m = { "a": 10 }
+  m.set("b", 20)
+  let had_a = m.remove("a")
+  let has_a_after = m.has("a")
+  let b_val = m.get("b").unwrap_or(0)
+  if str_check && had_a && !has_a_after && parsed_f > 3.0 {
+    s1 + s2 + found + missing + reduced + parsed + bad_int + chars_len + b_val
+  } else {
+    -1
+  }
+}
+
+service WebhookSvc {
+  @post "/webhooks/signed"
+  fn signed_webhook(body: String) -> Result<String, String> uses [secrets, time, log] {
+    let sig = http.header("x-signature").ok_or("Missing signature")?
+    let expected = auth.hmac_sha256("whsec_demo", body)
+    if !auth.timing_safe_eq(sig, expected) {
+      return err("Unauthorized: invalid signature")
+    }
+    log.info("Verified webhook at {time.iso()} on {http.method()} {http.path()}")
+    ok("verified:{http.path()}")
+  }
+
+  fn sign_for_test(payload: String) -> String uses [secrets] {
+    auth.hmac_sha256("whsec_demo", payload)
+  }
+
+  fn random_sample() -> Bool uses [rand, time, log] {
+    let n = rand.int(1, 10)
+    let f = rand.float()
+    let id = rand.uuid()
+    let picked = rand.pick(["alpha", "beta", "gamma"]).unwrap_or("")
+    let ts = time.now()
+    let iso = time.iso()
+    log.warn("sample {n} {picked}")
+    n >= 1 && n <= 10 && f >= 0.0 && f < 1.0 && id.len() == 36 && picked.len() > 0 && ts > 0 && iso.contains("T")
+  }
+}
+
+view LogRandView uses [ui, log, rand, time] {
+  state msg: String = ""
+  fn ping() uses [log, rand, time] {
+    let n = rand.int(1, 5)
+    log.info("client ping {n} at {time.iso()}")
+    msg = n.to_string()
+  }
+  render {
+    Page(title: "Client Runtime") {
+      Button(label: "Ping", on_click: ping)
+      Text(msg)
+    }
+  }
+}
+
+test "v0.7.1 stdlib, ranges, map mutations, rand, time, log, and HMAC webhook" {
+  // s1=10, s2=15, found=4, missing=-1, reduced=15, parsed=42, bad_int=-5, chars_len=4, b_val=20 => 104
+  assert stdlib_demo() == 104
+  assert WebhookSvc.random_sample()
+
+  let payload = r#"{"event":"paid","amount":500}"#
+  let good_sig = WebhookSvc.sign_for_test(payload)
+  assert WebhookSvc.signed_webhook(payload).is_err()
+
+  http.set_header("X-Signature", "wrong-sig")
+  assert WebhookSvc.signed_webhook(payload).is_err()
+
+  http.set_header("X-Signature", good_sig)
+  assert WebhookSvc.signed_webhook(payload).unwrap_or("") == "verified:"
+}
+"##;
+    let res = analyze("v071_demo.ae", src);
+    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+
+    let (ok, out) = aether::codegen::test_runner::run_inline_tests(&res.program).unwrap();
+    assert!(ok, "v0.7.1 inline tests failed:\n{}", out);
+
+    // Build all targets & verify live HTTP webhook header verification over TCP!
+    let dir = std::env::temp_dir().join(format!("aether_v071_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    build_program(&res.program, BuildTarget::All, &dir).unwrap();
+
+    // Verify Web & Mobile bundles now include universal `log`, `rand`, and `time.iso`
+    let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
+    assert!(web_js.contains("const log = {"));
+    assert!(web_js.contains("const rand = {"));
+    let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
+    assert!(mob_tsx.contains("const log = {"));
+    assert!(mob_tsx.contains("const rand = {"));
+
+    let srv = LiveServer::start(&dir.join("server/server.mjs"), &[]);
+    let payload = r#"{"event":"paid","amount":500}"#;
+
+    // Ask RPC helper for HMAC signature
+    let (s_sig, _, b_sig) = srv.request(
+        "POST",
+        "/_aether/rpc/WebhookSvc/sign_for_test",
+        &format!(r#"{{"args":[{}]}}"#, aether::json::escape_str(payload)),
+        &[("Content-Type", "application/json")],
+    );
+    assert_eq!(s_sig, 200, "{}", b_sig);
+    let sig = parse_json(&b_sig)
+        .unwrap()
+        .get("result")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Missing header -> 400
+    let (s_miss, _, _) = srv.request("POST", "/webhooks/signed", payload, &[]);
+    assert_eq!(s_miss, 400);
+
+    // Wrong signature -> 401
+    let (s_bad, _, _) = srv.request(
+        "POST",
+        "/webhooks/signed",
+        payload,
+        &[("X-Signature", "deadbeef")],
+    );
+    assert_eq!(s_bad, 401);
+
+    // Valid HMAC-SHA256 signature header -> 200!
+    let (s_ok, _, b_ok) = srv.request(
+        "POST",
+        "/webhooks/signed",
+        payload,
+        &[("X-Signature", &sig)],
+    );
+    assert_eq!(s_ok, 200, "{}", b_ok);
+    assert!(b_ok.contains("verified:/webhooks/signed"), "{}", b_ok);
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&dir);
+}

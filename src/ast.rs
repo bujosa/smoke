@@ -360,6 +360,7 @@ pub enum BinaryOp {
     And,
     Or,
     Range,
+    RangeInclusive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

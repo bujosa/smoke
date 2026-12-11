@@ -93,8 +93,102 @@ function round(n) { return Math.round(Number(n)); }
 function min(...a) { return Math.min(...a); }
 function max(...a) { return Math.max(...a); }
 function abs(n) { return Math.abs(Number(n)); }
+function __ae_range(start, end, inclusive) {
+  const s = Math.trunc(Number(start) || 0);
+  const e = Math.trunc(Number(end) || 0);
+  const len = inclusive ? (e - s + 1) : (e - s);
+  if (len <= 0) return [];
+  return Array.from({ length: len }, (_, i) => s + i);
+}
+function __ae_find(arr, pred) {
+  if (!Array.isArray(arr)) return None;
+  for (let i = 0; i < arr.length; i++) {
+    if (pred(arr[i], i)) return some(arr[i]);
+  }
+  return None;
+}
+function __ae_reduce(arr, a, b) {
+  if (!Array.isArray(arr)) return a;
+  if (typeof b === "function") return arr.reduce(b, a);
+  if (typeof a === "function") return b === undefined ? arr.reduce(a) : arr.reduce(a, b);
+  return a;
+}
+function __ae_sum(arr) {
+  if (!Array.isArray(arr)) return 0;
+  let total = 0;
+  for (const x of arr) total += Number(x) || 0;
+  return total;
+}
+function __ae_unique(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const x of arr) {
+    if (!out.some((y) => __ae_eq(y, x))) out.push(x);
+  }
+  return out;
+}
+function __ae_parse_int(s) {
+  const t = String(s ?? "").trim();
+  if (!/^-?\d+$/.test(t)) return None;
+  const n = Number(t);
+  return Number.isSafeInteger(n) ? some(n) : None;
+}
+function __ae_parse_float(s) {
+  const t = String(s ?? "").trim();
+  if (!t) return None;
+  const n = Number(t);
+  return Number.isFinite(n) ? some(n) : None;
+}
+function __ae_map_set(m, k, v) {
+  if (m && typeof m === "object") m[String(k)] = v;
+}
+function __ae_map_remove(m, k) {
+  if (!m || typeof m !== "object") return false;
+  const key = String(k);
+  if (!Object.prototype.hasOwnProperty.call(m, key)) return false;
+  delete m[key];
+  return true;
+}
 const time = {
-  wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); }
+  wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); },
+  now() { return Date.now(); },
+  iso() { return new Date().toISOString(); },
+};
+const log = {
+  info: (...a) => console.log("[aether]", ...a),
+  warn: (...a) => console.warn("[aether]", ...a),
+  error: (...a) => console.error("[aether]", ...a),
+};
+const rand = {
+  float() {
+    const c = typeof crypto !== "undefined" ? crypto : undefined;
+    if (c && typeof c.randomBytes === "function") {
+      return c.randomBytes(4).readUInt32BE(0) / 0x100000000;
+    }
+    if (c && typeof c.getRandomValues === "function") {
+      const a = new Uint32Array(1);
+      c.getRandomValues(a);
+      return a[0] / 0x100000000;
+    }
+    return Math.random();
+  },
+  int(minVal, maxVal) {
+    const lo = Math.ceil(Number(minVal));
+    const hi = Math.floor(Number(maxVal));
+    if (hi <= lo) return lo;
+    return lo + Math.floor(this.float() * (hi - lo + 1));
+  },
+  bool() { return this.float() >= 0.5; },
+  uuid() {
+    const c = typeof crypto !== "undefined" ? crypto : undefined;
+    if (c && typeof c.randomUUID === "function") return c.randomUUID();
+    const h = uid() + uid();
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  },
+  pick(list) {
+    if (!Array.isArray(list) || list.length === 0) return None;
+    return some(list[Math.floor(this.float() * list.length)]);
+  },
 };
 
 // ---- Typed decoders (RPC arguments, json.decode, extern return values) ----
@@ -1284,10 +1378,10 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
                 BinaryOp::Range => {
-                    return format!(
-                        "Array.from({{ length: ({}) - ({}) }}, (_, i) => i + ({}))",
-                        r, l, l
-                    );
+                    return format!("__ae_range({}, {}, false)", l, r);
+                }
+                BinaryOp::RangeInclusive => {
+                    return format!("__ae_range({}, {}, true)", l, r);
                 }
             };
             format!("({} {} {})", l, op_str, r)
@@ -1424,6 +1518,8 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                                 | "time"
                                 | "device"
                                 | "log"
+                                | "rand"
+                                | "http"
                         ) || ctx.enums.contains_key(n)
                           || ctx.services.contains(n)
                 );
@@ -1541,6 +1637,58 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         }
                         "values" if args.is_empty() => {
                             return format!("Object.values({})", obj_js);
+                        }
+                        "set" if args.len() == 2 => {
+                            return format!(
+                                "__ae_map_set({}, {}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx),
+                                emit_expr(&args[1].value, ctx)
+                            );
+                        }
+                        "remove" if args.len() == 1 => {
+                            return format!(
+                                "__ae_map_remove({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "find" if args.len() == 1 => {
+                            return format!(
+                                "__ae_find({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "reduce" if args.len() == 2 => {
+                            return format!(
+                                "__ae_reduce({}, {}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx),
+                                emit_expr(&args[1].value, ctx)
+                            );
+                        }
+                        "flat_map" if args.len() == 1 => {
+                            return format!(
+                                "({}).flatMap({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "sum" if args.is_empty() => {
+                            return format!("__ae_sum({})", obj_js);
+                        }
+                        "unique" if args.is_empty() => {
+                            return format!("__ae_unique({})", obj_js);
+                        }
+                        "parse_int" if args.is_empty() => {
+                            return format!("__ae_parse_int({})", obj_js);
+                        }
+                        "parse_float" if args.is_empty() => {
+                            return format!("__ae_parse_float({})", obj_js);
+                        }
+                        "chars" if args.is_empty() => {
+                            return format!("Array.from(String({}))", obj_js);
                         }
                         "sorted" if args.len() == 1 => {
                             return format!(

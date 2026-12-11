@@ -139,6 +139,7 @@ const STR_METHODS: &[&str] = &[
     "to_upper",
     "toLowerCase",
     "toUpperCase",
+    "to_string",
     "contains",
     "includes",
     "starts_with",
@@ -153,7 +154,10 @@ const STR_METHODS: &[&str] = &[
     "padEnd",
     "indexOf",
     "charAt",
+    "chars",
     "repeat",
+    "parse_int",
+    "parse_float",
 ];
 
 const LIST_METHODS: &[&str] = &[
@@ -184,10 +188,14 @@ const LIST_METHODS: &[&str] = &[
     "reduce",
     "flat",
     "flatMap",
+    "flat_map",
+    "sum",
+    "unique",
 ];
 
-const MAP_METHODS: &[&str] = &["len", "is_empty", "get", "has", "keys", "values"];
+const MAP_METHODS: &[&str] = &["len", "is_empty", "get", "has", "set", "remove", "keys", "values"];
 const NUM_METHODS: &[&str] = &["toFixed", "toString", "to_string"];
+const BOOL_METHODS: &[&str] = &["toString", "to_string"];
 const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or"];
 const OPTION_METHODS: &[&str] = &["is_some", "is_none", "unwrap", "unwrap_or", "ok_or"];
 
@@ -1025,7 +1033,7 @@ impl TypeChecker {
                         self.check_bool_cond(&rt, right.span);
                         Ty::Bool
                     }
-                    BinaryOp::Range => Ty::List(Box::new(Ty::Int)),
+                    BinaryOp::Range | BinaryOp::RangeInclusive => Ty::List(Box::new(Ty::Int)),
                     BinaryOp::Add => {
                         if lt == Ty::Str || rt == Ty::Str {
                             Ty::Str
@@ -1426,9 +1434,45 @@ impl TypeChecker {
                             self.infer_expr(&a.value, env);
                         }
                         return match field.as_str() {
-                            "issue_token" | "hash_password" => Ty::Str,
-                            "verify_password" => Ty::Bool,
+                            "issue_token" | "hash_password" | "hmac_sha256" => Ty::Str,
+                            "verify_password" | "timing_safe_eq" => Ty::Bool,
                             "act_as" | "clear" => Ty::Void,
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "http" {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return match field.as_str() {
+                            "header" => Ty::Option(Box::new(Ty::Str)),
+                            "method" | "path" | "ip" => Ty::Str,
+                            "set_header" | "clear" => Ty::Void,
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "rand" {
+                        let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+                        return match field.as_str() {
+                            "int" => Ty::Int,
+                            "float" => Ty::Float,
+                            "bool" => Ty::Bool,
+                            "uuid" => Ty::Str,
+                            "pick" => match arg_tys.first() {
+                                Some(Ty::List(elem)) => Ty::Option(elem.clone()),
+                                _ => Ty::Option(Box::new(Ty::Unknown)),
+                            },
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "time" {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return match field.as_str() {
+                            "now" => Ty::Int,
+                            "iso" => Ty::Str,
+                            "wait" => Ty::Void,
                             _ => Ty::Unknown,
                         };
                     }
@@ -1917,21 +1961,47 @@ impl TypeChecker {
                     "len" | "indexOf" => Ty::Int,
                     "is_empty" | "contains" | "includes" | "starts_with" | "ends_with"
                     | "startsWith" | "endsWith" => Ty::Bool,
-                    "split" => Ty::List(Box::new(Ty::Str)),
+                    "split" | "chars" => Ty::List(Box::new(Ty::Str)),
+                    "parse_int" => Ty::Option(Box::new(Ty::Int)),
+                    "parse_float" => Ty::Option(Box::new(Ty::Float)),
                     _ => Ty::Str,
                 }
             }
             Ty::Map(val) => {
-                for a in args {
-                    self.infer_expr(&a.value, env);
-                }
                 if !MAP_METHODS.contains(&method) {
+                    for a in args {
+                        self.infer_expr(&a.value, env);
+                    }
                     self.emit_unknown_method(obj_ty, method, MAP_METHODS, method_span);
                     return Ty::Unknown;
                 }
+                if matches!(method, "set" | "remove") {
+                    if let ExprKind::Ident(name) = &receiver.kind {
+                        if let Some(b) = env.get(name) {
+                            if !b.mutable {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0112",
+                                        "mutability",
+                                        format!("Cannot mutate immutable map '{}' with '.{}()'", name, method),
+                                        receiver.span,
+                                    )
+                                    .with_hint(format!(
+                                        "Declare '{}' with 'let mut' if you want to mutate it.",
+                                        name
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
+                for a in args {
+                    self.infer_expr(&a.value, env);
+                }
                 match method {
                     "len" => Ty::Int,
-                    "is_empty" | "has" => Ty::Bool,
+                    "is_empty" | "has" | "remove" => Ty::Bool,
+                    "set" => Ty::Void,
                     "get" => Ty::Option(val.clone()),
                     "keys" => Ty::List(Box::new(Ty::Str)),
                     "values" => Ty::List(val.clone()),
@@ -2010,9 +2080,58 @@ impl TypeChecker {
                     }
                     "find" => {
                         if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env);
+                            let rty = self.infer_lambda_with_params(
+                                &arg0.value,
+                                &[elem.as_ref().clone()],
+                                env,
+                            );
+                            self.check_bool_cond(&rty, arg0.value.span);
                         }
-                        elem.as_ref().clone()
+                        Ty::Option(elem.clone())
+                    }
+                    "reduce" => {
+                        let init_ty = args
+                            .first()
+                            .map(|a| self.infer_expr(&a.value, env))
+                            .unwrap_or(Ty::Unknown);
+                        if let Some(arg1) = args.get(1) {
+                            let rty = self.infer_lambda_with_params(
+                                &arg1.value,
+                                &[init_ty.clone(), elem.as_ref().clone()],
+                                env,
+                            );
+                            if rty != Ty::Unknown {
+                                return rty;
+                            }
+                        }
+                        init_ty
+                    }
+                    "flat_map" | "flatMap" => {
+                        let mapped = if let Some(arg0) = args.first() {
+                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env)
+                        } else {
+                            Ty::Unknown
+                        };
+                        match mapped {
+                            Ty::List(inner) => Ty::List(inner),
+                            _ => Ty::List(Box::new(Ty::Unknown)),
+                        }
+                    }
+                    "sum" => {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        if matches!(elem.as_ref(), Ty::Float) {
+                            Ty::Float
+                        } else {
+                            Ty::Int
+                        }
+                    }
+                    "unique" => {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        Ty::List(elem.clone())
                     }
                     "findIndex" => {
                         if let Some(arg0) = args.first() {
@@ -2062,7 +2181,7 @@ impl TypeChecker {
                         }
                         Ty::List(elem.clone())
                     }
-                    "flat" | "flatMap" => {
+                    "flat" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
@@ -2082,6 +2201,16 @@ impl TypeChecker {
                 }
                 if !NUM_METHODS.contains(&method) {
                     self.emit_unknown_method(obj_ty, method, NUM_METHODS, method_span);
+                    return Ty::Unknown;
+                }
+                Ty::Str
+            }
+            Ty::Bool => {
+                for a in args {
+                    self.infer_expr(&a.value, env);
+                }
+                if !BOOL_METHODS.contains(&method) {
+                    self.emit_unknown_method(obj_ty, method, BOOL_METHODS, method_span);
                     return Ty::Unknown;
                 }
                 Ty::Str
@@ -2172,7 +2301,7 @@ impl TypeChecker {
                 self.emit_unknown_method(obj_ty, method, &["with"], method_span);
                 Ty::Unknown
             }
-            Ty::Bool | Ty::Void | Ty::Enum(_) | Ty::Action(_) => {
+            Ty::Void | Ty::Enum(_) | Ty::Action(_) => {
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }

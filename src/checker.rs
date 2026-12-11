@@ -132,7 +132,7 @@ const KNOWN_EFFECTS: &[&str] = &[
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json",
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http",
 ];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
@@ -3020,12 +3020,80 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if root == "log" {
+                        let valid_log = &["info", "warn", "error"];
+                        if !valid_log.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "log",
+                                field,
+                                valid_log,
+                                &[("debug", "info"), ("warning", "warn"), ("err", "error")],
+                                callee,
+                            );
+                            return;
+                        }
                         effects.entry("log".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "rand" {
+                        let valid_rand = &["int", "float", "bool", "uuid", "pick"];
+                        if !valid_rand.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "rand",
+                                field,
+                                valid_rand,
+                                &[("random", "float"), ("choice", "pick"), ("sample", "pick")],
+                                callee,
+                            );
+                            return;
+                        }
+                        effects.entry("rand".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "http" {
+                        if self.client_realm {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0301",
+                                    "boundary",
+                                    format!("Server-only 'http.{}' cannot be used inside a client view", field),
+                                    call_span,
+                                )
+                                .with_hint("Use 'http.header/method/path/ip' inside a 'service' HTTP route or webhook handler."),
+                            );
+                            return;
+                        }
+                        let valid_http = &["header", "method", "path", "ip", "set_header", "clear"];
+                        if !valid_http.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "http",
+                                field,
+                                valid_http,
+                                &[("get_header", "header"), ("headers", "header")],
+                                callee,
+                            );
+                            return;
+                        }
+                        if matches!(field.as_str(), "set_header" | "clear") && ctx != ContextKind::Test {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0114",
+                                    "semantic",
+                                    format!("'http.{}' is only allowed inside 'test' blocks", field),
+                                    call_span,
+                                )
+                                .with_hint("Use 'http.set_header' / 'http.clear' inside inline tests to mock request headers."),
+                            );
+                        }
                         return;
                     }
                     if root == "auth" {
                         match field.as_str() {
-                            "issue_token" | "verify_token" | "hash_password" | "verify_password" => {
+                            "issue_token"
+                            | "verify_token"
+                            | "hash_password"
+                            | "verify_password"
+                            | "hmac_sha256"
+                            | "timing_safe_eq" => {
                                 effects.entry("secrets".to_string()).or_insert(call_span);
                             }
                             "act_as" | "clear" => {
@@ -3040,16 +3108,29 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if root == "time" {
-                        if let Some(sync_ctx) = self.sync_only_context {
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E0304",
-                                    "boundary",
-                                    format!("Cannot call async 'time.{}' directly inside '{}'", field, sync_ctx),
-                                    call_span,
-                                )
-                                .with_hint("Use 'time.wait(ms)' inside 'on_mount', a view method ('fn'), or an event handler lambda."),
+                        let valid_time = &["wait", "now", "iso"];
+                        if !valid_time.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "time",
+                                field,
+                                valid_time,
+                                &[("sleep", "wait"), ("delay", "wait")],
+                                callee,
                             );
+                            return;
+                        }
+                        if field == "wait" {
+                            if let Some(sync_ctx) = self.sync_only_context {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0304",
+                                        "boundary",
+                                        format!("Cannot call async 'time.{}' directly inside '{}'", field, sync_ctx),
+                                        call_span,
+                                    )
+                                    .with_hint("Use 'time.wait(ms)' inside 'on_mount', a view method ('fn'), or an event handler lambda."),
+                                );
+                            }
                         }
                         effects.entry("time".to_string()).or_insert(call_span);
                         return;

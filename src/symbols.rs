@@ -360,8 +360,25 @@ impl SymbolIndex {
                     ("verify_token", "method", "auth.verify_token(token: String) -> Option<User>"),
                     ("hash_password", "method", "auth.hash_password(password: String) -> String (scrypt)"),
                     ("verify_password", "method", "auth.verify_password(password: String, hash: String) -> Bool"),
+                    ("hmac_sha256", "method", "auth.hmac_sha256(secret: String, payload: String) -> String (hex)"),
+                    ("timing_safe_eq", "method", "auth.timing_safe_eq(a: String, b: String) -> Bool"),
                     ("act_as", "method", "auth.act_as(id: String, role: String) (test-only)"),
                     ("clear", "method", "auth.clear() (test-only)"),
+                ],
+                "http" => &[
+                    ("header", "method", "http.header(name: String) -> Option<String>"),
+                    ("method", "method", "http.method() -> String"),
+                    ("path", "method", "http.path() -> String"),
+                    ("ip", "method", "http.ip() -> String"),
+                    ("set_header", "method", "http.set_header(name: String, val: String) (test-only)"),
+                    ("clear", "method", "http.clear() (test-only)"),
+                ],
+                "rand" => &[
+                    ("int", "method", "rand.int(min: Int, max: Int) -> Int"),
+                    ("float", "method", "rand.float() -> Float"),
+                    ("bool", "method", "rand.bool() -> Bool"),
+                    ("uuid", "method", "rand.uuid() -> String"),
+                    ("pick", "method", "rand.pick(list: List<T>) -> Option<T>"),
                 ],
                 "fs" => &[
                     ("read_text", "method", "fs.read_text(path: String) -> Result<String, String>"),
@@ -377,9 +394,11 @@ impl SymbolIndex {
                 "time" => &[
                     ("wait", "method", "time.wait(ms: Int)"),
                     ("now", "method", "time.now() -> Int"),
+                    ("iso", "method", "time.iso() -> String"),
                 ],
                 "log" => &[
                     ("info", "method", "log.info(msg: String)"),
+                    ("warn", "method", "log.warn(msg: String)"),
                     ("error", "method", "log.error(msg: String)"),
                 ],
                 "device" => &[
@@ -436,7 +455,7 @@ impl SymbolIndex {
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "device"] {
+        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device"] {
             out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
         }
         for ui_el in [

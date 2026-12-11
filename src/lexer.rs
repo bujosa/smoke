@@ -56,6 +56,7 @@ pub enum TokenKind {
     Semi,
     Dot,
     DotDot,
+    DotDotEq, // ..=
     Arrow,    // ->
     FatArrow, // =>
     Question, // ?
@@ -281,6 +282,17 @@ impl<'a> Lexer<'a> {
             return Some(Token {
                 kind: TokenKind::BangEq,
                 span,
+                newline_before: false,
+                has_escapes: false,
+            });
+        }
+
+        // Three-char range inclusive: ..=
+        if b == b'.' && self.peek_next() == Some(b'.') && self.bytes.get(self.pos + 2) == Some(&b'=') {
+            self.pos += 3;
+            return Some(Token {
+                kind: TokenKind::DotDotEq,
+                span: self.mk_span(start, self.pos),
                 newline_before: false,
                 has_escapes: false,
             });

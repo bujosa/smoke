@@ -1444,7 +1444,18 @@ impl Parser {
 
     fn parse_range(&mut self) -> Option<Expr> {
         let mut left = self.parse_term()?;
-        if self.eat(&TokenKind::DotDot).is_some() {
+        if self.eat(&TokenKind::DotDotEq).is_some() {
+            let right = self.parse_term()?;
+            let span = left.span.merge(right.span);
+            left = Expr {
+                kind: ExprKind::Binary {
+                    left: Box::new(left),
+                    op: BinaryOp::RangeInclusive,
+                    right: Box::new(right),
+                },
+                span,
+            };
+        } else if self.eat(&TokenKind::DotDot).is_some() {
             let right = self.parse_term()?;
             let span = left.span.merge(right.span);
             left = Expr {
