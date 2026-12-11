@@ -1,0 +1,43 @@
+import "./models.ae"
+
+service Notes {
+  fn list() -> Result<List<Note>, String> uses [db.read, net] {
+    ok(db.all("Note").sorted((a, b) => b.created_at - a.created_at))
+  }
+
+  fn by_id(id: String) -> Result<Note, String> uses [db.read, net] {
+    let found = db.find("Note", id).ok_or("Note not found: {id}")?
+    ok(found)
+  }
+
+  fn create(title: String, body: String) -> Result<Note, String>
+    uses [db.write, net]
+    requires len(title.trim()) > 0
+  {
+    let note = Note(
+      id: "note-{uid()}",
+      title: title.trim(),
+      body: body.trim(),
+      done: false,
+      created_at: now()
+    )
+    db.insert("Note", note)
+    ok(note)
+  }
+
+  fn toggle(id: String) -> Result<Note, String> uses [db.read, db.write, net] {
+    let cur = db.find("Note", id).ok_or("Note not found: {id}")?
+    let next = cur.with(done: !cur.done)
+    db.update("Note", id, next)
+    ok(next)
+  }
+}
+
+test "Notes service creates, lists, and toggles notes" {
+  assert Notes.create("   ", "").is_err()
+  let created = Notes.create("Hello Aether", "First full-stack note").unwrap()
+  assert len(Notes.list().unwrap()) == 1
+  let toggled = Notes.toggle(created.id).unwrap()
+  assert toggled.done
+  assert Notes.by_id(created.id).unwrap().done
+}

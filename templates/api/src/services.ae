@@ -1,0 +1,23 @@
+import "./models.ae"
+
+service Items {
+  fn list() -> Result<List<Item>, String> uses [db.read, net] {
+    ok(db.all("Item"))
+  }
+
+  fn create(name: String) -> Result<Item, String>
+    uses [db.write, net]
+    requires len(name.trim()) > 0
+  {
+    let item = Item(id: "item-{uid()}", name: name.trim(), created_at: now())
+    db.insert("Item", item)
+    ok(item)
+  }
+}
+
+test "Items API creates and lists items" {
+  assert Items.create(" ").is_err()
+  let created = Items.create("Widget").unwrap()
+  assert created.name == "Widget"
+  assert len(Items.list().unwrap()) == 1
+}

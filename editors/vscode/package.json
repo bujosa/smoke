@@ -1,0 +1,40 @@
+{
+  "name": "aether-lang",
+  "displayName": "Aether (.ae)",
+  "description": "Syntax highlighting and zero-dependency Language Server Protocol (LSP) for Aether (.ae) full-stack language.",
+  "version": "0.5.0",
+  "publisher": "aether-lang",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:aether"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "aether",
+        "aliases": ["Aether", "aether"],
+        "extensions": [".ae"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "aether",
+        "scopeName": "source.aether",
+        "path": "./syntaxes/aether.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Aether",
+      "properties": {
+        "aether.binaryPath": {
+          "type": "string",
+          "default": "aether",
+          "description": "Path to the `aether` compiler binary."
+        }
+      }
+    }
+  }
+}

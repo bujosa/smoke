@@ -1,0 +1,29 @@
+// {{TITLE}} — Minimal Aether App
+
+fn greet(name: String) -> String {
+  let clean = name.trim()
+  if len(clean) == 0 {
+    return "Hello, Aether!"
+  }
+  "Hello, {clean}!"
+}
+
+view App() uses [ui] {
+  state name: String = ""
+
+  render {
+    Page(title: "{{TITLE}}", theme: "focus") {
+      Column(gap: 14, width: "md") {
+        Heading(greet(name))
+        Input(value: bind name, placeholder: "Type your name...")
+      }
+    }
+  }
+}
+
+route "/" -> App
+
+test "greet handles blank and named inputs" {
+  assert greet("") == "Hello, Aether!"
+  assert greet("Ada") == "Hello, Ada!"
+}

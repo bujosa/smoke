@@ -590,6 +590,26 @@ fn opt_expr(props: &[UiProp], name: &str, ctx: &EmitCtx, fallback: &str) -> Stri
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn token_class_suffix(props: &[UiProp], ctx: &EmitCtx) -> String {
+    let mut parts = Vec::new();
+    if let Some(w) = get_prop(props, "width") {
+        parts.push(format!(" ae-w-${{{}}}", emit_expr(w, ctx)));
+    }
+    if let Some(g) = get_prop(props, "grow") {
+        parts.push(format!("${{({}) ? \" ae-grow\" : \"\"}}", emit_expr(g, ctx)));
+    }
+    if let Some(r) = get_prop(props, "radius") {
+        parts.push(format!(" ae-r-${{{}}}", emit_expr(r, ctx)));
+    }
+    if let Some(t) = get_prop(props, "tone") {
+        parts.push(format!(" ae-tone-${{{}}}", emit_expr(t, ctx)));
+    }
+    if let Some(h) = get_prop(props, "hide_on") {
+        parts.push(format!(" ae-hide-${{{}}}", emit_expr(h, ctx)));
+    }
+    parts.join("")
+}
+
 fn emit_element_web(
     tag: &str,
     props: &[UiProp],
@@ -650,24 +670,27 @@ fn emit_element_web(
         "Column" => {
             let gap = opt_expr(props, "gap", ctx, "12");
             let pad = opt_expr(props, "padding", ctx, "0");
+            let tok = token_class_suffix(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-col\", style: `gap:${{{}}}px;padding:${{{}}}px` }}, {}, {}));\n",
-                indent, target, gap, pad, children_arg, key_js
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-col{}`, style: `gap:${{{}}}px;padding:${{{}}}px` }}, {}, {}));\n",
+                indent, target, tok, gap, pad, children_arg, key_js
             ));
         }
         "Grid" => {
             let cols = opt_expr(props, "columns", ctx, "3");
             let gap = opt_expr(props, "gap", ctx, "16");
+            let tok = token_class_suffix(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-grid\", style: `--ae-cols:${{{}}};gap:${{{}}}px` }}, {}, {}));\n",
-                indent, target, cols, gap, children_arg, key_js
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-grid{}`, style: `--ae-cols:${{{}}};gap:${{{}}}px` }}, {}, {}));\n",
+                indent, target, tok, cols, gap, children_arg, key_js
             ));
         }
         "Split" => {
             let gap = opt_expr(props, "gap", ctx, "20");
+            let tok = token_class_suffix(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: \"ae-split\", style: `gap:${{{}}}px` }}, {}, {}));\n",
-                indent, target, gap, children_arg, key_js
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-split{}`, style: `gap:${{{}}}px` }}, {}, {}));\n",
+                indent, target, tok, gap, children_arg, key_js
             ));
         }
         "Image" => {
@@ -779,17 +802,19 @@ fn emit_element_web(
             let align = opt_expr(props, "align", ctx, "\"center\"");
             let justify = opt_expr(props, "justify", ctx, "\"start\"");
             let compact = opt_expr(props, "compact", ctx, "\"wrap\"");
+            let tok = token_class_suffix(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-row ae-row-compact-${{{}}}`, style: `gap:${{{}}}px;align-items:${{{}}};justify-content:${{({} === \"between\" ? \"space-between\" : {} === \"end\" ? \"flex-end\" : {} === \"center\" ? \"center\" : \"flex-start\")}}` }}, {}, {}));\n",
-                indent, target, compact, gap, align, justify, justify, justify, children_arg, key_js
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-row ae-row-compact-${{{}}}{}`, style: `gap:${{{}}}px;align-items:${{{}}};justify-content:${{({} === \"between\" ? \"space-between\" : {} === \"end\" ? \"flex-end\" : {} === \"center\" ? \"center\" : \"flex-start\")}}` }}, {}, {}));\n",
+                indent, target, compact, tok, gap, align, justify, justify, justify, children_arg, key_js
             ));
         }
         "Card" => {
             let pad = opt_expr(props, "padding", ctx, "16");
             let variant = opt_expr(props, "variant", ctx, "\"default\"");
+            let tok = token_class_suffix(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-card ae-card-${{{}}}`, style: `padding:${{{}}}px` }}, {}, {}));\n",
-                indent, target, variant, pad, children_arg, key_js
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-card ae-card-${{{}}}{}`, style: `padding:${{{}}}px` }}, {}, {}));\n",
+                indent, target, variant, tok, pad, children_arg, key_js
             ));
         }
         "Heading" => {
@@ -1013,6 +1038,83 @@ fn emit_element_web(
                 indent, target, checked, label, disabled, control_id, on_change, key_js
             ));
         }
+        "Link" => {
+            let to = opt_expr(props, "to", ctx, "\"/\"");
+            let label = get_prop(props, "label")
+                .or_else(|| get_positional_prop(props, 0))
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "\"\"".to_string());
+            let variant = opt_expr(props, "variant", ctx, "\"default\"");
+            let control_id = opt_expr(props, "control_id", ctx, "null");
+            out.push_str(&format!(
+                "{}{{ const __rawTo = String({} || \"/\"); const __safeTo = /^(javascript|data):/i.test(__rawTo.trim()) ? \"#\" : __rawTo; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
+                indent, to, children_arg, children_arg, children_arg, label, target, variant, control_id, key_js
+            ));
+        }
+        "Textarea" => {
+            let rows = opt_expr(props, "rows", ctx, "3");
+            let placeholder = opt_expr(props, "placeholder", ctx, "\"\"");
+            let label = opt_expr(props, "label", ctx, "null");
+            let disabled = opt_expr(props, "disabled", ctx, "false");
+            let control_id = opt_expr(props, "control_id", ctx, "null");
+            let max_length = opt_expr(props, "max_length", ctx, "null");
+            let (val_js, on_input_js) = match get_prop(props, "value") {
+                Some(Expr {
+                    kind: ExprKind::Bind(state_name),
+                    ..
+                }) => (
+                    format!("state.{}", state_name),
+                    format!(
+                        "(e) => {{ state.{} = e.target.value; if (!e.isComposing) __ae_schedule(); }}",
+                        state_name
+                    ),
+                ),
+                Some(e) => (emit_expr(e, ctx), "null".to_string()),
+                None => ("\"\"".to_string(), "null".to_string()),
+            };
+            let on_comp_end = match get_prop(props, "value") {
+                Some(Expr {
+                    kind: ExprKind::Bind(state_name),
+                    ..
+                }) => format!(
+                    "(e) => {{ e.target.__aeComposing = false; state.{} = e.target.value; __ae_schedule(); }}",
+                    state_name
+                ),
+                _ => "null".to_string(),
+            };
+            let submit_js = get_prop(props, "on_submit").map(|h| emit_expr(h, ctx));
+            let cancel_js = get_prop(props, "on_cancel").map(|h| emit_expr(h, ctx));
+            let on_keydown_js = match (submit_js, cancel_js) {
+                (Some(sub), Some(can)) => format!(
+                    "(e) => {{ if ((e.metaKey || e.ctrlKey) && e.key === \"Enter\") {{ e.preventDefault(); ({})(); }} else if (e.key === \"Escape\") {{ e.preventDefault(); ({})(); }} }}",
+                    sub, can
+                ),
+                (Some(sub), None) => format!(
+                    "(e) => {{ if ((e.metaKey || e.ctrlKey) && e.key === \"Enter\") {{ e.preventDefault(); ({})(); }} }}",
+                    sub
+                ),
+                (None, Some(can)) => format!(
+                    "(e) => {{ if (e.key === \"Escape\") {{ e.preventDefault(); ({})(); }} }}",
+                    can
+                ),
+                (None, None) => "null".to_string(),
+            };
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"textarea\", {{ className: \"ae-textarea\", rows: Number({}) || 3, value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), maxLength: {}, \"data-ae-id\": {}, onCompositionStart: (e) => {{ e.target.__aeComposing = true; }}, onCompositionEnd: {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
+                indent, target, rows, val_js, placeholder, label, disabled, max_length, control_id, on_comp_end, on_input_js, on_keydown_js, key_js
+            ));
+        }
+        "Spinner" => {
+            let label = get_prop(props, "label")
+                .or_else(|| get_positional_prop(props, 0))
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "\"\"".to_string());
+            let size = opt_expr(props, "size", ctx, "\"md\"");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"div\", {{ className: `ae-spinner ae-spinner-${{{}}}`, role: \"status\", \"aria-live\": \"polite\" }}, [__ae_h(\"span\", {{ className: \"ae-spinner-ring\" }}, []), ...(String({}) ? [__ae_h(\"span\", {{ className: \"ae-spinner-label\" }}, [String({})])] : [])], {}));\n",
+                indent, target, size, label, label, key_js
+            ));
+        }
         other => {
             if ctx.views.contains(other) {
                 let mut pairs = Vec::new();
@@ -1072,7 +1174,12 @@ fn indent_block(s: &str, prefix: &str) -> String {
 
 const WEB_RUNTIME_JS: &str = r##"
 const __AE_NET_ERR = "No se pudo conectar. Inténtalo de nuevo.";
-let __aeAuthToken = (typeof sessionStorage !== "undefined" && sessionStorage.getItem("__ae_token")) || "";
+let __aeAuthToken = (() => {
+  try {
+    if (typeof localStorage !== "undefined") return localStorage.getItem("__ae_token") || "";
+  } catch (_) {}
+  return "";
+})();
 let __ae_onRouteChange = null;
 
 function __ae_matchRoute(routes, pathname) {
@@ -1262,11 +1369,11 @@ const ui = {
   },
   set_token(token) {
     __aeAuthToken = String(token || "");
-    try { if (typeof sessionStorage !== "undefined") sessionStorage.setItem("__ae_token", __aeAuthToken); } catch (_) {}
+    try { if (typeof localStorage !== "undefined") localStorage.setItem("__ae_token", __aeAuthToken); } catch (_) {}
   },
   clear_token() {
     __aeAuthToken = "";
-    try { if (typeof sessionStorage !== "undefined") sessionStorage.removeItem("__ae_token"); } catch (_) {}
+    try { if (typeof localStorage !== "undefined") localStorage.removeItem("__ae_token"); } catch (_) {}
   },
   get_token() {
     return __aeAuthToken;
@@ -1297,8 +1404,8 @@ const storage = {
   get(key) {
     const k = String(key);
     try {
-      if (typeof sessionStorage !== "undefined") {
-        const v = sessionStorage.getItem(`__ae_s:${k}`);
+      if (typeof localStorage !== "undefined") {
+        const v = localStorage.getItem(`__ae_s:${k}`);
         if (v !== null) return v;
       }
     } catch (_) {}
@@ -1309,14 +1416,14 @@ const storage = {
     const v = String(val ?? "");
     __aeMemStorage.set(k, v);
     try {
-      if (typeof sessionStorage !== "undefined") sessionStorage.setItem(`__ae_s:${k}`, v);
+      if (typeof localStorage !== "undefined") localStorage.setItem(`__ae_s:${k}`, v);
     } catch (_) {}
   },
   remove(key) {
     const k = String(key);
     __aeMemStorage.delete(k);
     try {
-      if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(`__ae_s:${k}`);
+      if (typeof localStorage !== "undefined") localStorage.removeItem(`__ae_s:${k}`);
     } catch (_) {}
   },
 };
@@ -1354,8 +1461,13 @@ function __ae_applyProps(el, prevProps, nextProps) {
       if (v == null) el.removeAttribute("style");
       else if (el.getAttribute("style") !== v) el.setAttribute("style", v);
     } else if (k === "value") {
-      const nextVal = String(v ?? "");
-      if (el.value !== nextVal) el.value = nextVal;
+      if (!el.__aeComposing) {
+        const nextVal = String(v ?? "");
+        if (el.value !== nextVal) el.value = nextVal;
+      }
+    } else if (k === "maxLength") {
+      if (v == null) el.removeAttribute("maxlength");
+      else el.setAttribute("maxlength", String(v));
     } else if (k === "checked") {
       el.checked = Boolean(v);
     } else if (k === "selected") {
@@ -2361,5 +2473,95 @@ body {
   .ae-modal-dialog { max-height: 92vh; border-radius: 18px 18px 12px 12px; }
   .ae-modal-header { padding: 14px 16px; }
   .ae-modal-body { padding: 16px; }
+  .ae-hide-mobile { display: none !important; }
 }
+@media (min-width: 640px) {
+  .ae-hide-desktop { display: none !important; }
+}
+
+/* ---- v0.5 UI Primitives & Typed Layout Tokens ---- */
+.ae-w-auto { width: auto; }
+.ae-w-full { width: 100%; }
+.ae-w-sm { width: 100%; max-width: 440px; margin-inline: auto; }
+.ae-w-md { width: 100%; max-width: 680px; margin-inline: auto; }
+.ae-w-lg { width: 100%; max-width: 980px; margin-inline: auto; }
+.ae-grow { flex: 1 1 0%; min-width: 0; }
+.ae-r-none { border-radius: 0 !important; }
+.ae-r-sm { border-radius: 8px !important; }
+.ae-r-md { border-radius: 14px !important; }
+.ae-r-lg { border-radius: 20px !important; }
+.ae-r-full { border-radius: 999px !important; }
+.ae-tone-muted { background: var(--surface-2) !important; }
+.ae-tone-accent { border-color: var(--accent) !important; }
+.ae-tone-success { border-color: #10b981 !important; }
+.ae-tone-warning { border-color: #f59e0b !important; }
+.ae-tone-danger { border-color: var(--danger) !important; }
+
+.ae-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+.ae-link:hover { text-decoration: underline; }
+.ae-link-muted { color: var(--muted); font-weight: 500; }
+.ae-link-muted:hover { color: var(--text); }
+.ae-link-button {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface);
+  color: var(--text);
+}
+.ae-link-button:hover {
+  text-decoration: none;
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+
+.ae-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 11px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px 13px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.ae-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ae-textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.ae-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.ae-spinner-ring {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2.5px solid var(--surface-border);
+  border-top-color: var(--accent);
+  animation: ae-spin 700ms linear infinite;
+}
+.ae-spinner-sm .ae-spinner-ring { width: 14px; height: 14px; border-width: 2px; }
+.ae-spinner-lg .ae-spinner-ring { width: 26px; height: 26px; border-width: 3px; }
+@keyframes ae-spin { to { transform: rotate(360deg); } }
 "##;

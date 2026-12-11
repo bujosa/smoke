@@ -1,0 +1,4 @@
+.aether-dev/
+.aether-data/
+dist/
+.env

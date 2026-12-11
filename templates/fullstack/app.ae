@@ -1,0 +1,8 @@
+// {{TITLE}} — Full-Stack Aether App (Backend + Web + Mobile)
+
+import "./src/models.ae"
+import "./src/services.ae"
+import "./src/views.ae"
+
+route "/" -> HomePage
+route "/note/:id" -> NoteDetailPage

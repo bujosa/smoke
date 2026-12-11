@@ -1,13 +1,16 @@
 use std::env;
 use std::path::PathBuf;
-use std::process::{self, Command};
+use std::process;
 use std::time::Instant;
 
 use aether::{analyze_file, codegen::{build_program, test_runner, BuildTarget}};
+use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
 use aether::json::Json;
+use aether::lsp::run_lsp_stdio;
 use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
+use aether::scaffold::{scaffold_project, ProjectTemplate};
 use aether::spec::AETHER_AGENT_SPEC;
 
 fn main() {
@@ -31,6 +34,8 @@ fn main() {
         "build" => cmd_build(rest),
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
+        "new" => cmd_new(rest),
+        "lsp" => run_lsp_stdio(),
         "--version" | "-v" => {
             println!("aether 0.4.0");
             0
@@ -56,7 +61,9 @@ USAGE:
   aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--json]
                                                               Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
-  aether dev     <file.ae> [--port 3000]                      Compile and start live full-stack Backend + Web server"#
+  aether dev     <file.ae> [--port 3000]                      Live-reloading full-stack dev server (watch + SSE HMR)
+  aether new     <name> [--template fullstack|api|minimal]    Scaffold a new Aether project
+  aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors"#
     );
 }
 
@@ -79,7 +86,7 @@ fn first_positional(args: &[String]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "--target" || a == "--out" || a == "--port" {
+        if a == "--target" || a == "--out" || a == "--port" || a == "--template" {
             i += 2;
             continue;
         }
@@ -329,50 +336,47 @@ fn cmd_dev(args: &[String]) -> i32 {
         return 1;
     };
     let port = get_opt(args, "--port").unwrap_or_else(|| "3000".to_string());
-    let out_dir = PathBuf::from(".aether-dev");
+    run_dev(&file_path, &port)
+}
 
-    let start = Instant::now();
-    let res = match analyze_file(&file_path) {
-        Ok(r) => r,
+fn cmd_new(args: &[String]) -> i32 {
+    let Some(name) = first_positional(args) else {
+        eprintln!("Usage: aether new <name> [--template fullstack|api|minimal]");
+        return 1;
+    };
+    let tmpl_name = get_opt(args, "--template").unwrap_or_else(|| "fullstack".to_string());
+    let template = match ProjectTemplate::parse(&tmpl_name) {
+        Ok(t) => t,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-    if res.has_errors() {
-        for d in &res.diagnostics {
-            eprint!("{}", d.render_human_with_map(&res.files));
+    let target_dir = PathBuf::from(&name);
+    let project_label = target_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&name);
+    match scaffold_project(&target_dir, project_label, template) {
+        Ok(files) => {
+            println!(
+                "Created Aether ({}) project '{}' ({} files):",
+                tmpl_name,
+                name,
+                files.len()
+            );
+            for f in &files {
+                println!("  + {}", f.display());
+            }
+            println!("\nNext steps:");
+            println!("  cd {}", name);
+            println!("  aether check app.ae");
+            println!("  aether test app.ae");
+            println!("  aether dev app.ae --port 3000");
+            0
         }
-        return 1;
-    }
-
-    if let Err(e) = build_program(&res.program, BuildTarget::All, &out_dir) {
-        eprintln!("Build failed: {}", e);
-        return 1;
-    }
-    println!(
-        "[aether] Compiled '{}' (server + web + mobile) in {}ms",
-        file_path,
-        start.elapsed().as_millis()
-    );
-
-    let server_path = out_dir.join("server").join("server.mjs");
-    let runtime = if Command::new("bun").arg("--version").output().is_ok() {
-        "bun"
-    } else {
-        "node"
-    };
-
-    println!("[aether] Starting {} on http://localhost:{}", runtime, port);
-    let status = Command::new(runtime)
-        .arg(&server_path)
-        .env("PORT", &port)
-        .status();
-
-    match status {
-        Ok(s) => s.code().unwrap_or(0),
         Err(e) => {
-            eprintln!("Failed to launch dev server: {}", e);
+            eprintln!("{}", e);
             1
         }
     }

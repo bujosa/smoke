@@ -1,0 +1,233 @@
+// Zero-dependency VS Code LSP client for `aether lsp` (no npm install required).
+const vscode = require("vscode");
+const { spawn } = require("child_process");
+
+class AetherLspClient {
+  constructor(binaryPath, workspaceRoot, diagCollection) {
+    this.binaryPath = binaryPath;
+    this.workspaceRoot = workspaceRoot;
+    this.diagCollection = diagCollection;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buf = Buffer.alloc(0);
+    this.proc = null;
+  }
+
+  start() {
+    this.proc = spawn(this.binaryPath, ["lsp"], {
+      cwd: this.workspaceRoot || undefined,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.proc.stdout.on("data", (chunk) => this.onData(chunk));
+    this.proc.on("exit", () => {
+      for (const { resolve } of this.pending.values()) resolve(null);
+      this.pending.clear();
+    });
+
+    return this.request("initialize", {
+      processId: process.pid,
+      rootUri: this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot).toString() : null,
+      capabilities: {},
+    }).then(() => {
+      this.notify("initialized", {});
+    });
+  }
+
+  stop() {
+    if (!this.proc) return;
+    try {
+      this.notify("exit", {});
+      this.proc.kill();
+    } catch (_) {}
+    this.proc = null;
+  }
+
+  sendRaw(obj) {
+    if (!this.proc || !this.proc.stdin.writable) return;
+    const body = Buffer.from(JSON.stringify(obj), "utf8");
+    const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "utf8");
+    this.proc.stdin.write(Buffer.concat([header, body]));
+  }
+
+  request(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.pending.set(id, { resolve });
+      this.sendRaw({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  notify(method, params) {
+    this.sendRaw({ jsonrpc: "2.0", method, params });
+  }
+
+  onData(chunk) {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    while (true) {
+      const sep = this.buf.indexOf("\r\n\r\n");
+      if (sep === -1) return;
+      const header = this.buf.slice(0, sep).toString("ascii");
+      const m = /Content-Length:\s*(\d+)/i.exec(header);
+      if (!m) {
+        this.buf = this.buf.slice(sep + 4);
+        continue;
+      }
+      const len = Number(m[1]);
+      if (this.buf.length < sep + 4 + len) return;
+      const payload = this.buf.slice(sep + 4, sep + 4 + len).toString("utf8");
+      this.buf = this.buf.slice(sep + 4 + len);
+      try {
+        this.onMessage(JSON.parse(payload));
+      } catch (_) {}
+    }
+  }
+
+  onMessage(msg) {
+    if (msg.id != null && this.pending.has(msg.id)) {
+      const { resolve } = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      resolve(msg.result);
+      return;
+    }
+    if (msg.method === "textDocument/publishDiagnostics" && msg.params) {
+      const uri = vscode.Uri.parse(msg.params.uri);
+      const diags = (msg.params.diagnostics || []).map((d) => {
+        const range = new vscode.Range(
+          d.range.start.line,
+          d.range.start.character,
+          d.range.end.line,
+          d.range.end.character
+        );
+        const sev =
+          d.severity === 2
+            ? vscode.DiagnosticSeverity.Warning
+            : vscode.DiagnosticSeverity.Error;
+        const vd = new vscode.Diagnostic(range, d.message, sev);
+        vd.code = d.code;
+        vd.source = d.source || "aether";
+        return vd;
+      });
+      this.diagCollection.set(uri, diags);
+    }
+  }
+}
+
+let client = null;
+
+async function activate(context) {
+  const cfg = vscode.workspace.getConfiguration("aether");
+  const binaryPath = cfg.get("binaryPath", "aether");
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || null;
+  const diagCollection = vscode.languages.createDiagnosticCollection("aether");
+  context.subscriptions.push(diagCollection);
+
+  client = new AetherLspClient(binaryPath, root, diagCollection);
+  await client.start();
+
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.languageId === "aether") {
+      client.notify("textDocument/didOpen", {
+        textDocument: {
+          uri: doc.uri.toString(),
+          languageId: "aether",
+          version: doc.version,
+          text: doc.getText(),
+        },
+      });
+    }
+  }
+
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId === "aether") {
+        client.notify("textDocument/didOpen", {
+          textDocument: {
+            uri: doc.uri.toString(),
+            languageId: "aether",
+            version: doc.version,
+            text: doc.getText(),
+          },
+        });
+      }
+    }),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document.languageId === "aether") {
+        client.notify("textDocument/didChange", {
+          textDocument: { uri: e.document.uri.toString(), version: e.document.version },
+          contentChanges: [{ text: e.document.getText() }],
+        });
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.languageId === "aether") {
+        client.notify("textDocument/didClose", {
+          textDocument: { uri: doc.uri.toString() },
+        });
+      }
+    }),
+    vscode.languages.registerHoverProvider("aether", {
+      async provideHover(doc, pos) {
+        const res = await client.request("textDocument/hover", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.contents) return null;
+        return new vscode.Hover(new vscode.MarkdownString(res.contents.value || ""));
+      },
+    }),
+    vscode.languages.registerDefinitionProvider("aether", {
+      async provideDefinition(doc, pos) {
+        const res = await client.request("textDocument/definition", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.uri) return null;
+        const range = new vscode.Range(
+          res.range.start.line,
+          res.range.start.character,
+          res.range.end.line,
+          res.range.end.character
+        );
+        return new vscode.Location(vscode.Uri.parse(res.uri), range);
+      },
+    }),
+    vscode.languages.registerCodeActionsProvider("aether", {
+      async provideCodeActions(doc, range) {
+        const res = await client.request("textDocument/codeAction", {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character },
+          },
+          context: { diagnostics: [] },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((a) => {
+          const action = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+          action.isPreferred = Boolean(a.isPreferred);
+          const edit = new vscode.WorkspaceEdit();
+          for (const [uriStr, edits] of Object.entries(a.edit?.changes || {})) {
+            const targetUri = vscode.Uri.parse(uriStr);
+            for (const te of edits) {
+              const r = new vscode.Range(
+                te.range.start.line,
+                te.range.start.character,
+                te.range.end.line,
+                te.range.end.character
+              );
+              edit.replace(targetUri, r, te.newText);
+            }
+          }
+          action.edit = edit;
+          return action;
+        });
+      },
+    })
+  );
+}
+
+function deactivate() {
+  if (client) client.stop();
+}
+
+module.exports = { activate, deactivate };

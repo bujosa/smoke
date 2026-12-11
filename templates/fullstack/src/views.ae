@@ -1,0 +1,122 @@
+import "./models.ae"
+import "./services.ae"
+
+view HomePage() uses [ui, net] {
+  state notes: List<Note> = []
+  state title: String = ""
+  state body: String = ""
+  state loading: Bool = true
+  state error_msg: String = ""
+
+  on_mount {
+    refresh()
+  }
+
+  fn refresh() uses [net] {
+    loading = true
+    match Notes.list() {
+      Ok(list) => { notes = list }
+      Err(e) => { error_msg = e }
+    }
+    loading = false
+  }
+
+  fn add_note() uses [ui, net] {
+    error_msg = ""
+    match Notes.create(title, body) {
+      Ok(_) => {
+        title = ""
+        body = ""
+        ui.toast("Note saved")
+        refresh()
+      }
+      Err(e) => { error_msg = e }
+    }
+  }
+
+  fn toggle_note(id: String) uses [net] {
+    match Notes.toggle(id) {
+      Ok(_) => { refresh() }
+      Err(e) => { error_msg = e }
+    }
+  }
+
+  render {
+    Page(title: "{{TITLE}}", theme: "focus") {
+      Column(gap: 16, width: "lg") {
+        Heading("{{TITLE}}")
+        Subheading("Full-stack Aether app — Backend (SQLite), Web & Mobile")
+
+        Card(padding: 16, variant: "elevated", radius: "md") {
+          Column(gap: 10) {
+            Input(value: bind title, placeholder: "Note title...", label: "Title", on_submit: add_note)
+            Textarea(value: bind body, rows: 3, placeholder: "Details (optional)...", label: "Body", on_submit: add_note)
+            if error_msg != "" {
+              Banner(tone: "error", text: error_msg)
+            }
+            Button(label: "+ Add Note", variant: "primary", on_click: add_note)
+          }
+        }
+
+        if loading {
+          Spinner(label: "Loading notes...", size: "md")
+        } else if len(notes) == 0 {
+          EmptyState(title: "No notes yet", subtitle: "Create your first note above.")
+        } else {
+          Card(padding: 0, variant: "list") {
+            for n in notes {
+              Card(padding: 14, variant: "item", key: n.id) {
+                Row(gap: 10, align: "center", justify: "between") {
+                  Row(gap: 8, align: "center") {
+                    Checkbox(checked: n.done, label: n.title, on_change: (_) => toggle_note(n.id))
+                    Text(n.title, strike: n.done)
+                  }
+                  Link(to: "/note/{n.id}", label: "Open →", variant: "muted")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+view NoteDetailPage(id: String) uses [ui, net] {
+  state note: Option<Note> = None
+  state loading: Bool = true
+
+  on_mount {
+    match Notes.by_id(id) {
+      Ok(n) => { note = some(n) }
+      Err(_) => { note = None }
+    }
+    loading = false
+  }
+
+  render {
+    Page(title: "Note Detail", theme: "focus") {
+      Column(gap: 16, width: "md") {
+        Link(to: "/", label: "← Back to all notes", variant: "button")
+        if loading {
+          Spinner(label: "Loading...", size: "md")
+        } else {
+          if let Some(n) = note {
+            Card(padding: 18, variant: "elevated") {
+              Column(gap: 10) {
+                Heading(n.title)
+                if n.body != "" {
+                  Text(n.body)
+                } else {
+                  Subheading("No body text.")
+                }
+              }
+            }
+          } else {
+            EmptyState(title: "Note not found", subtitle: "This note does not exist.")
+          }
+        }
+      }
+    }
+  }
+}

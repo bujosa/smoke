@@ -1,0 +1,7 @@
+model Note {
+  id: String
+  title: String where len(title) >= 1
+  body: String = ""
+  done: Bool = false
+  created_at: Int = 0
+}
