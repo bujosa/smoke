@@ -138,7 +138,7 @@ pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
-    "all", "find", "exists", "where", "first", "count", "insert", "upsert", "update", "patch",
+    "all", "find", "exists", "where", "first", "count", "children", "parent", "insert", "upsert", "update", "patch",
     "delete", "delete_where", "transaction", "reset",
 ];
 
@@ -516,6 +516,75 @@ impl<'a> Checker<'a> {
 
         // Pass 3: Detect indirect component render cycles (A -> B -> A)
         self.check_view_cycles();
+
+        // Pass 4: Capability-gated package sandboxing (`E0309`)
+        self.check_package_permissions(program);
+    }
+
+    fn check_package_permissions(&mut self, program: &Program) {
+        if program.modules.is_empty() {
+            return;
+        }
+        let find_pkg = |span: Span| -> Option<&PackageOrigin> {
+            program
+                .modules
+                .iter()
+                .find(|m| span.start >= m.span.start && span.start <= m.span.end)
+                .and_then(|m| m.package.as_ref())
+        };
+        let mut verify_uses = |origin: &PackageOrigin, owner: &str, uses: &[EffectRef]| {
+            let Some(allowed) = &origin.allowed_permissions else {
+                return;
+            };
+            for eff in uses {
+                if !allowed.iter().any(|p| p == &eff.name) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0309",
+                            "security",
+                            format!(
+                                "Package '{}' ({}) uses capability '{}' which is not permitted by its manifest permissions [{}]",
+                                origin.name,
+                                owner,
+                                eff.name,
+                                allowed.join(", ")
+                            ),
+                            eff.span,
+                        )
+                        .with_hint(format!(
+                            "Only grant '{}' in aether.json \"permissions\" if you trust package '{}' with that capability.",
+                            eff.name, origin.name
+                        )),
+                    );
+                }
+            }
+        };
+
+        for item in &program.items {
+            match item {
+                Item::Fn(f) => {
+                    if let Some(pkg) = find_pkg(f.span) {
+                        verify_uses(pkg, &format!("fn {}", f.name), &f.uses);
+                    }
+                }
+                Item::Service(s) => {
+                    if let Some(pkg) = find_pkg(s.span) {
+                        for m in &s.methods {
+                            verify_uses(pkg, &format!("{}.{}", s.name, m.name), &m.uses);
+                        }
+                    }
+                }
+                Item::View(v) => {
+                    if let Some(pkg) = find_pkg(v.span) {
+                        verify_uses(pkg, &format!("view {}", v.name), &v.uses);
+                        for m in &v.methods {
+                            verify_uses(pkg, &format!("{}.{}", v.name, m.name), &m.uses);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn check_not_reserved(&mut self, name: &str, span: Span) {
@@ -3814,7 +3883,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let eff = match method {
-            "all" | "find" | "exists" | "where" | "first" | "count" => "db.read",
+            "all" | "find" | "exists" | "where" | "first" | "count" | "children" | "parent" => "db.read",
             _ => "db.write",
         };
         effects.entry(eff.to_string()).or_insert(call_span);
@@ -4110,8 +4179,8 @@ impl<'a> Checker<'a> {
             _ => {
                 let expected = match method {
                     "all" => 1,
-                    "update" => 3,
-                    _ => 2, // find, exists, insert, upsert, delete
+                    "update" | "children" => 3,
+                    _ => 2, // find, exists, parent, insert, upsert, delete
                 };
                 if self.expect_arg_count(&api, expected, args, call_span) {
                     self.check_db_table(&api, args);

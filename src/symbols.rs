@@ -331,6 +331,8 @@ impl SymbolIndex {
                     ("all", "method", "db.all(\"Model\") -> List<Model>"),
                     ("find", "method", "db.find(\"Model\", id) -> Option<Model>"),
                     ("exists", "method", "db.exists(\"Model\", id) -> Bool"),
+                    ("children", "method", "db.children(\"ChildModel\", \"fk_field\", parent_id) -> List<ChildModel>"),
+                    ("parent", "method", "db.parent(\"ParentModel\", fk_id) -> Option<ParentModel>"),
                     ("where", "method", "db.where(\"Model\", field: val, order_by:, limit:, offset:) -> List<Model>"),
                     ("first", "method", "db.first(\"Model\", field: val, order_by:) -> Option<Model>"),
                     ("count", "method", "db.count(\"Model\", field: val) -> Int"),

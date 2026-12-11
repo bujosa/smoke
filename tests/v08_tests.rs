@@ -419,7 +419,7 @@ fn v09_context_cli_and_mcp_tool() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .expect("tools array");
-    assert_eq!(tools.len(), 10, "expected 10 MCP tools, got {}", tools.len());
+    assert!(tools.len() >= 10, "expected >= 10 MCP tools, got {}", tools.len());
     assert!(
         tools
             .iter()

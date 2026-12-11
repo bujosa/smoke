@@ -50,6 +50,27 @@ pub fn resolve(program: &mut Program) -> Vec<Diagnostic> {
             exports[idx].push(name.to_string());
         }
     }
+    // Propagate bare re-exports (`import "./sub.ae"`) transitively so package entry barrels
+    // (`src/lib.ae`) expose symbols declared in their internal submodules cleanly.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (midx, module) in program.modules.iter().enumerate() {
+            for imp in &module.imports {
+                if imp.decl.alias.is_none() && imp.decl.names.is_none() {
+                    if let Some(target) = imp.target {
+                        let sub_exports = exports[target].clone();
+                        for sym in sub_exports {
+                            if !exports[midx].contains(&sym) {
+                                exports[midx].push(sym);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let modules = program.modules.clone();
     for (midx, module) in modules.iter().enumerate() {

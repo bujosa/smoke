@@ -9,6 +9,16 @@ pub struct Program {
     pub modules: Vec<ModuleInfo>,
 }
 
+/// Capability & provenance metadata when a module was loaded from an external Aether package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageOrigin {
+    pub name: String,
+    pub version: String,
+    /// If `Some`, the compiler statically enforces (`E0309`) that no item in this package
+    /// uses any effect outside this allowlist.
+    pub allowed_permissions: Option<Vec<String>>,
+}
+
 /// Per-file module metadata recorded by the loader.
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
@@ -17,6 +27,8 @@ pub struct ModuleInfo {
     /// Virtual byte range covered by this file inside the merged `FileMap`.
     pub span: Span,
     pub imports: Vec<ModuleImport>,
+    /// Populated when this module belongs to an imported dependency package.
+    pub package: Option<PackageOrigin>,
 }
 
 #[derive(Debug, Clone)]

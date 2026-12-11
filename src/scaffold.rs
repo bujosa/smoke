@@ -1,4 +1,4 @@
-//! Project scaffolder (`aether new <name> [--template fullstack|api|minimal]`).
+//! Project scaffolder (`aether new <name> [--template fullstack|api|minimal|package]`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ pub enum ProjectTemplate {
     Fullstack,
     Api,
     Minimal,
+    Package,
 }
 
 impl ProjectTemplate {
@@ -16,8 +17,9 @@ impl ProjectTemplate {
             "fullstack" => Ok(Self::Fullstack),
             "api" => Ok(Self::Api),
             "minimal" => Ok(Self::Minimal),
+            "package" => Ok(Self::Package),
             other => Err(format!(
-                "Unknown template '{}'. Expected 'fullstack', 'api', or 'minimal'.",
+                "Unknown template '{}'. Expected 'fullstack', 'api', 'minimal', or 'package'.",
                 other
             )),
         }
@@ -127,6 +129,32 @@ pub fn scaffold_project(
                 "app.ae",
                 include_str!("../templates/minimal/app.ae")
                     .replace("{{TITLE}}", &title),
+            ));
+            files.push((
+                ".gitignore",
+                include_str!("../templates/shared/gitignore").to_string(),
+            ));
+            files.push((
+                "AGENTS.md",
+                include_str!("../templates/shared/AGENTS.md")
+                    .replace("{{NAME}}", project_name),
+            ));
+        }
+        ProjectTemplate::Package => {
+            files.push((
+                "aether.json",
+                include_str!("../templates/package/aether.json")
+                    .replace("{{NAME}}", project_name),
+            ));
+            files.push((
+                "src/lib.ae",
+                include_str!("../templates/package/src/lib.ae")
+                    .replace("{{NAME}}", project_name),
+            ));
+            files.push((
+                "README.md",
+                include_str!("../templates/package/README.md")
+                    .replace("{{NAME}}", project_name),
             ));
             files.push((
                 ".gitignore",

@@ -28,9 +28,13 @@ jobs:
           ./target/release/aether test apps/shop.ae
           ./target/release/aether fmt examples/tasks.ae >/dev/null
           ./target/release/aether openapi apps/shop.ae | grep -q '"3.1.0"'
+          ./target/release/aether migrate apps/shop.ae | grep -q 'ON DELETE CASCADE'
           ./target/release/aether context apps/shop.ae --json | grep -q '"ok": true'
+          ./target/release/aether check packages/aether-kit/src/lib.ae
+          ./target/release/aether test packages/aether-kit/src/lib.ae
+          ./target/release/aether pkg pack packages/aether-kit --out /tmp/aether-kit.tar.gz
           ./target/release/aether doctor --json | grep -q '"ok": true'
-          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/aether mcp | grep -q aether_context
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/aether mcp | grep -q aether_pkg_audit
           ./target/release/aether build apps/todo.ae --target all --out dist-todo --minify
           node --check dist-todo/server/server.mjs
           node --check dist-todo/web/app.js
@@ -43,3 +47,6 @@ jobs:
             ./target/release/aether check "/tmp/ci-aether-$tmpl/app.ae"
             ./target/release/aether test "/tmp/ci-aether-$tmpl/app.ae"
           done
+          ./target/release/aether new /tmp/ci-aether-pkg --template package
+          ./target/release/aether check /tmp/ci-aether-pkg/src/lib.ae
+          ./target/release/aether test /tmp/ci-aether-pkg/src/lib.ae

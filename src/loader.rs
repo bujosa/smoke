@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Item, ModuleImport, ModuleInfo, Program};
+use crate::ast::{Item, ModuleImport, ModuleInfo, PackageOrigin, Program};
 use crate::diagnostic::Diagnostic;
+use crate::package;
 use crate::parser;
 use crate::span::{FileEntry, FileMap, SourceFile, Span};
 
@@ -75,11 +76,17 @@ impl<'a> Loader<'a> {
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let source = self.read_file_source(&canonical, path)?;
         self.root_dir = canonical.parent().map(|p| p.to_path_buf());
-        self.process_file(canonical, display, source);
+        self.process_file(canonical, display, source, None);
         Ok(())
     }
 
-    fn process_file(&mut self, canonical: PathBuf, display: String, source: String) {
+    fn process_file(
+        &mut self,
+        canonical: PathBuf,
+        display: String,
+        source: String,
+        pkg_origin: Option<PackageOrigin>,
+    ) {
         if self.visited.contains(&canonical) {
             return;
         }
@@ -92,6 +99,7 @@ impl<'a> Loader<'a> {
             name: display.clone(),
             span: Span::new(base_offset, base_offset + source.len() + 1),
             imports: Vec::new(),
+            package: pkg_origin.clone(),
         });
         self.module_index.insert(canonical.clone(), module_idx);
         self.entries.push(FileEntry {
@@ -112,12 +120,38 @@ impl<'a> Loader<'a> {
         for item in prog.items {
             match item {
                 Item::Import(imp) => {
-                    let rel = if imp.path.ends_with(".ae") {
-                        imp.path.clone()
+                    let is_relative = imp.path.starts_with("./")
+                        || imp.path.starts_with("../")
+                        || imp.path.starts_with('/');
+
+                    let (target_path, child_pkg_origin) = if is_relative {
+                        let rel = if imp.path.ends_with(".ae") {
+                            imp.path.clone()
+                        } else {
+                            format!("{}.ae", imp.path)
+                        };
+                        (parent_dir.join(&rel), pkg_origin.clone())
                     } else {
-                        format!("{}.ae", imp.path)
+                        match package::resolve_package_import(&imp.path, &parent_dir) {
+                            Ok(resolved) => (resolved.file_path, Some(resolved.origin)),
+                            Err(msg) => {
+                                let pkg_head = imp.path.split('/').next().unwrap_or(&imp.path);
+                                self.diagnostics.push(
+                                    Diagnostic::error("E0046", "package", msg, imp.path_span)
+                                        .with_hint(format!(
+                                            "Add '{}' via `aether add {} --path <dir>` or `aether add {} --git <url>` (or use `./{}` for a local file).",
+                                            pkg_head, pkg_head, pkg_head, imp.path
+                                        )),
+                                );
+                                self.modules[module_idx].imports.push(ModuleImport {
+                                    decl: imp,
+                                    target: None,
+                                });
+                                continue;
+                            }
+                        }
                     };
-                    let target_path = parent_dir.join(&rel);
+
                     let target_canon =
                         fs::canonicalize(&target_path).unwrap_or_else(|_| target_path.clone());
                     let exists = target_path.exists()
@@ -133,7 +167,7 @@ impl<'a> Loader<'a> {
                             )
                             .with_hint(format!(
                                 "Check that '{}' exists relative to '{}'.",
-                                rel, display
+                                imp.path, display
                             )),
                         );
                         self.modules[module_idx].imports.push(ModuleImport {
@@ -179,7 +213,12 @@ impl<'a> Loader<'a> {
                                         .map(|p| p.display().to_string())
                                 })
                                 .unwrap_or_else(|| target_canon.display().to_string());
-                            self.process_file(target_canon.clone(), child_display, child_src);
+                            self.process_file(
+                                target_canon.clone(),
+                                child_display,
+                                child_src,
+                                child_pkg_origin,
+                            );
                             let target = self.module_index.get(&target_canon).copied();
                             self.modules[module_idx]
                                 .imports
@@ -204,6 +243,9 @@ impl<'a> Loader<'a> {
                         self.resolve_extern(ext, &parent_dir, &display);
                     }
                     own_items.push(Item::Fn(f));
+                }
+                Item::Test(_) if pkg_origin.is_some() => {
+                    // Do not execute dependency packages' internal unit tests when running the consumer's `aether test`
                 }
                 other => own_items.push(other),
             }

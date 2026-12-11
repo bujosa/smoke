@@ -1,0 +1,9 @@
+{
+  "name": "{{NAME}}",
+  "version": "0.1.0",
+  "description": "Reusable capability-sandboxed Aether package",
+  "kind": "package",
+  "entry": "src/lib.ae",
+  "license": "MIT",
+  "permissions": []
+}

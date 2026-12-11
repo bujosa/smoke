@@ -1,0 +1,23 @@
+// aether-kit — Reusable Cross-Platform UI Components (`uses [ui]`)
+
+view MetricPill(label: String, value: String, tone: String) uses [ui] {
+  render {
+    Card(padding: 12, radius: "md") {
+      Row(justify: "between", align: "center", gap: 10) {
+        Text(label, muted: true)
+        Badge(value, tone: tone)
+      }
+    }
+  }
+}
+
+view SectionNote(title: String, body: String) uses [ui] {
+  render {
+    Card(padding: 14, radius: "md") {
+      Column(gap: 6) {
+        Subheading(title)
+        Text(body)
+      }
+    }
+  }
+}

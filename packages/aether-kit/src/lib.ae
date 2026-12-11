@@ -1,0 +1,53 @@
+// aether-kit — Official Reusable Capability-Sandboxed Aether Package (`permissions: ["ui"]`)
+// Import in any app via:
+//   import { slugify, format_usd, MetricPill } from "aether-kit"
+//   import "aether-kit" as kit
+
+import "./ui.ae"
+
+fn slugify(raw: String) -> String {
+  raw
+    .trim()
+    .to_lower()
+    .replace(" ", "-")
+    .replace("_", "-")
+}
+
+fn clamp_int(value: Int, low: Int, high: Int) -> Int {
+  if value < low {
+    low
+  } else if value > high {
+    high
+  } else {
+    value
+  }
+}
+
+fn format_usd(cents: Int) -> String {
+  let neg = cents < 0
+  let abs_c = abs(cents)
+  let dollars = floor(abs_c / 100)
+  let rem = abs_c - dollars * 100
+  let pad = if rem < 10 { "0{rem}" } else { "{rem}" }
+  if neg { "-${dollars}.{pad}" } else { "${dollars}.{pad}" }
+}
+
+fn truncate_text(text: String, max_len: Int) -> String {
+  if text.len() <= max_len {
+    text
+  } else if max_len <= 3 {
+    text.slice(0, max_len)
+  } else {
+    "{text.slice(0, max_len - 3)}..."
+  }
+}
+
+test "aether-kit slugify, clamp_int, format_usd and truncate_text" {
+  assert slugify("  Aether Package System  ") == "aether-package-system"
+  assert clamp_int(-10, 0, 50) == 0
+  assert clamp_int(25, 0, 50) == 25
+  assert clamp_int(99, 0, 50) == 50
+  assert format_usd(1905) == "$19.05"
+  assert format_usd(4900) == "$49.00"
+  assert truncate_text("Hello Aether World", 10) == "Hello A..."
+}

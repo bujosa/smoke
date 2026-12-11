@@ -52,6 +52,13 @@ impl JsonVal {
             _ => None,
         }
     }
+
+    pub fn as_obj(&self) -> Option<&[(String, JsonVal)]> {
+        match self {
+            JsonVal::Obj(o) => Some(o.as_slice()),
+            _ => None,
+        }
+    }
 }
 
 const MAX_JSON_DEPTH: usize = 256;

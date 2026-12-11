@@ -1,0 +1,9 @@
+{
+  "name": "aether-kit",
+  "version": "0.1.0",
+  "description": "Official reusable utilities & UI components package for Aether (.ae) — capability-sandboxed to [ui]",
+  "kind": "package",
+  "entry": "src/lib.ae",
+  "license": "MIT",
+  "permissions": ["ui"]
+}

@@ -1696,6 +1696,48 @@ impl TypeChecker {
                 }
                 Ty::Bool
             }
+            "parent" => {
+                if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
+                    if !matches!(ty, Ty::Option(_)) {
+                        self.expect_type(&Ty::Str, ty, arg.value.span, "foreign key passed to 'db.parent'");
+                    }
+                }
+                match table_model {
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    None => Ty::Option(Box::new(Ty::Unknown)),
+                }
+            }
+            "children" => {
+                if let (Some(fk_arg), Some(fk_ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(&Ty::Str, fk_ty, fk_arg.value.span, "foreign key field name passed to 'db.children'");
+                    if let ExprKind::Str(fk_name) = &fk_arg.value.kind {
+                        if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                            if !model.fields.iter().any(|f| f.name == *fk_name) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0112",
+                                        "type",
+                                        format!("Model '{}' has no field '{}' for 'db.children'", model.name, fk_name),
+                                        fk_arg.value.span,
+                                    )
+                                    .with_hint(format!(
+                                        "Available fields on '{}': {}",
+                                        model.name,
+                                        model.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let (Some(id_arg), Some(id_ty)) = (args.get(2), arg_tys.get(2)) {
+                    self.expect_type(&Ty::Str, id_ty, id_arg.value.span, "parent id passed to 'db.children'");
+                }
+                match table_model {
+                    Some(m) => Ty::List(Box::new(Ty::Model(m))),
+                    None => Ty::List(Box::new(Ty::Unknown)),
+                }
+            }
             "patch" => {
                 if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
                     self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.patch'");

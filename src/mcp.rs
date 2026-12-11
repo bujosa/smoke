@@ -223,7 +223,19 @@ fn tools_manifest() -> Json {
         ),
         tool_schema(
             "aether_context",
-            "Single-call ultra-compact project snapshot (files, health/errors, models + FKs, services + REST/cache/rate_limit/cron, views + routes, tests) designed for instant AI-agent onboarding.",
+            "Single-call ultra-compact project snapshot (files, packages, health/errors, models + FKs, services + REST/cache/rate_limit/cron, views + routes, tests) designed for instant AI-agent onboarding.",
+            vec![("file", str_prop("Path to the entry .ae file"))],
+            vec!["file"],
+        ),
+        tool_schema(
+            "aether_pkg_audit",
+            "Audit all Aether package dependencies declared in aether.json (capabilities, actual effects used, extern FFI bindings, SHA-256 integrity, and E0309 violations).",
+            vec![("dir", str_prop("Project directory containing aether.json (default: '.')"))],
+            vec![],
+        ),
+        tool_schema(
+            "aether_migrate",
+            "Generate a deterministic, idempotent SQLite DDL migration script (CREATE TABLE, @ref Foreign Keys, @index/@unique, SHA-256 schema fingerprint) for an .ae project.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
@@ -407,6 +419,27 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             let file = req_str(args, "file")?;
             let res = analyze_file(file)?;
             Ok(build_context_json(&res.program, &res.files, &res.diagnostics))
+        }
+        "aether_pkg_audit" => {
+            let dir = args
+                .and_then(|a| a.get("dir"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+            let (manifest, entries) = crate::package::audit_project(std::path::Path::new(dir))?;
+            Ok(crate::package::format_audit_json(&manifest, &entries))
+        }
+        "aether_migrate" => {
+            let file = req_str(args, "file")?;
+            let res = analyze_file(file)?;
+            if res.has_errors() {
+                return Err(format!(
+                    "Cannot generate migration: '{}' has compile errors",
+                    file
+                ));
+            }
+            let plan = crate::migrate::build_migration(&res.program);
+            Ok(crate::migrate::migration_plan_json(&plan))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

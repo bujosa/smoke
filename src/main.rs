@@ -12,8 +12,13 @@ use aether::fmt::format_file;
 use aether::json::Json;
 use aether::lsp::run_lsp_stdio;
 use aether::mcp::run_mcp_stdio;
+use aether::migrate::{build_migration, migration_plan_json};
 use aether::openapi::build_openapi_json;
 use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
+use aether::package::{
+    add_dependency, audit_project, format_audit_json, install_dependencies, pack_package,
+    DepSource, DepSpec,
+};
 use aether::scaffold::{scaffold_project, ProjectTemplate};
 use aether::spec::AETHER_AGENT_SPEC;
 
@@ -40,13 +45,17 @@ fn main() {
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
         "new" => cmd_new(rest),
+        "add" => cmd_add(rest),
+        "install" => cmd_install(rest),
+        "pkg" => cmd_pkg(rest),
+        "migrate" => cmd_migrate(rest),
         "fmt" => cmd_fmt(rest),
         "openapi" => cmd_openapi(rest),
         "doctor" => cmd_doctor(rest),
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.9.1");
+            println!("aether 0.10.0");
             0
         }
         other => {
@@ -60,7 +69,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.9.1 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.10.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -70,14 +79,20 @@ USAGE:
   aether fmt     <file.ae> [--write] [--check]                Format .ae source canonically (2-space, comment-preserving)
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
+  aether migrate <file.ae> [--out migrations/] [--json]       Generate deterministic SQLite DDL migration + SHA-256 hash
   aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
   aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--minify] [--json]
                                                               Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
   aether dev     <file.ae> [--port 3000]                      Live-reloading full-stack dev server (watch + SSE HMR)
-  aether new     <name> [--template fullstack|api|minimal]    Scaffold a new Aether project
+  aether new     <name> [--template fullstack|api|minimal|package]
+                                                              Scaffold a new Aether app or reusable package
+  aether add     <pkg> (--path <dir> | --git <url>) [--rev|--tag|--branch <ref>] [--permissions a,b]
+                                                              Add a capability-sandboxed package to aether.json & aether.lock
+  aether install [dir]                                        Install/restore all dependencies from aether.json
+  aether pkg     audit [dir] [--json] | pack [dir] [--out f]  Audit dependency capabilities or pack a .tar.gz release
   aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors
-  aether mcp                                                  Start Model Context Protocol (MCP) server (stdio) for AI agents"#
+  aether mcp                                                  Start Model Context Protocol (MCP) server (12 AI-agent tools)"#
     );
 }
 
@@ -100,7 +115,20 @@ fn first_positional(args: &[String]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "--target" || a == "--out" || a == "--port" || a == "--template" {
+        if matches!(
+            a.as_str(),
+            "--target"
+                | "--out"
+                | "--port"
+                | "--template"
+                | "--path"
+                | "--git"
+                | "--rev"
+                | "--tag"
+                | "--branch"
+                | "--permissions"
+                | "--dir"
+        ) {
             i += 2;
             continue;
         }
@@ -362,7 +390,7 @@ fn cmd_dev(args: &[String]) -> i32 {
 
 fn cmd_new(args: &[String]) -> i32 {
     let Some(name) = first_positional(args) else {
-        eprintln!("Usage: aether new <name> [--template fullstack|api|minimal]");
+        eprintln!("Usage: aether new <name> [--template fullstack|api|minimal|package]");
         return 1;
     };
     let tmpl_name = get_opt(args, "--template").unwrap_or_else(|| "fullstack".to_string());
@@ -391,9 +419,15 @@ fn cmd_new(args: &[String]) -> i32 {
             }
             println!("\nNext steps:");
             println!("  cd {}", name);
-            println!("  aether check app.ae");
-            println!("  aether test app.ae");
-            println!("  aether dev app.ae --port 3000");
+            if template == ProjectTemplate::Package {
+                println!("  aether check src/lib.ae");
+                println!("  aether test src/lib.ae");
+                println!("  aether pkg pack");
+            } else {
+                println!("  aether check app.ae");
+                println!("  aether test app.ae");
+                println!("  aether dev app.ae --port 3000");
+            }
             0
         }
         Err(e) => {
@@ -517,7 +551,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             "{}",
             Json::obj(vec![
                 ("ok", Json::Bool(has_runtime)),
-                ("compiler_version", Json::s("0.9.1")),
+                ("compiler_version", Json::s("0.10.0")),
                 ("bun", bun_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("node", node_ver.as_deref().map(Json::s).unwrap_or(Json::Null)),
                 ("sqlite_bun", Json::Bool(bun_sqlite)),
@@ -527,7 +561,7 @@ fn cmd_doctor(args: &[String]) -> i32 {
             .to_pretty()
         );
     } else {
-        println!("Aether Doctor (v0.9.1)");
+        println!("Aether Doctor (v0.10.0)");
         println!("  Bun runtime:   {}", bun_ver.as_deref().unwrap_or("not found"));
         println!("  Node runtime:  {}", node_ver.as_deref().unwrap_or("not found"));
         println!("  SQLite (Bun):  {}", if bun_sqlite { "ready" } else { "unavailable" });
@@ -544,4 +578,213 @@ fn cmd_doctor(args: &[String]) -> i32 {
         );
     }
     if has_runtime { 0 } else { 1 }
+}
+
+fn cmd_add(args: &[String]) -> i32 {
+    let Some(pkg_name) = first_positional(args) else {
+        eprintln!("Usage: aether add <pkg> (--path <dir> | --git <url>) [--rev|--tag|--branch <ref>] [--permissions a,b] [--dir <project>]");
+        return 1;
+    };
+    let project_dir = get_opt(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let perms = get_opt(args, "--permissions").map(|s| {
+        if s.trim().is_empty() || s.trim() == "none" {
+            Vec::new()
+        } else {
+            s.split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect()
+        }
+    });
+    let source = if let Some(p) = get_opt(args, "--path") {
+        DepSource::Path(p)
+    } else if let Some(url) = get_opt(args, "--git") {
+        DepSource::Git {
+            url,
+            rev: get_opt(args, "--rev"),
+            tag: get_opt(args, "--tag"),
+            branch: get_opt(args, "--branch"),
+        }
+    } else {
+        eprintln!("Specify either --path <dir> or --git <url> when adding '{}'.", pkg_name);
+        return 1;
+    };
+    let spec = DepSpec {
+        source,
+        permissions: perms,
+    };
+    match add_dependency(&project_dir, &pkg_name, spec) {
+        Ok((_manifest, note)) => {
+            println!("Added package {} and updated aether.json + aether.lock.", note);
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+fn cmd_install(args: &[String]) -> i32 {
+    let dir = first_positional(args)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    match install_dependencies(&dir) {
+        Ok(list) => {
+            if list.is_empty() {
+                println!("No dependencies declared in aether.json.");
+            } else {
+                println!("Installed {} package(s) and refreshed aether.lock:", list.len());
+                for item in list {
+                    println!("  + {}", item);
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+fn cmd_pkg(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!("Usage:\n  aether pkg audit [dir] [--json]\n  aether pkg pack [dir] [--out <file.tar.gz>]");
+        return 1;
+    };
+    let rest = &args[1..];
+    match sub {
+        "audit" => {
+            let dir = first_positional(rest)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let json_mode = has_flag(rest, "--json");
+            match audit_project(&dir) {
+                Ok((manifest, entries)) => {
+                    let ok = entries.iter().all(|e| e.violations.is_empty());
+                    if json_mode {
+                        println!("{}", format_audit_json(&manifest, &entries));
+                    } else if entries.is_empty() {
+                        println!("Aether Package Audit ({}): 0 dependencies.", manifest.name);
+                    } else {
+                        println!("Aether Package Audit ({} — {} dep(s)):", manifest.name, entries.len());
+                        for e in &entries {
+                            let perm_str = match &e.declared_permissions {
+                                Some(ps) if ps.is_empty() => "pure ([])".to_string(),
+                                Some(ps) => ps.join(", "),
+                                None => "unrestricted".to_string(),
+                            };
+                            let eff_str = if e.actual_effects.is_empty() {
+                                "pure".to_string()
+                            } else {
+                                e.actual_effects.join(", ")
+                            };
+                            let status = if e.violations.is_empty() { "OK" } else { "VIOLATION" };
+                            println!(
+                                "  [{}] {}@{} ({}) · perms: [{}] · uses: [{}] · {}",
+                                status,
+                                e.name,
+                                e.version,
+                                e.source,
+                                perm_str,
+                                eff_str,
+                                &e.integrity[..e.integrity.len().min(19)]
+                            );
+                            for v in &e.violations {
+                                println!("        ! {}", v);
+                            }
+                        }
+                    }
+                    if ok { 0 } else { 1 }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    1
+                }
+            }
+        }
+        "pack" => {
+            let dir = first_positional(rest)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let out_opt = get_opt(rest, "--out").map(PathBuf::from);
+            match pack_package(&dir, out_opt.as_deref()) {
+                Ok((archive, digest, count)) => {
+                    println!(
+                        "Packed {} file(s) -> '{}' ({})",
+                        count,
+                        archive.display(),
+                        digest
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown 'aether pkg' subcommand '{}'. Expected 'audit' or 'pack'.", other);
+            1
+        }
+    }
+}
+
+fn cmd_migrate(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether migrate <file.ae> [--out <migrations_dir|file.sql>] [--json]");
+        return 1;
+    };
+    let json_mode = has_flag(args, "--json");
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if res.has_errors() {
+        eprintln!("Cannot generate migration: '{}' has compile errors.", file_path);
+        return 1;
+    }
+    let plan = build_migration(&res.program);
+    if let Some(out) = get_opt(args, "--out") {
+        let p = PathBuf::from(&out);
+        let target = if out.ends_with(".sql") {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            p
+        } else {
+            let _ = std::fs::create_dir_all(&p);
+            p.join("0001_schema.sql")
+        };
+        if let Err(e) = std::fs::write(&target, &plan.sql) {
+            eprintln!("Failed writing '{}': {}", target.display(), e);
+            return 1;
+        }
+        if json_mode {
+            println!("{}", migration_plan_json(&plan));
+        } else {
+            println!(
+                "Wrote SQLite migration ({} tables, {} indexes, {} FKs) -> '{}' [{}]",
+                plan.tables.len(),
+                plan.indexes,
+                plan.foreign_keys,
+                target.display(),
+                &plan.fingerprint[..19]
+            );
+        }
+    } else if json_mode {
+        println!("{}", migration_plan_json(&plan));
+    } else {
+        print!("{}", plan.sql);
+    }
+    0
 }

@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.9)
+# Aether Language Specification (v0.10)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -21,7 +21,7 @@
 5. **Protocolo de Compilador y Tooling (`--json`, MCP, LSP, Formatter, Dev Server, Scaffolding):**
    - `aether spec`: referencia compacta pensada para entrar limpia en la ventana de contexto de un agente.
    - `aether context <file> [--json]`: snapshot ultra-compacto (~400 tokens) del proyecto entero en una sola llamada (archivos, salud de diagnósticos + auto-fixables, modelos con `@ref`/`@index`/`@unique`, servicios con REST/`@cache`/`@rate_limit`/`@every`/`@cron`, vistas, rutas, `on_live` y tests).
-   - `aether mcp`: servidor nativo **Model Context Protocol (MCP)** sobre stdio (**10 herramientas estructuradas**: `aether_spec`, `aether_context`, `aether_check`, `aether_fix`, `aether_outline`, `aether_test`, `aether_build`, `aether_symbol`, `aether_fmt`, `aether_openapi`).
+   - `aether mcp`: servidor nativo **Model Context Protocol (MCP)** sobre stdio (**12 herramientas estructuradas**: `aether_spec`, `aether_context`, `aether_check`, `aether_fix`, `aether_outline`, `aether_test`, `aether_build`, `aether_symbol`, `aether_fmt`, `aether_openapi`, `aether_pkg_audit`, `aether_migrate`).
    - `aether fmt <file> [--write|--check]`: formateador canónico de 2 espacios que preserva comentarios y es idempotente.
    - `aether new <name> [--template fullstack|api|minimal]`: scaffolding instantáneo con `aether.json`, `.env.example`, `.gitignore` y tests listos.
    - `aether dev <file> [--port 3000]`: servidor de desarrollo con hot-reload SSE (`/_aether/hmr`), overlay de errores en el navegador, recarga de `.env` y reinicio inteligente del backend.
@@ -30,15 +30,17 @@
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.9)
+## 2. Primitivas Full-Stack del Lenguaje (v0.10)
 
-### `import` (Módulos multi-archivo con aliases e imports selectivos)
+### `import` & Sistema de Paquetes con Sandboxing de Capacidades (`v0.10`)
 ```aether
 import "./shop/models.ae"
-import "./shop/store.ae" as store
-import { Product, CartTotals as Totals } from "./shop/models.ae"
+import "aether-kit"
+import "aether-kit/ui"
+import { slugify, MetricPill } from "aether-kit"
+import "aether-kit" as kit
 ```
-Soporta deduplicación de diamantes, detección de ciclos (`E0040`), archivos faltantes (`E0041`), nombres no exportados (`E0042`), shadowing (`E0045`) y diagnósticos/LSP/auto-fix con coordenadas exactas por archivo.
+Soporta módulos locales y paquetes reutilizables vía `aether.json` (`path` y `git` fijados con SHA-256 en `aether.lock`, sin scripts `postinstall`), re-exportación transitiva de barrels, `aether new --template package`, `aether add`, `aether install`, `aether pkg audit|pack`, detección de ciclos (`E0040`), paquete faltante (`E0046`) y **sandboxing estático de capacidades (`E0309`)** que garantiza en compilación que ningún paquete exceda su lista `"permissions"`.
 
 ### `enum` + `match` exhaustivo (`E0120`)
 ```aether
@@ -154,7 +156,8 @@ service Api {
 - **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `aether test`).
 
 ### Motor de Contexto IA, Ultra-Optimización y Producción API (`v0.7.1` – `v0.9`)
-- **Context Engine para Agentes IA (`v0.9`):** `aether context <file.ae> [--json]` y la 10ª herramienta MCP `aether_context` entregan el mapa semántico completo + estado de errores + rutas/jobs/vistas en ~400 tokens, ahorrando 4–6 llamadas de exploración.
+- **Relaciones `@ref` y Migraciones (`v0.10`):** `db.children("Child", "fk_field", parent_id) -> List<Child>`, `db.parent("Parent", fk_id) -> Option<Parent>` y `aether migrate <file.ae> [--out migrations/]` (DDL SQLite idempotente ordenado topológicamente con huella `sha256:`).
+- **Context Engine para Agentes IA (`v0.9`):** `aether context <file.ae> [--json]` y MCP `aether_context` entregan el mapa semántico completo + paquetes instalados + estado de errores + rutas/jobs/vistas en ~400 tokens, ahorrando 4–6 llamadas de exploración.
 - **Ultra-Optimización de Bundles y Runtime (`v0.8.1`):** deduplicación de vistas raíz en Web, tree-shaking por alcanzabilidad en Server/Web/Mobile, minificación zero-dep `aether build --minify` (JS y CSS), compresión automática `node:zlib` Gzip + caché en memoria + `ETag`/`304 Not Modified` para assets estáticos y OpenAPI (**-39.3% JS sin comprimir / -88.3% wire gzip**).
 - **OpenAPI 3.1.0 + Explorer interactivo (`v0.8`):** todo servidor expone `GET /_aether/openapi.json` y `GET /_aether/docs` sin dependencias externas; disponibles también vía `aether openapi <file.ae> [--out]` y MCP `aether_openapi`, más diagnóstico local con `aether doctor [--json]`.
 - **Políticas declarativas (`v0.8`):** `@rate_limit <rpm>` (ventana deslizante por IP con `429` + `Retry-After`) y `@cache <ttl_secs>` (invalidación automática ante escrituras en `db`, cabecera `X-Aether-Cache: HIT|MISS`), más cabeceras de seguridad y logs JSON opcionales (`AETHER_LOG=json`).

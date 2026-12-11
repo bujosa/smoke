@@ -37,6 +37,23 @@ pub fn build_context_markdown(
         })
         .collect();
     out.push_str(&format!("Files: {}\n", file_parts.join(", ")));
+    let mut seen_pkgs = std::collections::BTreeSet::new();
+    let mut pkg_labels = Vec::new();
+    for m in &program.modules {
+        if let Some(pkg) = &m.package {
+            if seen_pkgs.insert(pkg.name.clone()) {
+                let perms = match &pkg.allowed_permissions {
+                    Some(ps) if ps.is_empty() => "pure".to_string(),
+                    Some(ps) => ps.join(","),
+                    None => "unrestricted".to_string(),
+                };
+                pkg_labels.push(format!("{}@{} [{}]", pkg.name, pkg.version, perms));
+            }
+        }
+    }
+    if !pkg_labels.is_empty() {
+        out.push_str(&format!("Packages: {}\n", pkg_labels.join(", ")));
+    }
     if errors.is_empty() {
         out.push_str("Status: OK (0 errors)\n");
     } else {
