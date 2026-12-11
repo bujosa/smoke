@@ -1,8 +1,29 @@
 use crate::span::Span;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// One entry per loaded source file (multi-file projects). Empty for single-source `analyze`.
+    /// Consumed by `resolve` to validate `import ... as` / `import { ... } from` and rewrite
+    /// qualified names to canonical symbols.
+    pub modules: Vec<ModuleInfo>,
+}
+
+/// Per-file module metadata recorded by the loader.
+#[derive(Debug, Clone)]
+pub struct ModuleInfo {
+    /// Display path of the file (as shown in diagnostics).
+    pub name: String,
+    /// Virtual byte range covered by this file inside the merged `FileMap`.
+    pub span: Span,
+    pub imports: Vec<ModuleImport>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleImport {
+    pub decl: ImportDecl,
+    /// Index into `Program::modules` of the imported file (None when unresolved).
+    pub target: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -21,7 +42,38 @@ pub enum Item {
 pub struct ImportDecl {
     pub path: String,
     pub path_span: Span,
+    /// `import "./m.ae" as m` — module alias for qualified access (`m.Product`).
+    pub alias: Option<ImportAlias>,
+    /// `import { Product, Cart as C } from "./m.ae"` — selective imports (None for bare/alias form).
+    pub names: Option<Vec<ImportName>>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportAlias {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportName {
+    pub name: String,
+    pub name_span: Span,
+    pub alias: Option<ImportAlias>,
+}
+
+/// `extern fn name(...) -> T from "./mod.mjs" uses [...]` — host-module binding.
+#[derive(Debug, Clone)]
+pub struct ExternSource {
+    /// Path exactly as written after `from`.
+    pub path: String,
+    pub path_span: Span,
+    /// Span of the `extern` keyword.
+    pub keyword_span: Span,
+    /// Absolute path of the module on disk (filled by the loader; None for in-memory sources).
+    pub abs_path: Option<std::path::PathBuf>,
+    /// Path of the module relative to the project root, used for emitted imports (`./extern/<out_rel>`).
+    pub out_rel: String,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +171,8 @@ pub struct FnDecl {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub body: Block,
+    /// Some(..) when declared with `extern fn ... from "./mod.mjs"` (body is empty).
+    pub extern_from: Option<ExternSource>,
     pub span: Span,
 }
 

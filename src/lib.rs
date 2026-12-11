@@ -43,7 +43,8 @@ impl CompileOutput {
 pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOutput {
     let file = SourceFile::new(name, source);
     let files = FileMap::single(file.clone());
-    let (program, mut diagnostics) = parser::parse(&file.source);
+    let (mut program, mut diagnostics) = parser::parse(&file.source);
+    diagnostics.extend(resolve::resolve(&mut program));
     let check_res = checker::check(&program, &file);
     diagnostics.extend(check_res.diagnostics);
     let type_diags = typeck::check(&program);
@@ -64,8 +65,9 @@ pub fn analyze_file_with_overlay(
     path: impl AsRef<Path>,
     overlay: &HashMap<PathBuf, String>,
 ) -> Result<CompileOutput, String> {
-    let (program, files, mut diagnostics) =
+    let (mut program, files, mut diagnostics) =
         loader::load_project_with_overlay(path.as_ref(), overlay)?;
+    diagnostics.extend(resolve::resolve(&mut program));
     let primary = files.primary().clone();
     let check_res = checker::check(&program, &primary);
     diagnostics.extend(check_res.diagnostics);

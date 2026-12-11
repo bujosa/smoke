@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
+use crate::codegen::js_expr::EmitCtx;
 use crate::diagnostic::Diagnostic;
 use crate::span::{SourceFile, Span};
 
-const BUILTIN_TYPES: &[&str] = &[
+pub(crate) const BUILTIN_TYPES: &[&str] = &[
     "String", "Int", "Float", "Bool", "Void", "List", "Option", "Result", "Map", "Id", "Action",
 ];
 
@@ -124,17 +125,78 @@ const KNOWN_EFFECTS: &[&str] = &[
     "device.biometrics",
 ];
 
-const BUILTIN_GLOBALS: &[&str] = &[
+pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage",
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json",
 ];
+
+/// Known `db.*` methods (anything else is rejected with `E0114`).
+pub const DB_METHODS: &[&str] = &[
+    "all", "find", "where", "first", "count", "insert", "upsert", "update", "delete",
+    "transaction", "reset",
+];
+
+const NET_OPTIONS: &[&str] = &["timeout_ms", "headers", "auth", "content_type"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LambdaKind {
+    /// UI event handler (`on_click: () => ...`): may contain awaited calls.
+    Handler,
+    /// Any other lambda (`.map`, `.filter`, callbacks...): must stay synchronous.
+    Plain,
+    /// `db.transaction(() => { ... })` callback: synchronous, `?` bails to the transaction.
+    Transaction,
+}
+
+/// Custom capability declared for `extern fn` host modules: `server.*`, `client.*`, `shared.*`.
+pub fn is_custom_effect(eff: &str) -> bool {
+    ["server.", "client.", "shared."].iter().any(|prefix| {
+        eff.strip_prefix(prefix).map_or(false, |rest| {
+            !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        })
+    })
+}
+
+/// Field types usable as `db.where` / `db.first` / `db.count` equality filters.
+fn is_scalar_filter_type(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>) -> bool {
+    let base = if ty.name == "Option" {
+        match ty.args.first() {
+            Some(inner) => inner,
+            None => return false,
+        }
+    } else {
+        ty
+    };
+    match base.name.as_str() {
+        "String" | "Id" | "Int" | "Float" | "Bool" => true,
+        name => enums
+            .get(name)
+            .map_or(false, |e| e.variants.iter().all(|v| v.payload.is_none())),
+    }
+}
 
 const JS_RESERVED_WORDS: &[&str] = &[
     "break", "case", "catch", "class", "continue", "debugger", "default", "delete", "do",
     "export", "extends", "finally", "import", "instanceof", "new", "super", "switch", "this",
     "throw", "try", "typeof", "void", "while", "with", "yield", "implements", "interface",
     "package", "private", "protected", "public", "static", "arguments", "eval",
+];
+
+/// Host globals the generated runtime relies on. A top-level Aether declaration compiles to a
+/// module-scope JS binding of the same name, so `service Math` or `fn process()` would shadow
+/// the global for the whole runtime (`Math.max is not a function`, `process.env` undefined).
+const JS_HOST_GLOBALS: &[&str] = &[
+    "Math", "JSON", "Object", "Array", "Number", "String", "Boolean", "Date", "Error",
+    "TypeError", "Promise", "Symbol", "Map", "Set", "WeakMap", "RegExp", "Reflect", "Proxy",
+    "BigInt", "Infinity", "NaN", "undefined", "globalThis", "console", "process", "crypto",
+    "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask",
+    "structuredClone", "AbortController", "URL", "URLSearchParams", "Buffer", "Bun",
+    "TextEncoder", "TextDecoder", "document", "window", "navigator", "localStorage",
+    "location", "history", "React", "require", "module", "exports",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,15 +215,29 @@ pub fn effect_realm(eff: &str) -> EffectRealm {
         || eff == "env"
         || eff == "secrets"
         || eff.starts_with("auth.")
+        || eff.starts_with("server.")
     {
         EffectRealm::ServerOnly
-    } else if eff == "ui" || eff.starts_with("storage.") {
+    } else if eff == "ui" || eff.starts_with("storage.") || eff.starts_with("client.") {
         EffectRealm::ClientOnly
     } else if eff.starts_with("device.") {
         EffectRealm::MobileOnly
     } else {
         EffectRealm::Universal
     }
+}
+
+/// `extern fn ... from "<path>"` must be a plain project-relative module path:
+/// starts with `./`, no `..` segments, no absolute paths, URLs, or backslashes (`E0043`).
+pub fn extern_path_is_safe(path: &str) -> bool {
+    if !path.starts_with("./") || path.contains('\\') || path.contains('\0') || path.contains(':') {
+        return false;
+    }
+    let rest = &path[2..];
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    !rest.split('/').any(|seg| seg == ".." || seg.is_empty() || seg == ".")
 }
 
 pub fn effect_satisfied(declared: &[String], needed: &str) -> bool {
@@ -246,6 +322,11 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
         current_fn_ret: None,
         in_lambda: false,
         iife_depth: 0,
+        async_info: EmitCtx::from_program(program),
+        client_realm: false,
+        lambda_stack: Vec::new(),
+        pending_lambda_kind: None,
+        tx_depth: 0,
         diagnostics: Vec::new(),
     };
     checker.run(program);
@@ -268,6 +349,13 @@ struct Checker<'a> {
     current_fn_ret: Option<String>,
     in_lambda: bool,
     iife_depth: usize,
+    /// Call-graph async inference shared with the code generators.
+    async_info: EmitCtx,
+    /// True while checking code that is emitted for the client (service calls are awaited RPCs).
+    client_realm: bool,
+    lambda_stack: Vec<LambdaKind>,
+    pending_lambda_kind: Option<LambdaKind>,
+    tx_depth: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -285,7 +373,7 @@ impl<'a> Checker<'a> {
         for item in &program.items {
             match item {
                 Item::Model(m) => {
-                    self.check_not_reserved(&m.name, m.name_span);
+                    self.check_top_level_name("Model", &m.name, m.name_span);
                     if self.models.insert(m.name.clone(), m.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -296,7 +384,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Enum(e) => {
-                    self.check_not_reserved(&e.name, e.name_span);
+                    self.check_top_level_name("Enum", &e.name, e.name_span);
                     if self.enums.insert(e.name.clone(), e.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -307,7 +395,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Service(s) => {
-                    self.check_not_reserved(&s.name, s.name_span);
+                    self.check_top_level_name("Service", &s.name, s.name_span);
                     if self.services.insert(s.name.clone(), s.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -318,7 +406,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::View(v) => {
-                    self.check_not_reserved(&v.name, v.name_span);
+                    self.check_top_level_name("View", &v.name, v.name_span);
                     if self.views.insert(v.name.clone(), v.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -329,7 +417,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Fn(f) => {
-                    self.check_not_reserved(&f.name, f.name_span);
+                    self.check_top_level_name("Function", &f.name, f.name_span);
                     if self.functions.insert(f.name.clone(), f.clone()).is_some() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
@@ -376,6 +464,35 @@ impl<'a> Checker<'a> {
                 .with_hint(format!(
                     "Rename '{}' (for example '{}_val') to avoid colliding with JavaScript target keywords.",
                     name, name
+                )),
+            );
+        }
+    }
+
+    /// Top-level declarations become module-scope JS bindings: they must not shadow a host
+    /// global used by the generated runtime.
+    fn check_top_level_name(&mut self, kind: &str, name: &str, span: Span) {
+        self.check_not_reserved(name, span);
+        if JS_HOST_GLOBALS.contains(&name) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0036",
+                    "syntax",
+                    format!(
+                        "{} name '{}' shadows a JavaScript runtime global and cannot be used as a top-level name",
+                        kind, name
+                    ),
+                    span,
+                )
+                .with_hint(format!(
+                    "Rename '{}' (for example '{}') so generated code can still reach the host '{}'.",
+                    name,
+                    if name.chars().next().map_or(false, |c| c.is_uppercase()) {
+                        format!("App{}", name)
+                    } else {
+                        format!("{}_fn", name)
+                    },
+                    name
                 )),
             );
         }
@@ -493,6 +610,10 @@ impl<'a> Checker<'a> {
             }
             if let Some(d) = &field.default {
                 let mut effects = BTreeMap::new();
+                let prev_sync = self.sync_only_context;
+                let prev_realm = self.client_realm;
+                self.sync_only_context = Some("model field default");
+                self.client_realm = true;
                 self.check_expr(
                     d,
                     &HashSet::new(),
@@ -500,6 +621,8 @@ impl<'a> Checker<'a> {
                     &HashSet::new(),
                     &mut effects,
                 );
+                self.sync_only_context = prev_sync;
+                self.client_realm = prev_realm;
             }
         }
     }
@@ -593,6 +716,7 @@ impl<'a> Checker<'a> {
                     method.name_span,
                 ));
             }
+            self.client_realm = false;
             self.check_fn(method, ContextKind::ServiceMethod, Some(&service.name), &HashSet::new());
         }
     }
@@ -622,6 +746,8 @@ impl<'a> Checker<'a> {
 
         // In v0.4+, any view (parameterized or not) may declare state, derived, on_mount, and fn methods.
 
+        let prev_realm = self.client_realm;
+        self.client_realm = true;
         let mut scope = HashSet::new();
         let mut state_names = HashSet::new();
         let mut reactive_names = HashSet::new();
@@ -668,7 +794,10 @@ impl<'a> Checker<'a> {
                 self.check_type(ty);
             }
             let mut init_effects = BTreeMap::new();
+            let prev_state_sync = self.sync_only_context;
+            self.sync_only_context = Some("state initializer");
             self.check_expr(&s.init, &scope, ContextKind::View, &state_names, &mut init_effects);
+            self.sync_only_context = prev_state_sync;
             scope.insert(s.name.clone());
             state_names.insert(s.name.clone());
         }
@@ -724,6 +853,7 @@ impl<'a> Checker<'a> {
 
         self.current_view_reactive = prev_reactive;
         self.current_view_methods = prev_view_methods;
+        self.client_realm = prev_realm;
 
         self.verify_effect_declarations(
             &format!("view '{}'", view.name),
@@ -948,7 +1078,11 @@ impl<'a> Checker<'a> {
                 }
 
                 for prop in props {
+                    if matches!(prop.value.kind, ExprKind::Lambda { .. }) {
+                        self.pending_lambda_kind = Some(LambdaKind::Handler);
+                    }
                     self.check_expr(&prop.value, scope, ContextKind::View, state_names, effects);
+                    self.pending_lambda_kind = None;
                 }
                 for child in children {
                     self.check_ui_node(child, scope, state_names, effects);
@@ -1091,6 +1225,18 @@ impl<'a> Checker<'a> {
         outer_scope: &HashSet<String>,
     ) {
         let declared: Vec<String> = f.uses.iter().map(|e| e.name.clone()).collect();
+        if let Some(ext) = &f.extern_from {
+            self.check_extern_fn(f, ext);
+            return;
+        }
+        let prev_realm = self.client_realm;
+        if ctx == ContextKind::SharedFn {
+            // Shared fns without server-only effects are also emitted into client bundles.
+            self.client_realm = !f
+                .uses
+                .iter()
+                .any(|e| effect_realm(&e.name) == EffectRealm::ServerOnly);
+        }
         for eff in &f.uses {
             self.check_known_effect(eff);
             match (ctx, effect_realm(&eff.name)) {
@@ -1181,6 +1327,7 @@ impl<'a> Checker<'a> {
         self.current_fn_ret = prev_fn_ret;
         self.in_lambda = prev_in_lambda;
         self.iife_depth = prev_iife_depth;
+        self.client_realm = prev_realm;
 
         let label = match owner {
             Some(o) => format!("function '{}.{}'", o, f.name),
@@ -1199,11 +1346,73 @@ impl<'a> Checker<'a> {
     fn check_test(&mut self, t: &TestDecl) {
         let mut scope = HashSet::new();
         let mut effects = BTreeMap::new();
+        let prev_realm = self.client_realm;
+        self.client_realm = false;
         self.check_block(&t.body, &mut scope, ContextKind::Test, &HashSet::new(), &mut effects);
+        self.client_realm = prev_realm;
+    }
+
+    /// `extern fn name(...) -> T from "./mod.mjs" uses [...]`: signature-only declaration.
+    fn check_extern_fn(&mut self, f: &FnDecl, ext: &ExternSource) {
+        if !extern_path_is_safe(&ext.path) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0043",
+                    "module",
+                    format!(
+                        "Unsafe extern module path '{}': must be a project-relative path starting with './' without '..'",
+                        ext.path
+                    ),
+                    ext.path_span,
+                )
+                .with_hint("Keep host modules inside the project, e.g. from \"./lib/payments.mjs\"."),
+            );
+        }
+        let mut seen = HashSet::new();
+        for p in &f.params {
+            self.check_not_reserved(&p.name, p.name_span);
+            if !seen.insert(p.name.clone()) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("Duplicate parameter '{}' in extern fn '{}'", p.name, f.name),
+                    p.name_span,
+                ));
+            }
+            self.check_type(&p.ty);
+        }
+        if let Some(ret) = &f.return_type {
+            self.check_type(ret);
+        }
+        let mut server: Option<&EffectRef> = None;
+        let mut client: Option<&EffectRef> = None;
+        for eff in &f.uses {
+            self.check_known_effect(eff);
+            match effect_realm(&eff.name) {
+                EffectRealm::ServerOnly => server = server.or(Some(eff)),
+                EffectRealm::ClientOnly | EffectRealm::MobileOnly => client = client.or(Some(eff)),
+                EffectRealm::Universal => {}
+            }
+        }
+        if let (Some(s), Some(c)) = (server, client) {
+            let later = if s.span.start > c.span.start { s } else { c };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0308",
+                    "boundary",
+                    format!(
+                        "extern fn '{}' mixes server-only effect '{}' with client-only effect '{}'",
+                        f.name, s.name, c.name
+                    ),
+                    later.span,
+                )
+                .with_hint("A host module runs in exactly one realm: use only 'server.*' effects, only 'client.*' effects, or 'shared.*' for modules that run everywhere."),
+            );
+        }
     }
 
     fn check_known_effect(&mut self, eff: &EffectRef) {
-        if !KNOWN_EFFECTS.contains(&eff.name.as_str()) {
+        if !KNOWN_EFFECTS.contains(&eff.name.as_str()) && !is_custom_effect(&eff.name) {
             let candidates: Vec<String> = KNOWN_EFFECTS.iter().map(|s| s.to_string()).collect();
             let mut diag = Diagnostic::error(
                 "E0303",
@@ -2202,10 +2411,20 @@ impl<'a> Checker<'a> {
                     self.check_no_state_shadowing(p, expr.span);
                     inner_scope.insert(p.clone());
                 }
+                let kind = self.pending_lambda_kind.take().unwrap_or(LambdaKind::Plain);
                 let prev_in_lambda = self.in_lambda;
                 let prev_iife = self.iife_depth;
                 let prev_sync = self.sync_only_context;
-                self.in_lambda = true;
+                let prev_fn_ret = self.current_fn_ret.clone();
+                self.lambda_stack.push(kind);
+                if kind == LambdaKind::Transaction {
+                    // '?' inside the callback bails to the db.transaction boundary (rollback + Err).
+                    self.in_lambda = false;
+                    self.current_fn_ret = Some("Result".to_string());
+                    self.tx_depth += 1;
+                } else {
+                    self.in_lambda = true;
+                }
                 self.iife_depth = 0;
                 self.sync_only_context = None;
                 if matches!(body.kind, ExprKind::Block(_)) {
@@ -2213,6 +2432,11 @@ impl<'a> Checker<'a> {
                 } else {
                     self.check_expr(body, &inner_scope, ctx, state_names, effects);
                 }
+                if kind == LambdaKind::Transaction {
+                    self.tx_depth -= 1;
+                }
+                self.lambda_stack.pop();
+                self.current_fn_ret = prev_fn_ret;
                 self.in_lambda = prev_in_lambda;
                 self.iife_depth = prev_iife;
                 self.sync_only_context = prev_sync;
@@ -2242,9 +2466,21 @@ impl<'a> Checker<'a> {
                 self.check_match_arms(expr.span, subject, arms, scope, ctx, state_names, effects, false);
             }
             ExprKind::Call { callee, args } => {
-                for arg in args {
+                let is_tx = matches!(
+                    &callee.kind,
+                    ExprKind::Field { object, field }
+                        if field == "transaction"
+                            && matches!(&object.kind, ExprKind::Ident(r) if r == "db")
+                            && !scope.contains("db")
+                );
+                for (idx, arg) in args.iter().enumerate() {
+                    if is_tx && idx == 0 && matches!(arg.value.kind, ExprKind::Lambda { .. }) {
+                        self.pending_lambda_kind = Some(LambdaKind::Transaction);
+                    }
                     self.check_expr(&arg.value, scope, ctx, state_names, effects);
+                    self.pending_lambda_kind = None;
                 }
+                self.check_async_call_site(callee, expr.span);
                 self.check_call(callee, args, expr.span, scope, ctx, state_names, effects);
             }
         }
@@ -2268,8 +2504,36 @@ impl<'a> Checker<'a> {
                     self.check_model_constructor(&model, args, call_span);
                     return;
                 }
+                // View-local method call (shadows top-level fns of the same name)
+                if !scope_shadows_fn(scope, name, &self.current_view_methods)
+                    && self.current_view_methods.contains(name)
+                {
+                    if let Some(method) = self
+                        .current_view_reactive
+                        .as_ref()
+                        .and_then(|(vn, _)| self.views.get(vn))
+                        .and_then(|v| v.methods.iter().find(|m| m.name == *name))
+                        .cloned()
+                    {
+                        if args.len() != method.params.len() {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!(
+                                    "View method '{}' expects {} argument(s), got {}",
+                                    name,
+                                    method.params.len(),
+                                    args.len()
+                                ),
+                                call_span,
+                            ));
+                        }
+                        self.check_named_args(&format!("View method '{}'", name), &method.params, args);
+                    }
+                } else
                 // Top-level function call
                 if let Some(func) = self.functions.get(name).cloned() {
+                    self.check_named_args(&format!("Function '{}'", name), &func.params, args);
                     if args.len() != func.params.len() {
                         self.diagnostics.push(Diagnostic::error(
                             "E0102",
@@ -2311,12 +2575,16 @@ impl<'a> Checker<'a> {
             ExprKind::Field { object, field } => {
                 if let ExprKind::Ident(root) = &object.kind {
                     // Capability calls: db.*, ui.*, net.*, fs.*, device.*, etc.
-                    if root == "db" {
-                        let eff = match field.as_str() {
-                            "all" | "find" | "get" | "query" | "count" => "db.read",
-                            _ => "db.write",
-                        };
-                        effects.entry(eff.to_string()).or_insert(call_span);
+                    if root == "db" && !scope.contains("db") {
+                        self.check_db_call(field, callee, args, call_span, ctx, effects);
+                        return;
+                    }
+                    if root == "env" && !scope.contains("env") {
+                        self.check_env_call(field, callee, args, call_span, ctx, effects);
+                        return;
+                    }
+                    if root == "json" && !scope.contains("json") {
+                        self.check_json_call(field, callee, args, call_span);
                         return;
                     }
                     if root == "ui" {
@@ -2327,8 +2595,8 @@ impl<'a> Checker<'a> {
                         effects.entry("storage.local".to_string()).or_insert(call_span);
                         return;
                     }
-                    if root == "net" {
-                        effects.entry("net".to_string()).or_insert(call_span);
+                    if root == "net" && !scope.contains("net") {
+                        self.check_net_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
                     if root == "fs" {
@@ -2482,6 +2750,11 @@ impl<'a> Checker<'a> {
                             );
                         }
                         if let Some(method) = service.methods.iter().find(|m| m.name == *field) {
+                            self.check_named_args(
+                                &format!("Service method '{}.{}'", service.name, method.name),
+                                &method.params,
+                                args,
+                            );
                             if args.len() != method.params.len() {
                                 self.diagnostics.push(Diagnostic::error(
                                     "E0102",
@@ -2554,6 +2827,570 @@ impl<'a> Checker<'a> {
             }
         }
         let _ = self.source;
+    }
+
+    /// Named arguments must name declared parameters exactly once (`E0102`).
+    fn check_named_args(&mut self, label: &str, params: &[Param], args: &[CallArg]) {
+        let pnames: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+        let mut filled: HashSet<String> = HashSet::new();
+        let has_named = args.iter().any(|a| a.name.is_some());
+        if !has_named {
+            return;
+        }
+        for (idx, arg) in args.iter().enumerate() {
+            let target = match &arg.name {
+                Some(n) => {
+                    if !pnames.contains(n) {
+                        let nspan = arg.name_span.unwrap_or(arg.span);
+                        let mut diag = Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!("{} has no parameter '{}'", label, n),
+                            nspan,
+                        );
+                        if let Some(best) = closest_match(n, &pnames) {
+                            diag = diag
+                                .with_hint(format!("Did you mean '{}'?", best))
+                                .with_fix(format!("Replace with '{}'", best), nspan, best);
+                        } else {
+                            diag = diag.with_hint(format!("Parameters: {}.", pnames.join(", ")));
+                        }
+                        self.diagnostics.push(diag);
+                        continue;
+                    }
+                    n.clone()
+                }
+                None => match pnames.get(idx) {
+                    Some(p) => p.clone(),
+                    None => continue,
+                },
+            };
+            if !filled.insert(target.clone()) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0102",
+                        "type",
+                        format!("{} receives argument '{}' more than once", label, target),
+                        arg.name_span.unwrap_or(arg.span),
+                    )
+                    .with_hint("Pass each parameter exactly once (positionally or by name)."),
+                );
+            }
+        }
+    }
+
+    /// Reports awaited calls in places that must stay synchronous:
+    /// `db.transaction` callbacks (`E0306`), non-handler lambdas (`E0305`) and sync-only
+    /// contexts such as `derived`, `render`, state initializers and model defaults (`E0304`).
+    fn check_async_call_site(&mut self, callee: &Expr, call_span: Span) {
+        let Some((label, already_reported_in_sync_ctx)) = self.async_call_label(callee) else {
+            return;
+        };
+        if self.tx_depth > 0 {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0306",
+                    "boundary",
+                    format!("Cannot call async '{}' inside a 'db.transaction' callback", label),
+                    call_span,
+                )
+                .with_hint("Transactions must be synchronous to stay ACID: do 'time.wait', 'net.*', extern and other async calls before or after 'db.transaction', then pass the results in."),
+            );
+            return;
+        }
+        if self.lambda_stack.last() == Some(&LambdaKind::Plain) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0305",
+                    "boundary",
+                    format!("Cannot call async '{}' inside a non-handler lambda", label),
+                    call_span,
+                )
+                .with_hint("Lambdas passed to '.map', '.filter', '.sorted', etc. are synchronous: use a 'for' loop in the enclosing function and collect results into a 'let mut' list."),
+            );
+            return;
+        }
+        if let Some(sync_ctx) = self.sync_only_context {
+            if !already_reported_in_sync_ctx {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0304",
+                        "boundary",
+                        format!("Cannot call async '{}' directly inside '{}'", label, sync_ctx),
+                        call_span,
+                    )
+                    .with_hint("Call it inside 'on_mount', a view method ('fn'), or an event handler lambda like 'on_click: () => ...', and store the result in 'state'."),
+                );
+            }
+        }
+    }
+
+    /// Returns `(label, has_dedicated_E0304)` when `callee(...)` is awaited in generated code.
+    fn async_call_label(&self, callee: &Expr) -> Option<(String, bool)> {
+        match &callee.kind {
+            ExprKind::Field { object, field } => {
+                let ExprKind::Ident(root) = &object.kind else {
+                    return None;
+                };
+                if root == "time" && field == "wait" {
+                    return Some(("time.wait".to_string(), true));
+                }
+                if root == "net" && (field == "get" || field == "post") {
+                    return Some((format!("net.{}", field), false));
+                }
+                if self.services.contains_key(root) {
+                    let key = format!("{}.{}", root, field);
+                    if self.client_realm || self.async_info.async_methods.contains(&key) {
+                        return Some((key, true));
+                    }
+                }
+                None
+            }
+            ExprKind::Ident(name) => {
+                if self.models.contains_key(name) {
+                    return None;
+                }
+                if self.current_view_methods.contains(name) {
+                    return Some((name.clone(), true));
+                }
+                let func = self.functions.get(name)?;
+                if func.extern_from.is_some() {
+                    return Some((format!("extern fn {}", name), false));
+                }
+                if self.async_info.async_fns.contains(name)
+                    || (self.client_realm && self.async_info.client_async_fns.contains(name))
+                {
+                    return Some((name.clone(), false));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn test_only(&mut self, api: &str, ctx: ContextKind, span: Span) {
+        if ctx != ContextKind::Test {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0307",
+                    "boundary",
+                    format!("'{}' is test-only and can only be called inside a 'test' block", api),
+                    span,
+                )
+                .with_hint("Move this call into a 'test \"...\" { ... }' block; production code cannot fake the environment."),
+            );
+        }
+    }
+
+    fn unknown_capability_method(
+        &mut self,
+        ns: &str,
+        method: &str,
+        valid: &[&str],
+        aliases: &[(&str, &str)],
+        callee: &Expr,
+    ) {
+        let mspan = Span::new(
+            callee.span.end.saturating_sub(method.len()).max(callee.span.start),
+            callee.span.end,
+        );
+        let mut diag = Diagnostic::error(
+            "E0114",
+            "type",
+            format!("Unknown method '{}.{}'", ns, method),
+            mspan,
+        );
+        let candidates: Vec<String> = valid.iter().map(|s| s.to_string()).collect();
+        let best = aliases
+            .iter()
+            .find(|(from, _)| *from == method)
+            .map(|(_, to)| to.to_string())
+            .or_else(|| closest_match(method, &candidates));
+        if let Some(best) = best {
+            diag = diag
+                .with_hint(format!("Did you mean '{}.{}'?", ns, best))
+                .with_fix(format!("Replace with '{}'", best), mspan, best);
+        } else {
+            diag = diag.with_hint(format!("Available '{}' methods: {}.", ns, valid.join(", ")));
+        }
+        self.diagnostics.push(diag);
+    }
+
+    fn expect_arg_count(&mut self, api: &str, expected: usize, args: &[CallArg], span: Span) -> bool {
+        if args.len() != expected {
+            self.diagnostics.push(Diagnostic::error(
+                "E0102",
+                "type",
+                format!("'{}' expects {} argument(s), got {}", api, expected, args.len()),
+                span,
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Validates the literal table/model argument of `db.*` (`E0119`) and that the model is
+    /// database-backed (`E0116`). Returns the model when it is known.
+    fn check_db_table(&mut self, api: &str, args: &[CallArg]) -> Option<ModelDecl> {
+        let arg0 = args.first()?;
+        let ExprKind::Str(table) = &arg0.value.kind else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0119",
+                    "type",
+                    format!("'{}' requires a string literal model name as its first argument", api),
+                    arg0.value.span,
+                )
+                .with_hint("Write the model name inline, e.g. db.all(\"Task\"); tables are resolved at compile time."),
+            );
+            return None;
+        };
+        let model = self.models.get(table).cloned()?;
+        let id_field = model.fields.iter().find(|f| f.name == "id");
+        let valid_id = id_field.map_or(false, |f| matches!(f.ty.name.as_str(), "String" | "Id"));
+        if !valid_id {
+            let mut diag = Diagnostic::error(
+                "E0116",
+                "type",
+                match id_field {
+                    Some(f) => format!(
+                        "Model '{}' is used with '{}' but its 'id' field has type '{}' (expected 'String')",
+                        model.name,
+                        api,
+                        f.ty.display()
+                    ),
+                    None => format!(
+                        "Model '{}' is used with '{}' but does not declare an 'id' field",
+                        model.name, api
+                    ),
+                },
+                arg0.value.span,
+            )
+            .with_hint(format!(
+                "Database-backed models need a primary key: add 'id: String' to model '{}'.",
+                model.name
+            ));
+            if id_field.is_none() {
+                if let Some(first) = model.fields.first() {
+                    diag = diag.with_fix(
+                        "Add 'id: String' field",
+                        Span::new(first.span.start, first.span.start),
+                        "id: String\n  ",
+                    );
+                }
+            }
+            self.diagnostics.push(diag);
+        }
+        if let Some(f) = model.fields.iter().find(|f| f.name == "_seq") {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0116",
+                    "type",
+                    format!(
+                        "Model '{}' declares reserved field '_seq' (used internally for insertion order)",
+                        model.name
+                    ),
+                    f.name_span,
+                )
+                .with_hint("Rename the field (for example 'seq' or 'position')."),
+            );
+        }
+        Some(model)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_db_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        ctx: ContextKind,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        if !DB_METHODS.contains(&method) {
+            self.unknown_capability_method(
+                "db",
+                method,
+                &DB_METHODS[..DB_METHODS.len() - 1],
+                &[
+                    ("get", "find"),
+                    ("query", "where"),
+                    ("filter", "where"),
+                    ("select", "where"),
+                    ("one", "first"),
+                    ("save", "upsert"),
+                    ("put", "upsert"),
+                    ("set", "upsert"),
+                    ("create", "insert"),
+                    ("add", "insert"),
+                    ("remove", "delete"),
+                    ("list", "all"),
+                    ("tx", "transaction"),
+                ],
+                callee,
+            );
+            return;
+        }
+        let eff = match method {
+            "all" | "find" | "where" | "first" | "count" => "db.read",
+            _ => "db.write",
+        };
+        effects.entry(eff.to_string()).or_insert(call_span);
+        let api = format!("db.{}", method);
+        match method {
+            "reset" => {
+                self.test_only("db.reset", ctx, call_span);
+                self.expect_arg_count(&api, 0, args, call_span);
+            }
+            "transaction" => {
+                let ok = args.len() == 1
+                    && matches!(&args[0].value.kind, ExprKind::Lambda { params, .. } if params.is_empty());
+                if !ok {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0405",
+                            "control-flow",
+                            "'db.transaction' expects exactly one zero-argument lambda returning Result",
+                            call_span,
+                        )
+                        .with_hint("Write: db.transaction(() => { ...; ok(value) }) — return 'err(...)' or use '?' to roll back."),
+                    );
+                }
+            }
+            "where" | "first" | "count" => {
+                if args.is_empty() {
+                    self.expect_arg_count(&api, 1, args, call_span);
+                    return;
+                }
+                let model = self.check_db_table(&api, args);
+                let mut seen: HashSet<String> = HashSet::new();
+                for arg in &args[1..] {
+                    let Some(fname) = &arg.name else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!("'{}' filters must be named arguments", api),
+                                arg.span,
+                            )
+                            .with_hint(format!(
+                                "Write equality filters as 'field: value', e.g. {}(\"Model\", status: \"open\").",
+                                api
+                            )),
+                        );
+                        continue;
+                    };
+                    let fspan = arg.name_span.unwrap_or(arg.span);
+                    if !seen.insert(fname.clone()) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!("'{}' filter '{}' is given more than once", api, fname),
+                            fspan,
+                        ));
+                    }
+                    let Some(model) = &model else { continue };
+                    match model.fields.iter().find(|f| f.name == *fname) {
+                        None => {
+                            let names: Vec<String> =
+                                model.fields.iter().map(|f| f.name.clone()).collect();
+                            let mut diag = Diagnostic::error(
+                                "E0117",
+                                "type",
+                                format!("Model '{}' has no field '{}' to filter on", model.name, fname),
+                                fspan,
+                            );
+                            if let Some(best) = closest_match(fname, &names) {
+                                diag = diag
+                                    .with_hint(format!("Did you mean field '{}'?", best))
+                                    .with_fix(format!("Replace with '{}'", best), fspan, best);
+                            } else {
+                                diag = diag.with_hint(format!(
+                                    "Fields on '{}': {}.",
+                                    model.name,
+                                    names.join(", ")
+                                ));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                        Some(f) => {
+                            if !is_scalar_filter_type(&f.ty, &self.enums) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0118",
+                                        "type",
+                                        format!(
+                                            "Cannot filter on non-scalar field '{}.{}' of type '{}'",
+                                            model.name,
+                                            fname,
+                                            f.ty.display()
+                                        ),
+                                        fspan,
+                                    )
+                                    .with_hint("Filters support String, Id, Int, Float, Bool, unit enums and Option of those. Load with 'db.all' and '.filter(...)' for complex fields."),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                let expected = match method {
+                    "all" => 1,
+                    "update" => 3,
+                    _ => 2, // find, insert, upsert, delete
+                };
+                if self.expect_arg_count(&api, expected, args, call_span) {
+                    self.check_db_table(&api, args);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_net_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        ctx: ContextKind,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "get" | "post" => {
+                effects.entry("net".to_string()).or_insert(call_span);
+                let api = format!("net.{}", method);
+                let positional = args.iter().filter(|a| a.name.is_none()).count();
+                let expected = if method == "get" { 1 } else { 2 };
+                if positional != expected {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!(
+                                "'{}' expects {} positional argument(s), got {}",
+                                api, expected, positional
+                            ),
+                            call_span,
+                        )
+                        .with_hint(if method == "get" {
+                            "Write: net.get(url) or net.get(url, timeout_ms: 5000)."
+                        } else {
+                            "Write: net.post(url, body) or net.post(url, body, timeout_ms: 5000)."
+                        }),
+                    );
+                }
+                let valid: Vec<String> = NET_OPTIONS.iter().map(|s| s.to_string()).collect();
+                for arg in args {
+                    if let Some(n) = &arg.name {
+                        if !NET_OPTIONS.contains(&n.as_str()) {
+                            let nspan = arg.name_span.unwrap_or(arg.span);
+                            let mut diag = Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!("'{}' has no option '{}'", api, n),
+                                nspan,
+                            );
+                            if let Some(best) = closest_match(n, &valid) {
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", best))
+                                    .with_fix(format!("Replace with '{}'", best), nspan, best);
+                            } else {
+                                diag = diag
+                                    .with_hint(format!("Supported options: {}.", valid.join(", ")));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                    }
+                }
+            }
+            "mock" => {
+                self.test_only("net.mock", ctx, call_span);
+                self.expect_arg_count("net.mock", 3, args, call_span);
+            }
+            other => {
+                effects.entry("net".to_string()).or_insert(call_span);
+                self.unknown_capability_method(
+                    "net",
+                    other,
+                    &["get", "post", "mock"],
+                    &[("fetch", "get"), ("request", "get"), ("put", "post"), ("send", "post")],
+                    callee,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_env_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        ctx: ContextKind,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "get" | "require" => {
+                effects.entry("env".to_string()).or_insert(call_span);
+                self.expect_arg_count(&format!("env.{}", method), 1, args, call_span);
+            }
+            "set" => {
+                self.test_only("env.set", ctx, call_span);
+                self.expect_arg_count("env.set", 2, args, call_span);
+            }
+            other => {
+                effects.entry("env".to_string()).or_insert(call_span);
+                self.unknown_capability_method(
+                    "env",
+                    other,
+                    &["get", "require", "set"],
+                    &[("read", "get"), ("var", "get"), ("must", "require"), ("expect", "require")],
+                    callee,
+                );
+            }
+        }
+    }
+
+    fn check_json_call(&mut self, method: &str, callee: &Expr, args: &[CallArg], call_span: Span) {
+        match method {
+            "encode" => {
+                self.expect_arg_count("json.encode", 1, args, call_span);
+            }
+            "decode" => {
+                if self.expect_arg_count("json.decode", 2, args, call_span)
+                    && !matches!(args[0].value.kind, ExprKind::Str(_))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0119",
+                            "type",
+                            "'json.decode' requires a string literal model name as its first argument",
+                            args[0].value.span,
+                        )
+                        .with_hint("Write: json.decode(\"Model\", text) — the target model is resolved at compile time."),
+                    );
+                }
+            }
+            other => {
+                self.unknown_capability_method(
+                    "json",
+                    other,
+                    &["encode", "decode"],
+                    &[
+                        ("stringify", "encode"),
+                        ("dumps", "encode"),
+                        ("to_string", "encode"),
+                        ("parse", "decode"),
+                        ("loads", "decode"),
+                    ],
+                    callee,
+                );
+            }
+        }
     }
 
     fn check_model_constructor(&mut self, model: &ModelDecl, args: &[CallArg], call_span: Span) {
@@ -2647,4 +3484,15 @@ fn levenshtein(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[bv.len()]
+}
+
+/// A local binding named like a view method shadows it at call sites.
+fn scope_shadows_fn(
+    _scope: &HashSet<String>,
+    _name: &str,
+    _view_methods: &HashSet<String>,
+) -> bool {
+    // View methods are themselves inserted into the view scope, so plain scope membership cannot
+    // distinguish a shadowing local; state/derived shadowing is already rejected by E0109.
+    false
 }

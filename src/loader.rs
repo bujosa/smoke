@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Item, Program};
+use crate::ast::{Item, ModuleImport, ModuleInfo, Program};
 use crate::diagnostic::Diagnostic;
 use crate::parser;
-use crate::span::{FileEntry, FileMap, SourceFile};
+use crate::span::{FileEntry, FileMap, SourceFile, Span};
 
 pub fn load_project(entry_path: &Path) -> Result<(Program, FileMap, Vec<Diagnostic>), String> {
     load_project_with_overlay(entry_path, &HashMap::new())
@@ -30,11 +30,15 @@ pub fn load_project_with_overlay(
         visiting: HashSet::new(),
         overlay,
         next_offset: 0,
+        modules: Vec::new(),
+        module_index: HashMap::new(),
+        root_dir: None,
     };
     loader.load_entry(entry_path)?;
     Ok((
         Program {
             items: loader.items,
+            modules: loader.modules,
         },
         FileMap {
             entries: loader.entries,
@@ -51,6 +55,10 @@ struct Loader<'a> {
     visiting: HashSet<PathBuf>,
     overlay: &'a HashMap<PathBuf, String>,
     next_offset: usize,
+    modules: Vec<ModuleInfo>,
+    module_index: HashMap<PathBuf, usize>,
+    /// Directory of the entry file: the project root used to place `extern` modules in build output.
+    root_dir: Option<PathBuf>,
 }
 
 impl<'a> Loader<'a> {
@@ -66,6 +74,7 @@ impl<'a> Loader<'a> {
         let display = path.display().to_string();
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let source = self.read_file_source(&canonical, path)?;
+        self.root_dir = canonical.parent().map(|p| p.to_path_buf());
         self.process_file(canonical, display, source);
         Ok(())
     }
@@ -78,6 +87,13 @@ impl<'a> Loader<'a> {
 
         let base_offset = self.next_offset;
         self.next_offset += source.len() + 2;
+        let module_idx = self.modules.len();
+        self.modules.push(ModuleInfo {
+            name: display.clone(),
+            span: Span::new(base_offset, base_offset + source.len() + 1),
+            imports: Vec::new(),
+        });
+        self.module_index.insert(canonical.clone(), module_idx);
         self.entries.push(FileEntry {
             base_offset,
             abs_path: Some(canonical.clone()),
@@ -120,6 +136,10 @@ impl<'a> Loader<'a> {
                                 rel, display
                             )),
                         );
+                        self.modules[module_idx].imports.push(ModuleImport {
+                            decl: imp,
+                            target: None,
+                        });
                         continue;
                     }
                     if self.visiting.contains(&target_canon) {
@@ -134,9 +154,17 @@ impl<'a> Loader<'a> {
                                 "Extract shared models or enums into a separate file to break the cycle.",
                             ),
                         );
+                        self.modules[module_idx].imports.push(ModuleImport {
+                            decl: imp,
+                            target: None,
+                        });
                         continue;
                     }
                     if self.visited.contains(&target_canon) {
+                        let target = self.module_index.get(&target_canon).copied();
+                        self.modules[module_idx]
+                            .imports
+                            .push(ModuleImport { decl: imp, target });
                         continue;
                     }
                     match self.read_file_source(&target_canon, &target_path) {
@@ -151,7 +179,11 @@ impl<'a> Loader<'a> {
                                         .map(|p| p.display().to_string())
                                 })
                                 .unwrap_or_else(|| target_canon.display().to_string());
-                            self.process_file(target_canon, child_display, child_src);
+                            self.process_file(target_canon.clone(), child_display, child_src);
+                            let target = self.module_index.get(&target_canon).copied();
+                            self.modules[module_idx]
+                                .imports
+                                .push(ModuleImport { decl: imp, target });
                         }
                         Err(e) => {
                             self.diagnostics.push(Diagnostic::error(
@@ -160,8 +192,18 @@ impl<'a> Loader<'a> {
                                 format!("Failed reading import '{}': {}", imp.path, e),
                                 imp.path_span,
                             ));
+                            self.modules[module_idx].imports.push(ModuleImport {
+                                decl: imp,
+                                target: None,
+                            });
                         }
                     }
+                }
+                Item::Fn(mut f) => {
+                    if let Some(ext) = f.extern_from.as_mut() {
+                        self.resolve_extern(ext, &parent_dir, &display);
+                    }
+                    own_items.push(Item::Fn(f));
                 }
                 other => own_items.push(other),
             }
@@ -170,5 +212,58 @@ impl<'a> Loader<'a> {
         self.items.extend(own_items);
         self.visiting.remove(&canonical);
         self.visited.insert(canonical);
+    }
+
+    /// Resolves `extern fn ... from "./mod.mjs"` to an absolute module path and a stable
+    /// project-relative output path. Path-shape validation (`E0043`) lives in the checker so it
+    /// also applies to in-memory sources; here we only report missing files (`E0041`).
+    fn resolve_extern(
+        &mut self,
+        ext: &mut crate::ast::ExternSource,
+        parent_dir: &Path,
+        display: &str,
+    ) {
+        if !crate::checker::extern_path_is_safe(&ext.path) {
+            return;
+        }
+        let target = parent_dir.join(&ext.path);
+        if !target.is_file() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0041",
+                    "module",
+                    format!("Cannot resolve extern module '{}': file not found", ext.path),
+                    ext.path_span,
+                )
+                .with_hint(format!(
+                    "Check that '{}' exists relative to '{}'.",
+                    ext.path, display
+                )),
+            );
+            return;
+        }
+        let canon = fs::canonicalize(&target).unwrap_or(target);
+        let rel = self
+            .root_dir
+            .as_ref()
+            .and_then(|root| canon.strip_prefix(root).ok())
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+        ext.out_rel = match rel {
+            Some(r) if !r.is_empty() => r,
+            // Module lives outside the entry directory (imported from a sibling tree): flatten it.
+            _ => format!(
+                "_shared/{}",
+                canon
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "module.mjs".to_string())
+            ),
+        };
+        ext.abs_path = Some(canon);
     }
 }

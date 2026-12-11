@@ -3,8 +3,20 @@ use crate::codegen::js_expr::*;
 use crate::json::escape_str;
 
 pub const DB_RUNTIME_JS: &str = r#"
+// ---- Aether data layer: relational SQLite (per-model tables) + JSON fallback ----
+function __ae_db_plain(v) {
+  if (v && typeof v === "object" && v._tag === "Some") return v.value;
+  if (v === undefined || (v && typeof v === "object" && v._tag === "None")) return null;
+  return v;
+}
+function __ae_db_is_thenable(v) {
+  return Boolean(v && typeof v === "object" && typeof v.then === "function");
+}
+
 function createJsonDb(filePath = null) {
   let tables = new Map();
+  let schema = {};
+  const txStack = [];
   if (filePath && typeof fs !== "undefined" && fs.existsSync(filePath)) {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     for (const [k, v] of Object.entries(raw)) {
@@ -16,7 +28,7 @@ function createJsonDb(filePath = null) {
     for (const [k, v] of src.entries()) copy.set(k, [...v]);
     return copy;
   }
-  function commitSnapshot(nextTables) {
+  function persist(nextTables) {
     if (filePath && typeof fs !== "undefined") {
       const dir = path.dirname(filePath);
       fs.mkdirSync(dir, { recursive: true });
@@ -34,14 +46,41 @@ function createJsonDb(filePath = null) {
         throw e;
       }
     }
+  }
+  // Inside db.transaction writes stay in memory; the outermost commit persists atomically.
+  function commitSnapshot(nextTables) {
+    if (txStack.length === 0) persist(nextTables);
     tables = nextTables;
   }
   function table(name) {
     if (!tables.has(name)) tables.set(name, []);
     return tables.get(name);
   }
+  function requireId(op, name, record) {
+    if (!record || record.id === undefined || record.id === null) {
+      throw new Error(`${op}("${name}") requires a record with an 'id'`);
+    }
+  }
+  function matches(row, filters) {
+    for (const k of Object.keys(filters || {})) {
+      if (!__ae_eq(__ae_db_plain(row ? row[k] : undefined), __ae_db_plain(filters[k]))) return false;
+    }
+    return true;
+  }
+  function checkFilters(name, filters) {
+    const t = schema[name];
+    if (!t || !filters) return;
+    for (const k of Object.keys(filters)) {
+      if (!t.fields.some((f) => f.name === k)) {
+        throw new Error(`db: model '${name}' has no field '${k}'`);
+      }
+    }
+  }
   return {
     driver: "json",
+    __init(nextSchema) {
+      schema = nextSchema || {};
+    },
     all(name) {
       return [...table(name)];
     },
@@ -49,13 +88,39 @@ function createJsonDb(filePath = null) {
       const found = table(name).find((row) => row && row.id === id);
       return found !== undefined ? some(found) : None;
     },
-    count(name) {
-      return table(name).length;
+    where(name, filters) {
+      checkFilters(name, filters);
+      return table(name).filter((row) => matches(row, filters));
+    },
+    first(name, filters) {
+      checkFilters(name, filters);
+      const found = table(name).find((row) => matches(row, filters));
+      return found !== undefined ? some(found) : None;
+    },
+    count(name, filters) {
+      if (!filters) return table(name).length;
+      checkFilters(name, filters);
+      return table(name).filter((row) => matches(row, filters)).length;
     },
     insert(name, record) {
+      requireId("db.insert", name, record);
+      if (table(name).some((row) => row && row.id === record.id)) {
+        throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${name}' (use db.upsert to replace)`);
+      }
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       next.get(name).push(record);
+      commitSnapshot(next);
+      return record;
+    },
+    upsert(name, record) {
+      requireId("db.upsert", name, record);
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      const rows = next.get(name);
+      const idx = rows.findIndex((row) => row && row.id === record.id);
+      if (idx >= 0) rows[idx] = record;
+      else rows.push(record);
       commitSnapshot(next);
       return record;
     },
@@ -82,7 +147,37 @@ function createJsonDb(filePath = null) {
       }
       return false;
     },
+    transaction(fn) {
+      txStack.push(tables);
+      let result;
+      try {
+        result = fn();
+      } catch (e) {
+        tables = txStack.pop();
+        if (e && e.__aeBail === true) return e.v;
+        throw e;
+      }
+      if (__ae_db_is_thenable(result)) {
+        tables = txStack.pop();
+        throw new Error("db.transaction callback must be synchronous");
+      }
+      if (result && result._tag === "Err") {
+        tables = txStack.pop();
+        return result;
+      }
+      const snapshot = txStack.pop();
+      if (txStack.length === 0) {
+        try {
+          persist(tables);
+        } catch (e) {
+          tables = snapshot;
+          throw e;
+        }
+      }
+      return result;
+    },
     reset() {
+      txStack.length = 0;
       commitSnapshot(new Map());
     }
   };
@@ -98,55 +193,287 @@ function createSqliteDb(SqliteCtor, dbPath) {
       conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     } catch (_) {}
   }
-  conn.exec(`
-    CREATE TABLE IF NOT EXISTS aether_records (
-      table_name TEXT NOT NULL,
-      id TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      data TEXT NOT NULL,
-      PRIMARY KEY (table_name, id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_aether_table_seq ON aether_records(table_name, seq);
-  `);
-  const stmtMaxSeq = conn.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM aether_records");
-  const maxRow = stmtMaxSeq.get();
-  let seq = maxRow ? Number(maxRow.m) : 0;
-
-  const stmtAll = conn.prepare("SELECT data FROM aether_records WHERE table_name = ? ORDER BY seq ASC");
-  const stmtFind = conn.prepare("SELECT data FROM aether_records WHERE table_name = ? AND id = ?");
-  const stmtCount = conn.prepare("SELECT COUNT(*) AS c FROM aether_records WHERE table_name = ?");
-  const stmtInsert = conn.prepare("INSERT OR REPLACE INTO aether_records (table_name, id, seq, data) VALUES (?, ?, ?, ?)");
-  const stmtUpdate = conn.prepare("UPDATE aether_records SET data = ? WHERE table_name = ? AND id = ?");
-  const stmtDelete = conn.prepare("DELETE FROM aether_records WHERE table_name = ? AND id = ?");
+  const SQL_TYPE = { text: "TEXT", int: "INTEGER", bool: "INTEGER", real: "REAL", json: "TEXT" };
+  let schema = {};
+  let seq = 0;
+  let txDepth = 0;
+  const stmtCache = new Map();
+  const q = (ident) => '"' + String(ident).replace(/"/g, '""') + '"';
+  function prep(sql) {
+    let stmt = stmtCache.get(sql);
+    if (!stmt) {
+      stmt = conn.prepare(sql);
+      stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+  function tableOf(name) {
+    const t = schema[String(name)];
+    if (!t) throw new Error(`db: unknown table '${name}' (declare a model with an 'id' field)`);
+    return t;
+  }
+  // Aether value -> SQLite column value
+  function enc(f, value) {
+    const v = f.opt ? __ae_db_plain(value) : value;
+    if (v === undefined || v === null) return null;
+    switch (f.kind) {
+      case "bool": return v ? 1 : 0;
+      case "json": return JSON.stringify(v);
+      case "int":
+      case "real": return typeof v === "number" ? v : Number(v);
+      default: return typeof v === "string" ? v : String(v);
+    }
+  }
+  // SQLite column value -> Aether value (Bool hydrated back to true/false, NULL -> None)
+  function dec(f, raw) {
+    if (raw === null || raw === undefined) {
+      if (f.opt) return None;
+      return f.def ? f.def() : null;
+    }
+    let v;
+    switch (f.kind) {
+      case "bool": v = Number(raw) !== 0; break;
+      case "json": v = JSON.parse(raw); break;
+      case "int":
+      case "real": v = Number(raw); break;
+      default: v = raw;
+    }
+    return f.opt ? some(v) : v;
+  }
+  function hydrate(t, row) {
+    const out = {};
+    for (const f of t.fields) out[f.name] = dec(f, row[f.name]);
+    return out;
+  }
+  function valueFor(f, record) {
+    const v = record[f.name];
+    return v === undefined && f.def ? f.def() : v;
+  }
+  function createTable(t) {
+    const cols = t.cols.map((f) => `, ${q(f.name)} ${SQL_TYPE[f.kind]}`).join("");
+    conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
+    conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
+  }
+  function insertRow(t, record, seqVal, conflict) {
+    const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
+    const sql = `INSERT ${conflict}INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
+    return prep(sql).run(String(record.id), seqVal, ...t.cols.map((f) => enc(f, valueFor(f, record))));
+  }
+  function tableExists(name) {
+    return Boolean(prep("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(String(name)));
+  }
+  // One-time v0.4 -> v0.5 migration: aether_records (JSON blobs) -> per-model relational tables.
+  function migrateLegacy() {
+    if (!tableExists("aether_records")) return;
+    const rows = conn.prepare("SELECT table_name, id, seq, data FROM aether_records ORDER BY seq ASC").all();
+    let moved = 0;
+    for (const r of rows) {
+      const t = schema[r.table_name];
+      if (!t) continue;
+      let rec;
+      try { rec = JSON.parse(r.data); } catch (_) { continue; }
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.id === undefined || rec.id === null) rec.id = r.id;
+      insertRow(t, rec, Number(r.seq), "OR IGNORE ");
+      moved++;
+    }
+    const backup = tableExists("aether_records_v04") ? `aether_records_v04_${Date.now()}` : "aether_records_v04";
+    conn.exec("DROP INDEX IF EXISTS idx_aether_table_seq");
+    conn.exec(`ALTER TABLE aether_records RENAME TO ${q(backup)}`);
+    console.log(`[aether] Migrated ${moved} legacy record(s) into per-model tables (backup kept in '${backup}')`);
+  }
+  // Schema evolution at boot: create tables, ADD COLUMN + backfill for new fields.
+  function migrate(nextSchema) {
+    schema = {};
+    for (const [name, def] of Object.entries(nextSchema || {})) {
+      const fields = def.fields;
+      schema[name] = {
+        name,
+        fields,
+        cols: fields.filter((f) => f.name !== "id"),
+        byName: new Map(fields.map((f) => [f.name, f])),
+      };
+    }
+    stmtCache.clear();
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      for (const t of Object.values(schema)) {
+        const info = conn.prepare(`PRAGMA table_info(${q(t.name)})`).all();
+        if (info.length === 0) {
+          createTable(t);
+          continue;
+        }
+        const existing = new Map(info.map((c) => [String(c.name), String(c.type || "").toUpperCase()]));
+        if (!existing.has("id") || !existing.has("_seq")) {
+          throw new Error(`table '${t.name}' already exists but was not created by Aether`);
+        }
+        const rowCount = Number(conn.prepare(`SELECT COUNT(*) AS c FROM ${q(t.name)}`).get().c);
+        const changed = t.cols.find((f) => existing.has(f.name) && existing.get(f.name) !== SQL_TYPE[f.kind]);
+        if (changed) {
+          if (rowCount > 0) {
+            throw new Error(
+              `field '${t.name}.${changed.name}' changed storage type from ${existing.get(changed.name)} to ${SQL_TYPE[changed.kind]} ` +
+              `but table '${t.name}' has ${rowCount} row(s); migrate the data manually or restore the previous field type`
+            );
+          }
+          conn.exec(`DROP TABLE ${q(t.name)}`);
+          createTable(t);
+          continue;
+        }
+        for (const f of t.cols) {
+          if (existing.has(f.name)) continue;
+          if (rowCount > 0 && !f.opt && !f.def) {
+            throw new Error(
+              `model '${t.name}' added required field '${f.name}' but table '${t.name}' has ${rowCount} existing row(s); ` +
+              `give it a default ('${f.name}: Type = value') or make it Option<Type>`
+            );
+          }
+          conn.exec(`ALTER TABLE ${q(t.name)} ADD COLUMN ${q(f.name)} ${SQL_TYPE[f.kind]}`);
+          if (rowCount > 0 && f.def) {
+            conn.prepare(`UPDATE ${q(t.name)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
+          }
+        }
+      }
+      migrateLegacy();
+      conn.exec("COMMIT");
+    } catch (e) {
+      try { conn.exec("ROLLBACK"); } catch (_) {}
+      throw new Error("Aether schema migration failed: " + (e && e.message ? e.message : e));
+    }
+    stmtCache.clear();
+    seq = 0;
+    for (const t of Object.values(schema)) {
+      const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.name)}`).get();
+      seq = Math.max(seq, row ? Number(row.m) : 0);
+    }
+  }
+  // AND-equality filter -> parameterized WHERE. Only schema-declared column names are ever
+  // interpolated (quoted); every value is bound as a parameter.
+  function whereClause(t, filters) {
+    const clauses = [];
+    const params = [];
+    for (const k of Object.keys(filters || {})) {
+      const f = t.byName.get(k);
+      if (!f) throw new Error(`db: model '${t.name}' has no field '${k}'`);
+      if (f.kind === "json") throw new Error(`db: field '${t.name}.${k}' is not a scalar column and cannot be filtered`);
+      const raw = enc({ kind: f.kind, opt: true }, filters[k]);
+      if (raw === null) {
+        clauses.push(`${q(k)} IS NULL`);
+      } else {
+        clauses.push(`${q(k)} = ?`);
+        params.push(raw);
+      }
+    }
+    return { sql: clauses.length ? " WHERE " + clauses.join(" AND ") : "", params };
+  }
+  function rollbackTo(depth) {
+    if (depth === 0) {
+      conn.exec("ROLLBACK");
+    } else {
+      conn.exec(`ROLLBACK TO SAVEPOINT ae_${depth}`);
+      conn.exec(`RELEASE SAVEPOINT ae_${depth}`);
+    }
+  }
 
   return {
     driver: "sqlite",
+    __init(nextSchema) {
+      migrate(nextSchema);
+    },
     all(name) {
-      return stmtAll.all(String(name)).map((r) => JSON.parse(r.data));
+      const t = tableOf(name);
+      return prep(`SELECT * FROM ${q(t.name)} ORDER BY _seq ASC`).all().map((r) => hydrate(t, r));
     },
     find(name, id) {
-      const row = stmtFind.get(String(name), String(id));
-      return row ? some(JSON.parse(row.data)) : None;
+      const t = tableOf(name);
+      const row = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      return row ? some(hydrate(t, row)) : None;
     },
-    count(name) {
-      const row = stmtCount.get(String(name));
+    where(name, filters) {
+      const t = tableOf(name);
+      const w = whereClause(t, filters);
+      return prep(`SELECT * FROM ${q(t.name)}${w.sql} ORDER BY _seq ASC`).all(...w.params).map((r) => hydrate(t, r));
+    },
+    first(name, filters) {
+      const t = tableOf(name);
+      const w = whereClause(t, filters);
+      const row = prep(`SELECT * FROM ${q(t.name)}${w.sql} ORDER BY _seq ASC LIMIT 1`).get(...w.params);
+      return row ? some(hydrate(t, row)) : None;
+    },
+    count(name, filters) {
+      const t = tableOf(name);
+      const w = whereClause(t, filters);
+      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${w.sql}`).get(...w.params);
       return row ? Number(row.c) : 0;
     },
     insert(name, record) {
-      const recId = record && record.id != null ? String(record.id) : uid();
-      stmtInsert.run(String(name), recId, ++seq, JSON.stringify(record));
+      const t = tableOf(name);
+      if (!record || record.id === undefined || record.id === null) {
+        throw new Error(`db.insert("${t.name}") requires a record with an 'id'`);
+      }
+      if (prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(record.id))) {
+        throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${t.name}' (use db.upsert to replace)`);
+      }
+      insertRow(t, record, ++seq, "");
+      return record;
+    },
+    upsert(name, record) {
+      const t = tableOf(name);
+      if (!record || record.id === undefined || record.id === null) {
+        throw new Error(`db.upsert("${t.name}") requires a record with an 'id'`);
+      }
+      const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
+      const action = t.cols.length
+        ? "DO UPDATE SET " + t.cols.map((f) => `${q(f.name)} = excluded.${q(f.name)}`).join(", ")
+        : "DO NOTHING";
+      const sql = `INSERT INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
+      prep(sql).run(String(record.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, record))));
       return record;
     },
     update(name, id, record) {
-      stmtUpdate.run(JSON.stringify(record), String(name), String(id));
+      const t = tableOf(name);
+      if (t.cols.length === 0) return record;
+      const sql = `UPDATE ${q(t.name)} SET ${t.cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
+      prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
       return record;
     },
     delete(name, id) {
-      const res = stmtDelete.run(String(name), String(id));
+      const t = tableOf(name);
+      const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
       return Number(res && res.changes) > 0;
     },
+    // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
+    transaction(fn) {
+      const depth = txDepth;
+      conn.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ae_${depth}`);
+      txDepth = depth + 1;
+      let result;
+      try {
+        result = fn();
+      } catch (e) {
+        txDepth = depth;
+        rollbackTo(depth);
+        if (e && e.__aeBail === true) return e.v;
+        throw e;
+      }
+      txDepth = depth;
+      if (__ae_db_is_thenable(result)) {
+        rollbackTo(depth);
+        throw new Error("db.transaction callback must be synchronous");
+      }
+      if (result && result._tag === "Err") {
+        rollbackTo(depth);
+        return result;
+      }
+      conn.exec(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ae_${depth}`);
+      return result;
+    },
     reset() {
-      conn.exec("DELETE FROM aether_records");
+      if (txDepth > 0) {
+        try { conn.exec("ROLLBACK"); } catch (_) {}
+        txDepth = 0;
+      }
+      for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
       seq = 0;
     },
     close() {
@@ -253,7 +580,102 @@ const auth = {
 };
 
 const log = { info: (...a) => console.log("[aether]", ...a), error: (...a) => console.error("[aether]", ...a) };
+
+// ---- env: server-only configuration (uses [env]); env.set is test-only ----
+const __aeEnvOverrides = new Map();
+const env = {
+  get(key) {
+    const k = String(key);
+    if (__aeEnvOverrides.has(k)) return some(__aeEnvOverrides.get(k));
+    const v = typeof process !== "undefined" && process.env ? process.env[k] : undefined;
+    return v !== undefined ? some(String(v)) : None;
+  },
+  require(key) {
+    const found = env.get(key);
+    return found._tag === "Some" ? ok(found.value) : err(`Missing required environment variable '${key}'`);
+  },
+  set(key, value) {
+    __aeEnvOverrides.set(String(key), String(value));
+  },
+};
+function __ae_env_reset() { __aeEnvOverrides.clear(); }
 "#;
+
+/// SQLite storage class for a model field.
+fn field_storage(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> (&'static str, bool) {
+    fn scalar(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> &'static str {
+        match ty.name.as_str() {
+            "String" | "Id" => "text",
+            "Int" => "int",
+            "Bool" => "bool",
+            "Float" => "real",
+            name => {
+                if ctx.enums.contains_key(name) && enum_is_unit_only(program, name) {
+                    "text"
+                } else {
+                    "json"
+                }
+            }
+        }
+    }
+    if ty.name == "Option" {
+        match ty.args.first() {
+            Some(inner) if inner.name != "Option" => (scalar(inner, ctx, program), true),
+            _ => ("json", false),
+        }
+    } else {
+        (scalar(ty, ctx, program), false)
+    }
+}
+
+fn enum_is_unit_only(program: &Program, name: &str) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Enum(e) if e.name == name => e.variants.iter().all(|v| v.payload.is_none()),
+        _ => false,
+    })
+}
+
+/// A model is database-backed when it declares `id: String` (or `Id<T>`).
+pub fn model_has_db_id(m: &ModelDecl) -> bool {
+    m.fields
+        .iter()
+        .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"))
+}
+
+/// Emits the relational schema registration (`db.__init({...})`): one table per model with an
+/// `id` field. Must run after enums/models are defined (field defaults may reference them).
+pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
+    let mut out = String::from("const __aetherSchema = {\n");
+    for item in &program.items {
+        let Item::Model(m) = item else { continue };
+        if !model_has_db_id(m) {
+            continue;
+        }
+        out.push_str(&format!("  {}: {{ fields: [\n", escape_str(&m.name)));
+        for f in &m.fields {
+            let (kind, opt) = if f.name == "id" {
+                ("text", false)
+            } else {
+                field_storage(&f.ty, ctx, program)
+            };
+            let def = match &f.default {
+                Some(d) => format!(", def: () => ({})", emit_expr(d, ctx)),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "    {{ name: {}, kind: {}, opt: {}{} }},\n",
+                escape_str(&f.name),
+                escape_str(kind),
+                opt,
+                def
+            ));
+        }
+        out.push_str("  ] },\n");
+    }
+    out.push_str("};\n");
+    out
+}
+
 
 pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::new();
@@ -268,7 +690,15 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
                     .return_type
                     .as_ref()
                     .map_or(false, |t| t.name == "Result");
-                out.push_str(&format!("  {}({}) {{\n", m.name, params.join(", ")));
+                let is_async = ctx
+                    .async_methods
+                    .contains(&format!("{}.{}", s.name, m.name));
+                out.push_str(&format!(
+                    "  {}{}({}) {{\n",
+                    if is_async { "async " } else { "" },
+                    m.name,
+                    params.join(", ")
+                ));
                 if needs_user {
                     if returns_result {
                         out.push_str("    if (!auth.user) return err(\"No autorizado: inicia sesión primero\");\n");
@@ -292,11 +722,49 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
+/// Typed RPC argument decoders: every `POST /_aether/rpc/Service/method` payload is validated
+/// (arity, primitives, List/Option/Map, model shape + defaults + `where` constraints, unknown
+/// keys stripped) before the service method runs.
+pub fn emit_rpc_decoders_js(program: &Program, ctx: &EmitCtx) -> String {
+    let mut out = String::from("const __aetherRpc = {\n");
+    for item in &program.items {
+        let Item::Service(s) = item else { continue };
+        for m in &s.methods {
+            let returns_result = m
+                .return_type
+                .as_ref()
+                .map_or(false, |t| t.name == "Result");
+            let decs: Vec<String> = m
+                .params
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    format!(
+                        "{}(a[{}], {})",
+                        decoder_expr(&p.ty, ctx),
+                        idx,
+                        escape_str(&p.name)
+                    )
+                })
+                .collect();
+            out.push_str(&format!(
+                "  {}: {{ arity: {}, result: {}, decode: (a) => [{}] }},\n",
+                escape_str(&format!("{}.{}", s.name, m.name)),
+                m.params.len(),
+                returns_result,
+                decs.join(", ")
+            ));
+        }
+    }
+    out.push_str("};\n\n");
+    out
+}
+
 pub fn emit_server(program: &Program) -> String {
     let ctx = EmitCtx::from_program(program);
     let mut out = String::new();
 
-    out.push_str("// Generated by Aether Compiler v0.4 — Backend Target (Node/Bun)\n");
+    out.push_str("// Generated by Aether Compiler v0.5 — Backend Target (Node/Bun)\n");
     out.push_str("import http from \"node:http\";\n");
     out.push_str("import fs from \"node:fs\";\n");
     out.push_str("import path from \"node:path\";\n");
@@ -309,6 +777,18 @@ pub fn emit_server(program: &Program) -> String {
     out.push_str(&emit_models_js(program, &ctx));
     out.push_str(&emit_shared_fns_js(program, &ctx));
     out.push_str(&emit_services_js(program, &ctx));
+    out.push_str(&emit_db_schema_js(program, &ctx));
+    out.push_str(
+        r#"try {
+  db.__init(__aetherSchema);
+} catch (e) {
+  console.error("[aether] " + (e && e.message ? e.message : e));
+  process.exit(1);
+}
+
+"#,
+    );
+    out.push_str(&emit_rpc_decoders_js(program, &ctx));
 
     // Service dispatch table and auth requirement metadata
     let mut svc_names = Vec::new();
@@ -350,7 +830,7 @@ pub fn emit_server(program: &Program) -> String {
     out.push_str(
         r#"const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, "../web");
-const PORT = Number(process.env.PORT || 3000);
+const PORT = process.env.PORT !== undefined && process.env.PORT !== "" ? Number(process.env.PORT) : 3000;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -439,7 +919,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/_aether/health") {
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v0.4",
+      runtime: "aether-v0.5",
       db_driver: db.driver,
       services: Object.keys(__aetherServices),
     });
@@ -486,7 +966,32 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Invalid JSON body" });
         return;
       }
-      const args = Array.isArray(parsed.args) ? parsed.args : [];
+      const rpcKey = `${svcName}.${methodName}`;
+      const rpcMeta = Object.prototype.hasOwnProperty.call(__aetherRpc, rpcKey) ? __aetherRpc[rpcKey] : null;
+      let args;
+      try {
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("body must be a JSON object like { \"args\": [...] }");
+        }
+        const rawArgs = parsed.args === undefined ? [] : parsed.args;
+        if (!Array.isArray(rawArgs)) throw new Error("'args' must be an array");
+        if (rpcMeta) {
+          if (rawArgs.length !== rpcMeta.arity) {
+            throw new Error(`expected ${rpcMeta.arity} argument(s), got ${rawArgs.length}`);
+          }
+          args = rpcMeta.decode(rawArgs);
+        } else {
+          args = rawArgs;
+        }
+      } catch (e) {
+        const msg = `Invalid RPC arguments for ${rpcKey}: ${e && e.message ? e.message : e}`;
+        if (rpcMeta && rpcMeta.result) {
+          sendJson(res, 200, { result: err(msg) });
+        } else {
+          sendJson(res, 400, { error: msg });
+        }
+        return;
+      }
       const result = await __aeAuthStore.run({ user: reqUser }, () => svc[methodName](...args));
       sendJson(res, 200, { result });
     } catch (e) {
@@ -539,7 +1044,9 @@ process.on("SIGTERM", __aeShutdown);
 process.on("SIGINT", __aeShutdown);
 
 server.listen(PORT, () => {
-  console.log(`[aether] Full-stack server running at http://localhost:${PORT} (db=${db.driver})`);
+  const addr = server.address();
+  const boundPort = addr && typeof addr === "object" ? addr.port : PORT;
+  console.log(`[aether] Full-stack server running at http://localhost:${boundPort} (db=${db.driver})`);
 });
 "#,
     );

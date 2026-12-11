@@ -1648,3 +1648,2053 @@ route "/card" -> SharedCard
 
 
 
+
+// =====================================================================================
+// v0.5 Track A: Section 0 fixes, relational SQLite, external interop, module aliases
+// =====================================================================================
+
+fn v05_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("aether_v05_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn v05_count(res: &aether::CompileOutput, code: &str) -> usize {
+    res.diagnostics.iter().filter(|d| d.code == code).count()
+}
+
+fn v05_assert_code(res: &aether::CompileOutput, code: &str, expected: usize) {
+    assert_eq!(
+        v05_count(res, code),
+        expected,
+        "Expected {} x {}, got: {:#?}",
+        expected,
+        code,
+        res.diagnostics
+    );
+}
+
+fn v05_cmd_ok(cmd: &str, args: &[&str]) -> bool {
+    std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// A JS runtime with a built-in SQLite driver (`node:sqlite` or `bun:sqlite`), if any.
+fn v05_sqlite_runtime() -> Option<&'static str> {
+    if v05_cmd_ok("node", &["-e", "require('node:sqlite')"]) {
+        Some("node")
+    } else if v05_cmd_ok("bun", &["--version"]) {
+        Some("bun")
+    } else {
+        None
+    }
+}
+
+/// Runs the inline tests on every storage driver / runtime available on this machine:
+/// the auto-detected runtime (SQLite), the JSON driver, and `node:sqlite` + `bun:sqlite`
+/// explicitly when installed.
+fn v05_run_everywhere(program: &aether::ast::Program, expected_passed: usize) {
+    let mut matrix: Vec<Vec<(&str, &str)>> = vec![vec![], vec![("AETHER_DB_DRIVER", "json")]];
+    if v05_cmd_ok("node", &["-e", "require('node:sqlite')"]) {
+        matrix.push(vec![("AETHER_TEST_RUNTIME", "node")]);
+    }
+    if v05_cmd_ok("bun", &["--version"]) {
+        matrix.push(vec![("AETHER_TEST_RUNTIME", "bun")]);
+        matrix.push(vec![("AETHER_TEST_RUNTIME", "bun"), ("AETHER_DB_DRIVER", "json")]);
+    }
+    for env in matrix {
+        let (ok, output) = test_runner::run_inline_tests_with_env(program, &env)
+            .unwrap_or_else(|e| panic!("inline tests crashed with env {:?}:\n{}", env, e));
+        assert!(ok, "Inline tests failed with env {:?}:\n{}", env, output);
+        assert!(
+            output.contains(&format!("\"passed\": {}", expected_passed)),
+            "Expected {} passing tests with env {:?}:\n{}",
+            expected_passed,
+            env,
+            output
+        );
+    }
+}
+
+/// A built `server.mjs` running on a random port (`PORT=0`), killed on drop.
+struct V05Server {
+    child: std::process::Child,
+    port: u16,
+    log: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl V05Server {
+    /// Returns `Err(log)` when the process exits before it starts listening.
+    fn start(runtime: &str, script: &std::path::Path, envs: &[(&str, &str)]) -> Result<Self, String> {
+        use std::io::BufRead;
+        let mut cmd = std::process::Command::new(runtime);
+        cmd.arg(script)
+            .env("PORT", "0")
+            .env_remove("AETHER_DB_MEMORY")
+            .env_remove("AETHER_DB_DRIVER")
+            .env_remove("AETHER_DB_PATH")
+            .env_remove("AETHER_DEV_HOOK")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("failed to spawn server runtime");
+        let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        for stream in [
+            Box::new(stdout) as Box<dyn std::io::Read + Send>,
+            Box::new(stderr) as Box<dyn std::io::Read + Send>,
+        ] {
+            let sink = log.clone();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                    let mut guard = sink.lock().unwrap();
+                    guard.push_str(&line);
+                    guard.push('\n');
+                }
+            });
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let snapshot = log.lock().unwrap().clone();
+            if let Some(idx) = snapshot.find("http://localhost:") {
+                let digits: String = snapshot[idx + "http://localhost:".len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(port) = digits.parse::<u16>() {
+                    return Ok(V05Server { child, port, log });
+                }
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                return Err(log.lock().unwrap().clone());
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timeout waiting for server:\n{}", log.lock().unwrap()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut stream =
+            std::net::TcpStream::connect(("localhost", self.port)).expect("connect to server");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .unwrap();
+        let req = format!(
+            "{} {} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            method,
+            path,
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let status = raw
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = raw
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    fn rpc(&self, endpoint: &str, body: &str) -> (u16, String) {
+        self.request("POST", &format!("/_aether/rpc/{}", endpoint), body)
+    }
+
+    fn log(&self) -> String {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl Drop for V05Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn v05_build_server(src: &str, name: &str, out: &std::path::Path) -> std::path::PathBuf {
+    let res = analyze(name, src);
+    assert!(!res.has_errors(), "Errors in {}: {:#?}", name, res.diagnostics);
+    let _ = std::fs::remove_dir_all(out);
+    build_program(&res.program, BuildTarget::Server, out).expect("server build failed");
+    out.join("server/server.mjs")
+}
+
+// ---- Section 0: async call-graph inference -------------------------------------------
+
+#[test]
+fn v05_async_inference_is_transitive_on_server_and_client() {
+    let src = r#"
+fn slow_double(x: Int) -> Int uses [time] {
+  time.wait(1)
+  x * 2
+}
+
+fn indirect(x: Int) -> Int uses [time] {
+  slow_double(x) + 1
+}
+
+fn pure_add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+service Jobs {
+  fn run(x: Int) -> Int uses [time] {
+    indirect(x)
+  }
+
+  fn fast(x: Int) -> Int {
+    pure_add(x, 1)
+  }
+}
+
+view App uses [ui, net, time] {
+  state n: Int = 0
+
+  fn local_wait() uses [time] {
+    n = indirect(n)
+  }
+
+  fn remote() uses [net] {
+    n = Jobs.fast(n)
+  }
+
+  render {
+    Page(title: "Async") {
+      Text(text: "{n}")
+      Button(label: "Local", on_click: () => local_wait())
+      Button(label: "Remote", on_click: () => remote())
+    }
+  }
+}
+
+route "/" -> App
+
+test "transitive async calls are awaited" {
+  assert indirect(3) == 7
+  assert Jobs.run(4) == 9
+  assert Jobs.fast(1) == 2
+  let mut total = 0
+  for x in [1, 2, 3] {
+    total = total + slow_double(x)
+  }
+  assert total == 12
+  let picked = if slow_double(2) == 4 { indirect(1) } else { 0 }
+  assert picked == 3
+}
+"#;
+    let res = analyze("async_graph.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 1);
+
+    let out = v05_dir("async_graph");
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+    let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server.contains("async function slow_double(x)"), "leaf fn must be async");
+    assert!(server.contains("async function indirect(x)"), "transitive fn must be async");
+    assert!(server.contains("(await slow_double(x))"));
+    assert!(server.contains("async run(x)"), "service method calling async fn must be async");
+    assert!(server.contains("(await indirect(x))"));
+    assert!(!server.contains("async function pure_add"), "sync fns stay sync");
+    assert!(!server.contains("async fast("), "sync service methods stay sync on the server");
+    assert!(!server.contains("await pure_add"));
+
+    let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web.contains("async function indirect(x)"));
+    assert!(web.contains("(await indirect(state.n))"));
+    assert!(web.contains("(await Jobs.fast(state.n))"), "client RPC calls are always awaited");
+    assert!(!web.contains("async function pure_add"));
+
+    let mobile = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(mobile.contains("async function indirect(x)"));
+    assert!(mobile.contains("(await indirect("));
+
+    for file in ["server/server.mjs", "web/app.js"] {
+        let check = std::process::Command::new("node")
+            .arg("--check")
+            .arg(out.join(file))
+            .output()
+            .unwrap();
+        assert!(check.status.success(), "{} has a syntax error", file);
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn v05_async_call_in_non_handler_lambda_is_rejected() {
+    let src = r#"
+fn slow(x: Int) -> Int uses [time] {
+  time.wait(1)
+  x
+}
+
+fn bad_map(xs: List<Int>) -> List<Int> uses [time] {
+  xs.map((x) => slow(x))
+}
+
+fn good_loop(xs: List<Int>) -> List<Int> uses [time] {
+  let mut out: List<Int> = []
+  for x in xs {
+    out.push(slow(x))
+  }
+  out
+}
+
+service Api {
+  fn ping() -> Int {
+    1
+  }
+}
+
+view V uses [ui, time, net] {
+  state n: Int = slow(1)
+  state xs: List<Int> = []
+
+  fn bad_remote() uses [net] {
+    xs = xs.map((x) => Api.ping())
+  }
+
+  render {
+    Page(title: "x") {
+      Button(label: "ok", on_click: () => slow(2))
+    }
+  }
+}
+
+route "/" -> V
+"#;
+    let res = analyze("lambda_async.ae", src);
+    v05_assert_code(&res, "E0305", 2);
+    v05_assert_code(&res, "E0304", 1);
+    let e0305 = res.diagnostics.iter().find(|d| d.code == "E0305").unwrap();
+    let json = diagnostics_to_json(&res.file, std::slice::from_ref(e0305));
+    assert!(json.contains("'for' loop"), "E0305 must hint at a for loop: {}", json);
+    assert_eq!(res.diagnostics.len(), 3, "Unexpected extra diagnostics: {:#?}", res.diagnostics);
+}
+
+// ---- Section 0: named argument reordering --------------------------------------------
+
+#[test]
+fn v05_named_arguments_are_reordered_to_declaration_order() {
+    let src = r#"
+model Log {
+  id: String
+  tag: String
+}
+
+fn sub(a: Int, b: Int) -> Int {
+  a - b
+}
+
+fn mark(tag: String, v: Int) -> Int uses [db.write] {
+  db.insert("Log", Log(id: uid(), tag: tag))
+  v
+}
+
+service Arith {
+  fn sub(a: Int, b: Int) -> Int {
+    a - b
+  }
+
+  fn describe(name: String, qty: Int, unit: String) -> String {
+    "{qty}{unit} of {name}"
+  }
+}
+
+view Calc uses [ui, net] {
+  state out: Int = 0
+
+  fn apply(a: Int, b: Int) uses [net] {
+    out = Arith.sub(b: b, a: a)
+  }
+
+  render {
+    Page(title: "Calc") {
+      Text(text: "{sub(b: 1, a: out)}")
+      Button(label: "Go", on_click: () => apply(b: 2, a: 9))
+    }
+  }
+}
+
+route "/" -> Calc
+
+test "named args bind by name" {
+  assert sub(b: 1, a: 10) == 9
+  assert sub(10, b: 1) == 9
+  assert Arith.sub(b: 1, a: 10) == 9
+  assert Arith.describe(unit: "kg", name: "rice", qty: 2) == "2kg of rice"
+}
+
+test "argument expressions still evaluate in source order" {
+  let r = sub(b: mark("first", 1), a: mark("second", 10))
+  assert r == 9
+  let logs = db.all("Log")
+  assert logs[0].tag == "first"
+  assert logs[1].tag == "second"
+}
+"#;
+    let res = analyze("named_args.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 2);
+
+    let out = v05_dir("named_args");
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+    let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(!server.contains("sub(1, 10)"), "named args must not be emitted positionally in source order");
+    let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web.contains("sub(state.out, 1)"), "top-level fn call in render must be reordered");
+    assert!(web.contains("apply(9, 2)"), "view method call must be reordered");
+    assert!(web.contains("Arith.sub(a, b)"), "service call from the client must be reordered");
+    let _ = std::fs::remove_dir_all(&out);
+
+    let bad = analyze(
+        "named_bad.ae",
+        r#"
+fn sub(a: Int, b: Int) -> Int {
+  a - b
+}
+
+fn unknown() -> Int {
+  sub(b: 1, c: 2)
+}
+
+fn twice() -> Int {
+  sub(1, a: 2)
+}
+"#,
+    );
+    v05_assert_code(&bad, "E0102", 2);
+    let json = diagnostics_to_json(&bad.file, &bad.diagnostics);
+    assert!(json.contains("has no parameter 'c'"));
+    assert!(json.contains("more than once"));
+}
+
+// ---- Section 0: RPC argument decoders -------------------------------------------------
+
+const V05_NOTES_APP: &str = r#"
+enum Level { Low, High }
+
+model Note {
+  id: String
+  title: String where len(title) > 0
+  pinned: Bool = false
+  tags: List<String> = []
+  level: Level = Level.Low
+  meta: Option<String> = none
+}
+
+service Notes {
+  fn add(note: Note) -> Result<Note, String> uses [db.write] {
+    db.insert("Note", note)
+    ok(note)
+  }
+
+  fn list() -> List<Note> uses [db.read] {
+    db.all("Note")
+  }
+
+  fn tag(id: String, tags: List<String>, level: Level, meta: Option<String>) -> Int {
+    len(tags)
+  }
+
+  fn count_pinned(pinned: Bool) -> Int uses [db.read] {
+    db.count("Note", pinned: pinned)
+  }
+}
+"#;
+
+#[test]
+fn v05_rpc_arguments_are_decoded_and_validated_over_http() {
+    let out = v05_dir("rpc_decoders");
+    let script = v05_build_server(V05_NOTES_APP, "notes.ae", &out);
+    let source = std::fs::read_to_string(&script).unwrap();
+    assert!(source.contains("function __ae_decode_Note("));
+    assert!(source.contains("function __ae_decode_Level("));
+    assert!(source.contains("\"Notes.add\": { arity: 1, result: true"));
+    assert!(source.contains("PRAGMA busy_timeout = 5000;"));
+    assert!(source.contains("AETHER_DEV_HOOK"));
+
+    let server = V05Server::start("node", &script, &[("AETHER_DB_MEMORY", "1")])
+        .unwrap_or_else(|log| panic!("server failed to boot:\n{}", log));
+
+    // Valid model payload: defaults applied, unknown keys stripped.
+    let (status, body) = server.rpc(
+        "Notes/add",
+        r#"{"args":[{"id":"n1","title":"hello","extra":"zzz","__proto__":{"polluted":true}}]}"#,
+    );
+    assert_eq!(status, 200, "{}", body);
+    assert!(body.contains("\"_tag\":\"Ok\""), "{}", body);
+    assert!(body.contains("\"pinned\":false") && body.contains("\"level\":\"Low\""), "{}", body);
+    assert!(!body.contains("zzz") && !body.contains("polluted"), "unknown keys must be stripped: {}", body);
+
+    // Result-returning methods reject bad arguments with Err(...), not a crash.
+    for (payload, needle) in [
+        (r#"{"args":[{"id":"n2","title":""}]}"#, "Model constraint failed on Note.title"),
+        (r#"{"args":[{"id":"n2"}]}"#, "note.title: missing required field"),
+        (r#"{"args":[{"id":"n2","title":"t","pinned":"yes"}]}"#, "note.pinned: expected Bool, got String"),
+        (r#"{"args":[{"id":"n2","title":"t","tags":["a",1]}]}"#, "note.tags[1]: expected String, got Int"),
+        (r#"{"args":[{"id":"n2","title":"t","level":"Urgent"}]}"#, "'Urgent' is not a variant of Level"),
+        (r#"{"args":["not a note"]}"#, "expected Note object, got String"),
+        (r#"{"args":[]}"#, "expected 1 argument(s), got 0"),
+    ] {
+        let (status, body) = server.rpc("Notes/add", payload);
+        assert_eq!(status, 200, "payload {} -> {}", payload, body);
+        assert!(body.contains("\"_tag\":\"Err\""), "payload {} -> {}", payload, body);
+        assert!(body.contains("Invalid RPC arguments for Notes.add"), "payload {} -> {}", payload, body);
+        assert!(body.contains(needle), "payload {} should mention '{}': {}", payload, needle, body);
+    }
+
+    // Non-Result methods reject bad arguments with HTTP 400.
+    for (endpoint, payload, needle) in [
+        ("Notes/count_pinned", r#"{"args":[1]}"#, "pinned: expected Bool, got Int"),
+        ("Notes/count_pinned", r#"{"args":[true,false]}"#, "expected 1 argument(s), got 2"),
+        ("Notes/list", r#"{"args":["x"]}"#, "expected 0 argument(s), got 1"),
+        ("Notes/list", r#"{"args":"x"}"#, "'args' must be an array"),
+        ("Notes/list", r#"[1,2]"#, "body must be a JSON object"),
+        ("Notes/tag", r#"{"args":["n1",["a"],"Urgent",null]}"#, "is not a variant of Level"),
+        ("Notes/tag", r#"{"args":["n1","a","Low",null]}"#, "tags: expected List, got String"),
+        ("Notes/tag", r#"{"args":["n1",["a"],"Low",5]}"#, "meta: expected Option (Some/None), got Int"),
+        ("Notes/tag", r#"{"args":[1.5,["a"],"Low",null]}"#, "id: expected String, got Float"),
+    ] {
+        let (status, body) = server.rpc(endpoint, payload);
+        assert_eq!(status, 400, "{} {} -> {}", endpoint, payload, body);
+        assert!(body.contains(needle), "{} {} should mention '{}': {}", endpoint, payload, needle, body);
+    }
+    let (status, body) = server.rpc("Notes/list", "{not json");
+    assert_eq!(status, 400, "{}", body);
+    assert!(body.contains("Invalid JSON body"));
+
+    // Valid calls still work, with every Option wire form accepted.
+    for meta in ["null", r#"{"_tag":"None"}"#, r#"{"_tag":"Some","value":"m"}"#] {
+        let (status, body) = server.rpc(
+            "Notes/tag",
+            &format!(r#"{{"args":["n1",["a","b"],"High",{}]}}"#, meta),
+        );
+        assert_eq!((status, body.as_str()), (200, r#"{"result":2}"#));
+    }
+    let (status, body) = server.rpc("Notes/count_pinned", r#"{"args":[false]}"#);
+    assert_eq!((status, body.as_str()), (200, r#"{"result":1}"#));
+    let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
+    assert_eq!(status, 200);
+    assert!(body.contains("\"id\":\"n1\"") && !body.contains("n2"), "rejected calls must not write: {}", body);
+
+    // Preserved v0.4 hardening: non-POST RPC -> 405, unknown endpoint -> 404.
+    let (status, _) = server.request("GET", "/_aether/rpc/Notes/list", "");
+    assert_eq!(status, 405);
+    let (status, _) = server.rpc("Notes/nope", r#"{"args":[]}"#);
+    assert_eq!(status, 404);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+// ---- Section 0: uid, strict insert, upsert, unknown db methods ------------------------
+
+#[test]
+fn v05_uid_is_64_bit_hex() {
+    let src = r#"
+test "uid shape" {
+  let a = uid()
+  let b = uid()
+  assert len(a) == 16
+  assert a != b
+  let mut seen: List<String> = []
+  for i in [1, 2, 3, 4, 5, 6, 7, 8] {
+    let id = uid()
+    assert !seen.includes(id)
+    seen.push(id)
+  }
+}
+"#;
+    let res = analyze("uid.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 1);
+    let harness = test_runner::emit_test_harness(&res.program);
+    assert!(harness.contains("randomBytes(8)"), "uid must draw 64 random bits");
+}
+
+#[test]
+fn v05_insert_is_strict_and_upsert_replaces_on_both_drivers() {
+    let model = r#"
+model Item {
+  id: String
+  name: String
+  qty: Int = 1
+}
+"#;
+    let passing = format!(
+        r#"{}
+test "upsert inserts then replaces, keeping insertion order" {{
+  db.insert("Item", Item(id: "a", name: "first"))
+  db.insert("Item", Item(id: "b", name: "second"))
+  let up = db.upsert("Item", Item(id: "a", name: "renamed", qty: 5))
+  assert up.name == "renamed"
+  db.upsert("Item", Item(id: "c", name: "third"))
+  let all = db.all("Item")
+  assert len(all) == 3
+  assert all[0].id == "a"
+  assert all[0].name == "renamed"
+  assert all[0].qty == 5
+  assert all[2].id == "c"
+  assert db.delete("Item", "b")
+  assert db.delete("Item", "b") == false
+  assert db.count("Item") == 2
+}}
+"#,
+        model
+    );
+    let res = analyze("upsert.ae", passing);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 1);
+
+    let failing = format!(
+        r#"{}
+test "duplicate insert must fail" {{
+  db.insert("Item", Item(id: "a", name: "first"))
+  db.insert("Item", Item(id: "a", name: "clobber"))
+}}
+
+test "the original row survives" {{
+  db.insert("Item", Item(id: "a", name: "first"))
+  assert db.find("Item", "a").unwrap().name == "first"
+}}
+"#,
+        model
+    );
+    let res = analyze("strict_insert.ae", failing);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    for env in [vec![], vec![("AETHER_DB_DRIVER", "json")]] {
+        let (ok, output) = test_runner::run_inline_tests_with_env(&res.program, &env).expect("harness crashed");
+        assert!(!ok, "duplicate insert must fail the test (env {:?}):\n{}", env, output);
+        assert!(output.contains("duplicate id 'a' in table 'Item'"), "env {:?}:\n{}", env, output);
+        assert!(output.contains("db.upsert"), "error should point to db.upsert:\n{}", output);
+        assert!(output.contains("\"passed\": 1"), "env {:?}:\n{}", env, output);
+        assert!(output.contains("\"failed\": 1"), "env {:?}:\n{}", env, output);
+    }
+}
+
+#[test]
+fn v05_unknown_db_methods_are_compile_errors_with_fixes() {
+    let src = r#"
+model Note {
+  id: String
+  title: String
+}
+
+service S {
+  fn a() -> Option<Note> uses [db.read] {
+    db.get("Note", "1")
+  }
+
+  fn b() -> List<Note> uses [db.read] {
+    db.query("Note")
+  }
+
+  fn c() -> Note uses [db.write] {
+    db.save("Note", Note(id: "1", title: "t"))
+  }
+
+  fn d() uses [db.write] {
+    db.reset()
+  }
+}
+"#;
+    let res = analyze("db_methods.ae", src);
+    v05_assert_code(&res, "E0114", 3);
+    v05_assert_code(&res, "E0307", 1);
+    let json = diagnostics_to_json(&res.file, &res.diagnostics);
+    assert!(json.contains("Unknown method 'db.get'"));
+    assert!(json.contains("Did you mean 'db.find'?"));
+    assert!(json.contains("Did you mean 'db.where'?"));
+    assert!(json.contains("Did you mean 'db.upsert'?"));
+
+    let report = apply_fixes("db_methods.ae", src);
+    assert!(report.applied.len() >= 3, "expected the db method fixes to apply: {:?}", report.applied);
+    assert!(report.source.contains("db.find(\"Note\", \"1\")"));
+    assert!(report.source.contains("db.where(\"Note\")"));
+    assert!(report.source.contains("db.upsert(\"Note\""));
+}
+
+// ---- Pillar 1: relational SQLite -------------------------------------------------------
+
+#[test]
+fn v05_db_model_and_filter_diagnostics() {
+    let src = r#"
+model Note {
+  id: String
+  title: String
+  tags: List<String> = []
+  rank: Int = 0
+  owner: Option<String> = none
+}
+
+model Loose {
+  name: String
+}
+
+model BadId {
+  id: Int
+  name: String
+}
+
+service S {
+  fn no_id() -> List<Loose> uses [db.read] {
+    db.all("Loose")
+  }
+
+  fn bad_id() -> List<BadId> uses [db.read] {
+    db.all("BadId")
+  }
+
+  fn typo() -> List<Note> uses [db.read] {
+    db.where("Note", titel: "x")
+  }
+
+  fn non_scalar() -> List<Note> uses [db.read] {
+    db.where("Note", tags: ["a"])
+  }
+
+  fn dynamic(t: String) -> Int uses [db.read] {
+    db.count(t)
+  }
+
+  fn wrong_type() -> Option<Note> uses [db.read] {
+    db.first("Note", rank: "high")
+  }
+
+  fn positional() -> List<Note> uses [db.read] {
+    db.where("Note", "x")
+  }
+
+  fn missing_effect() -> Int {
+    db.count("Note", rank: 1)
+  }
+
+  fn fine() -> Int uses [db.read] {
+    db.count("Note", owner: none, rank: 2) + db.count("Note", owner: "ada") + len(db.where("Note", title: "t"))
+  }
+}
+"#;
+    let res = analyze("db_diag.ae", src);
+    v05_assert_code(&res, "E0116", 2);
+    v05_assert_code(&res, "E0117", 1);
+    v05_assert_code(&res, "E0118", 1);
+    v05_assert_code(&res, "E0119", 1);
+    v05_assert_code(&res, "E0111", 1);
+    v05_assert_code(&res, "E0102", 1);
+    v05_assert_code(&res, "E0201", 1);
+    assert_eq!(res.diagnostics.len(), 8, "Unexpected diagnostics: {:#?}", res.diagnostics);
+
+    let fixed = apply_fixes("db_diag.ae", src).source;
+    assert!(fixed.contains("db.where(\"Note\", title: \"x\")"), "E0117 autofix:\n{}", fixed);
+    assert!(fixed.contains("model Loose {\n  id: String\n  name: String"), "E0116 autofix:\n{}", fixed);
+    assert!(fixed.contains("fn missing_effect() -> Int uses [db.read]"), "E0201 autofix:\n{}", fixed);
+}
+
+#[test]
+fn v05_relational_storage_roundtrips_every_column_kind() {
+    let src = r#"
+enum Status { Open, Done }
+
+enum Shape {
+  Circle(Int)
+  Square(Int)
+  Dot
+}
+
+model Address {
+  city: String
+  zip: String
+}
+
+model Order {
+  id: String
+  customer: String
+  paid: Bool = false
+  total: Float = 0.0
+  qty: Int = 1
+  status: Status = Status.Open
+  shape: Shape = Shape.Dot
+  tags: List<String> = []
+  address: Option<Address> = none
+  coupon: Option<String> = none
+  priority: Option<Int> = none
+}
+
+service Orders {
+  fn open_for(customer: String) -> List<Order> uses [db.read] {
+    db.where("Order", customer: customer, status: Status.Open)
+  }
+
+  fn first_paid() -> Option<Order> uses [db.read] {
+    db.first("Order", paid: true)
+  }
+
+  fn count_qty(qty: Int) -> Int uses [db.read] {
+    db.count("Order", qty: qty)
+  }
+}
+
+test "typed columns hydrate back to Aether values" {
+  db.insert("Order", Order(id: "o1", customer: "ada", paid: true, total: 12.5, qty: 3, tags: ["a", "b"],
+    address: some(Address(city: "Palma", zip: "07001")), coupon: some("SAVE"), shape: Shape.Circle(4)))
+  db.insert("Order", Order(id: "o2", customer: "ada"))
+  db.insert("Order", Order(id: "o3", customer: "bob", status: Status.Done, priority: some(0)))
+
+  let o1 = db.find("Order", "o1").unwrap()
+  assert o1.paid == true
+  assert o1.total == 12.5
+  assert o1.qty == 3
+  assert o1.status == Status.Open
+  assert o1.shape == Shape.Circle(4)
+  assert o1.tags == ["a", "b"]
+  assert o1.address.unwrap().city == "Palma"
+  assert o1.coupon == some("SAVE")
+  assert o1.priority.is_none()
+
+  let o2 = db.find("Order", "o2").unwrap()
+  assert o2.paid == false
+  assert o2.shape == Shape.Dot
+  assert len(o2.tags) == 0
+  assert o2.address.is_none()
+  assert o2.coupon.is_none()
+  assert db.find("Order", "missing").is_none()
+}
+
+test "where / first / count are AND-equality filters" {
+  db.insert("Order", Order(id: "o1", customer: "ada", paid: true, qty: 3, coupon: some("SAVE")))
+  db.insert("Order", Order(id: "o2", customer: "ada"))
+  db.insert("Order", Order(id: "o3", customer: "bob", status: Status.Done, priority: some(0)))
+  db.insert("Order", Order(id: "o4", customer: "ada", status: Status.Done, total: 9.75))
+
+  let open_ada = Orders.open_for("ada")
+  assert len(open_ada) == 2
+  assert open_ada[0].id == "o1"
+  assert open_ada[1].id == "o2"
+  assert len(Orders.open_for("nobody")) == 0
+
+  assert Orders.first_paid().unwrap().id == "o1"
+  assert db.first("Order", customer: "zed").is_none()
+  assert db.first("Order", customer: "ada", status: Status.Done).unwrap().id == "o4"
+
+  assert Orders.count_qty(1) == 3
+  assert db.count("Order") == 4
+  assert db.count("Order", paid: false) == 3
+  assert db.count("Order", total: 9.75) == 1
+  assert db.count("Order", coupon: none) == 3
+  assert db.count("Order", coupon: "SAVE") == 1
+  assert db.count("Order", coupon: some("SAVE")) == 1
+  assert db.count("Order", priority: 0) == 1
+  assert db.count("Order", priority: none, customer: "ada") == 3
+  assert len(db.where("Order")) == 4
+}
+
+test "filter values are bound parameters, never SQL" {
+  db.insert("Order", Order(id: "o1", customer: "x' OR '1'='1"))
+  db.insert("Order", Order(id: "o2", customer: "plain"))
+  assert db.count("Order", customer: "x' OR '1'='1") == 1
+  assert db.count("Order", customer: "' OR 1=1 --") == 0
+  assert len(db.where("Order", id: "o2\"; DROP TABLE \"Order\"; --")) == 0
+  assert db.count("Order") == 2
+}
+
+test "update and delete keep rows relational" {
+  db.insert("Order", Order(id: "o1", customer: "ada"))
+  let o = db.find("Order", "o1").unwrap()
+  db.update("Order", "o1", o.with(paid: true, tags: ["rush"], coupon: some("X")))
+  let back = db.find("Order", "o1").unwrap()
+  assert back.paid
+  assert back.tags == ["rush"]
+  assert back.coupon == some("X")
+  assert db.count("Order", paid: true) == 1
+  assert db.delete("Order", "o1")
+  assert db.count("Order") == 0
+}
+"#;
+    let res = analyze("relational.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 4);
+
+    let out = v05_dir("relational");
+    build_program(&res.program, BuildTarget::Server, &out).expect("build failed");
+    let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server.contains("CREATE TABLE IF NOT EXISTS"));
+    assert!(server.contains("id TEXT PRIMARY KEY, _seq INTEGER NOT NULL"));
+    for column in [
+        r#"{ name: "customer", kind: "text", opt: false }"#,
+        r#"{ name: "paid", kind: "bool", opt: false, def: () => (false) }"#,
+        r#"{ name: "total", kind: "real", opt: false"#,
+        r#"{ name: "qty", kind: "int", opt: false"#,
+        r#"{ name: "status", kind: "text", opt: false"#,
+        r#"{ name: "shape", kind: "json", opt: false"#,
+        r#"{ name: "tags", kind: "json", opt: false"#,
+        r#"{ name: "address", kind: "json", opt: true"#,
+        r#"{ name: "coupon", kind: "text", opt: true"#,
+        r#"{ name: "priority", kind: "int", opt: true"#,
+    ] {
+        assert!(server.contains(column), "schema descriptor missing {}", column);
+    }
+    assert!(!server.contains("\"Address\": { fields"), "models without an id are not tables");
+    assert!(server.contains(r#"db.where("Order", { customer: customer, status: Status.Open })"#));
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+const V05_EVOLVE_SERVICE: &str = r#"
+service Notes {
+  fn add(note: Note) -> Result<Note, String> uses [db.write] {
+    db.insert("Note", note)
+    ok(note)
+  }
+
+  fn list() -> List<Note> uses [db.read] {
+    db.all("Note")
+  }
+}
+"#;
+
+#[test]
+fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
+    let Some(runtime) = v05_sqlite_runtime() else {
+        eprintln!("skipping: no JS runtime with built-in SQLite available");
+        return;
+    };
+    let dir = v05_dir("evolution");
+    let db_path = dir.join("data.db");
+    let db_env = [("AETHER_DB_PATH", db_path.to_str().unwrap())];
+    let app = |fields: &str| format!("model Note {{\n  id: String\n  title: String\n{}}}\n{}", fields, V05_EVOLVE_SERVICE);
+
+    // v1: two columns, two rows.
+    let v1 = v05_build_server(&app(""), "v1.ae", &dir.join("v1"));
+    {
+        let server = V05Server::start(runtime, &v1, &db_env).unwrap_or_else(|l| panic!("v1 boot failed:\n{}", l));
+        assert!(server.log().contains("db=sqlite"), "expected the SQLite driver:\n{}", server.log());
+        for id in ["a", "b"] {
+            let (status, body) = server.rpc("Notes/add", &format!(r#"{{"args":[{{"id":"{}","title":"note {}"}}]}}"#, id, id));
+            assert_eq!(status, 200, "{}", body);
+        }
+    }
+
+    // v2: additive change -> ALTER TABLE ADD COLUMN + backfill of defaults, NULL for Option.
+    let v2_fields = "  pinned: Bool = true\n  rank: Int = 7\n  score: Float = 1.5\n  tags: List<String> = [\"new\"]\n  meta: Option<String> = none\n";
+    let v2 = v05_build_server(&app(v2_fields), "v2.ae", &dir.join("v2"));
+    {
+        let server = V05Server::start(runtime, &v2, &db_env).unwrap_or_else(|l| panic!("v2 boot failed:\n{}", l));
+        let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
+        assert_eq!(status, 200, "{}", body);
+        assert_eq!(
+            body,
+            concat!(
+                r#"{"result":[{"id":"a","title":"note a","pinned":true,"rank":7,"score":1.5,"tags":["new"],"meta":{"_tag":"None"}},"#,
+                r#"{"id":"b","title":"note b","pinned":true,"rank":7,"score":1.5,"tags":["new"],"meta":{"_tag":"None"}}]}"#
+            ),
+            "existing rows must be backfilled with the new defaults"
+        );
+        let (status, body) = server.rpc("Notes/add", r#"{"args":[{"id":"c","title":"note c","pinned":false,"meta":{"_tag":"Some","value":"m"}}]}"#);
+        assert_eq!(status, 200, "{}", body);
+    }
+
+    // v3: a new required field without a default is a breaking change -> clean boot error.
+    let v3 = v05_build_server(&app(&format!("{}  owner: String\n", v2_fields)), "v3.ae", &dir.join("v3"));
+    let log = match V05Server::start(runtime, &v3, &db_env) {
+        Ok(server) => panic!("v3 must refuse to boot, but it is listening:\n{}", server.log()),
+        Err(log) => log,
+    };
+    assert!(log.contains("Aether schema migration failed"), "{}", log);
+    assert!(log.contains("added required field 'owner'"), "{}", log);
+    assert!(log.contains("3 existing row(s)"), "{}", log);
+
+    // v4: changing a column's storage type with data present is also rejected.
+    let v4_fields = v2_fields.replace("rank: Int = 7", "rank: String = \"seven\"");
+    let v4 = v05_build_server(&app(&v4_fields), "v4.ae", &dir.join("v4"));
+    let log = match V05Server::start(runtime, &v4, &db_env) {
+        Ok(server) => panic!("v4 must refuse to boot, but it is listening:\n{}", server.log()),
+        Err(log) => log,
+    };
+    assert!(log.contains("Aether schema migration failed"), "{}", log);
+    assert!(log.contains("'Note.rank' changed storage type from INTEGER to TEXT"), "{}", log);
+
+    // Failed migrations roll back: v2 still boots and sees all three rows untouched.
+    {
+        let server = V05Server::start(runtime, &v2, &db_env).unwrap_or_else(|l| panic!("v2 reboot failed:\n{}", l));
+        let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
+        assert_eq!(status, 200, "{}", body);
+        assert_eq!(body.matches("\"id\":").count(), 3, "{}", body);
+        assert!(body.contains(r#"{"id":"c","title":"note c","pinned":false,"rank":7,"score":1.5,"tags":["new"],"meta":{"_tag":"Some","value":"m"}}"#), "{}", body);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_legacy_json_records_migrate_into_relational_tables() {
+    let Some(runtime) = v05_sqlite_runtime() else {
+        eprintln!("skipping: no JS runtime with built-in SQLite available");
+        return;
+    };
+    let dir = v05_dir("legacy");
+    let db_path = dir.join("data.db");
+    let db_env = [("AETHER_DB_PATH", db_path.to_str().unwrap())];
+
+    let open_db = r#"
+async function open(p) {
+  if (typeof Bun !== "undefined") { const { Database } = await import("bun:sqlite"); return new Database(p); }
+  const { DatabaseSync } = await import("node:sqlite");
+  return new DatabaseSync(p);
+}
+"#;
+    // Seed a v0.4 database: one JSON-blob table shared by every model.
+    let seed = dir.join("seed.mjs");
+    std::fs::write(
+        &seed,
+        format!(
+            r#"{}
+const db = await open(process.argv[2]);
+db.exec(`CREATE TABLE aether_records (table_name TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (table_name, id));
+CREATE INDEX idx_aether_table_seq ON aether_records(table_name, seq);`);
+const ins = db.prepare("INSERT INTO aether_records (table_name, id, seq, data) VALUES (?, ?, ?, ?)");
+ins.run("Note", "b", 1, JSON.stringify({{ id: "b", title: "oldest", pinned: true, tags: ["x"], level: "High", meta: {{ _tag: "Some", value: "keep" }} }}));
+ins.run("Note", "a", 2, JSON.stringify({{ id: "a", title: "newer" }}));
+ins.run("Ghost", "g", 3, JSON.stringify({{ id: "g" }}));
+db.close();
+"#,
+            open_db
+        ),
+    )
+    .unwrap();
+    let inspect = dir.join("inspect.mjs");
+    std::fs::write(
+        &inspect,
+        format!(
+            r#"{}
+const db = await open(process.argv[2]);
+const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
+const legacy = db.prepare("SELECT COUNT(*) AS c FROM aether_records_v04").get().c;
+console.log(JSON.stringify({{ names, legacy: Number(legacy) }}));
+db.close();
+"#,
+            open_db
+        ),
+    )
+    .unwrap();
+    let seeded = std::process::Command::new(runtime).arg(&seed).arg(&db_path).output().unwrap();
+    assert!(seeded.status.success(), "seed failed: {}", String::from_utf8_lossy(&seeded.stderr));
+
+    let script = v05_build_server(V05_NOTES_APP, "notes.ae", &dir.join("build"));
+    {
+        let server = V05Server::start(runtime, &script, &db_env).unwrap_or_else(|l| panic!("boot failed:\n{}", l));
+        assert!(server.log().contains("Migrated 2 legacy record(s)"), "{}", server.log());
+        let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
+        assert_eq!(status, 200, "{}", body);
+        assert_eq!(
+            body,
+            concat!(
+                r#"{"result":[{"id":"b","title":"oldest","pinned":true,"tags":["x"],"level":"High","meta":{"_tag":"Some","value":"keep"}},"#,
+                r#"{"id":"a","title":"newer","pinned":false,"tags":[],"level":"Low","meta":{"_tag":"None"}}]}"#
+            ),
+            "legacy rows keep their order and gain defaults for missing fields"
+        );
+        // New writes continue after the migrated sequence.
+        let (status, body) = server.rpc("Notes/add", r#"{"args":[{"id":"c","title":"fresh"}]}"#);
+        assert_eq!(status, 200, "{}", body);
+        let (_, body) = server.rpc("Notes/count_pinned", r#"{"args":[true]}"#);
+        assert_eq!(body, r#"{"result":1}"#);
+    }
+
+    let inspected = std::process::Command::new(runtime).arg(&inspect).arg(&db_path).output().unwrap();
+    let report = String::from_utf8_lossy(&inspected.stdout).to_string();
+    assert!(inspected.status.success(), "inspect failed: {}", String::from_utf8_lossy(&inspected.stderr));
+    assert!(report.contains("\"Note\""), "{}", report);
+    assert!(report.contains("\"aether_records_v04\""), "legacy table must be kept as a backup: {}", report);
+    assert!(!report.contains("\"aether_records\""), "legacy table must be renamed: {}", report);
+    assert!(report.contains("\"legacy\":3"), "backup keeps every legacy row: {}", report);
+
+    // Second boot: nothing left to migrate, data intact and ordered.
+    {
+        let server = V05Server::start(runtime, &script, &db_env).unwrap_or_else(|l| panic!("reboot failed:\n{}", l));
+        assert!(!server.log().contains("Migrated"), "migration must run once:\n{}", server.log());
+        let (_, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
+        let order: Vec<usize> = ["\"id\":\"b\"", "\"id\":\"a\"", "\"id\":\"c\""]
+            .iter()
+            .map(|needle| body.find(needle).unwrap_or_else(|| panic!("missing {} in {}", needle, body)))
+            .collect();
+        assert!(order[0] < order[1] && order[1] < order[2], "insertion order lost: {}", body);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_transactions_commit_roll_back_and_nest() {
+    let src = r#"
+model Account {
+  id: String
+  balance: Int where balance >= 0
+}
+
+service Bank {
+  fn transfer(from: String, to: String, amount: Int) -> Result<Int, String> uses [db.read, db.write] {
+    db.transaction(() => {
+      let src = db.find("Account", from).ok_or("unknown source account")?
+      let dst = db.find("Account", to).ok_or("unknown target account")?
+      db.update("Account", dst.id, dst.with(balance: dst.balance + amount))
+      if src.balance < amount {
+        return err("insufficient funds")
+      }
+      db.update("Account", src.id, src.with(balance: src.balance - amount))
+      ok(src.balance - amount)
+    })
+  }
+
+  fn total() -> Int uses [db.read] {
+    let mut sum = 0
+    for a in db.all("Account") {
+      sum = sum + a.balance
+    }
+    sum
+  }
+}
+
+fn seed() uses [db.write] {
+  db.insert("Account", Account(id: "a", balance: 100))
+  db.insert("Account", Account(id: "b", balance: 10))
+}
+
+test "commit returns the callback's Ok value" {
+  seed()
+  let r = Bank.transfer("a", "b", 30)
+  assert r.is_ok()
+  assert r.unwrap() == 70
+  assert db.find("Account", "a").unwrap().balance == 70
+  assert db.find("Account", "b").unwrap().balance == 40
+}
+
+test "returning Err rolls back earlier writes" {
+  seed()
+  let r = Bank.transfer("b", "a", 500)
+  assert r == err("insufficient funds")
+  assert db.find("Account", "a").unwrap().balance == 100
+  assert Bank.total() == 110
+}
+
+test "'?' inside the callback rolls back and returns the Err" {
+  seed()
+  let r = Bank.transfer("a", "ghost", 5)
+  assert r == err("unknown target account")
+  let r2 = db.transaction(() => {
+    db.insert("Account", Account(id: "c", balance: 1))
+    db.delete("Account", "a")
+    let missing = db.find("Account", "nope").ok_or("gone")?
+    ok(missing.balance)
+  })
+  assert r2 == err("gone")
+  assert db.find("Account", "c").is_none()
+  assert db.find("Account", "a").is_some()
+  assert db.count("Account") == 2
+}
+
+test "nested transactions are savepoints" {
+  seed()
+  let outer = db.transaction(() => {
+    db.insert("Account", Account(id: "c", balance: 1))
+    let inner_fail = db.transaction(() => {
+      db.insert("Account", Account(id: "d", balance: 2))
+      db.update("Account", "c", Account(id: "c", balance: 99))
+      err("inner failed")
+    })
+    assert inner_fail == err("inner failed")
+    assert db.find("Account", "d").is_none()
+    assert db.find("Account", "c").unwrap().balance == 1
+    let inner_ok = db.transaction(() => {
+      db.insert("Account", Account(id: "e", balance: 3))
+      ok("kept")
+    })
+    assert inner_ok == ok("kept")
+    ok(db.count("Account"))
+  })
+  assert outer == ok(4)
+  assert db.find("Account", "e").is_some()
+
+  let outer_fail = db.transaction(() => {
+    let inner_ok = db.transaction(() => {
+      db.insert("Account", Account(id: "f", balance: 4))
+      ok(1)
+    })
+    assert inner_ok.is_ok()
+    assert db.find("Account", "f").is_some()
+    err("outer failed")
+  })
+  assert outer_fail == err("outer failed")
+  assert db.find("Account", "f").is_none()
+  assert db.count("Account") == 4
+}
+
+test "the database stays usable after rollbacks" {
+  seed()
+  assert Bank.transfer("a", "ghost", 1).is_err()
+  assert Bank.transfer("a", "b", 1).is_ok()
+  db.insert("Account", Account(id: "z", balance: 5))
+  assert Bank.total() == 115
+}
+"#;
+    let res = analyze("transactions.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 5);
+
+    let harness = test_runner::emit_test_harness(&res.program);
+    for needle in ["BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", "SAVEPOINT ae_", "ROLLBACK TO SAVEPOINT", "__aeBail"] {
+        assert!(harness.contains(needle), "runtime must contain {}", needle);
+    }
+
+    // A thrown runtime error (model constraint) also rolls back before propagating.
+    let throwing = analyze(
+        "tx_throw.ae",
+        r#"
+model Account {
+  id: String
+  balance: Int where balance >= 0
+}
+
+test "setup then crash inside a transaction" {
+  db.insert("Account", Account(id: "a", balance: 1))
+  let r = db.transaction(() => {
+    db.insert("Account", Account(id: "b", balance: 2))
+    db.insert("Account", Account(id: "a", balance: 3))
+    ok(1)
+  })
+  assert r.is_ok()
+}
+"#,
+    );
+    assert!(!throwing.has_errors(), "Errors: {:#?}", throwing.diagnostics);
+    for env in [vec![], vec![("AETHER_DB_DRIVER", "json")]] {
+        let (ok, output) = test_runner::run_inline_tests_with_env(&throwing.program, &env).expect("harness crashed");
+        assert!(!ok && output.contains("duplicate id 'a'"), "env {:?}:\n{}", env, output);
+    }
+}
+
+#[test]
+fn v05_transaction_rules_are_enforced_at_compile_time() {
+    let src = r#"
+model Acct {
+  id: String
+  balance: Int
+}
+
+fn slow() -> Int uses [time] {
+  time.wait(1)
+  1
+}
+
+service Bank {
+  fn not_result() -> Result<Int, String> uses [db.write] {
+    db.transaction(() => {
+      db.insert("Acct", Acct(id: "a", balance: 1))
+      5
+    })
+  }
+
+  fn awaits_inside() -> Result<Int, String> uses [db.write, time, net] {
+    db.transaction(() => {
+      let x = slow()
+      let page = net.get("https://example.test")?
+      time.wait(1)
+      ok(x)
+    })
+  }
+
+  fn option_try() -> Result<Int, String> uses [db.read, db.write] {
+    db.transaction(() => {
+      let a = db.find("Acct", "a")?
+      ok(a.balance)
+    })
+  }
+
+  fn try_is_scoped_to_callback() -> Int uses [db.read, db.write] {
+    let r = db.transaction(() => {
+      let a = db.find("Acct", "a").ok_or("missing")?
+      ok(a.balance)
+    })
+    match r {
+      Ok(v) => v
+      Err(_) => 0
+    }
+  }
+
+  fn try_outside_still_rejected() -> Int uses [db.read] {
+    let a = db.find("Acct", "a").ok_or("missing")?
+    a.balance
+  }
+
+  fn not_a_lambda() -> Result<Int, String> uses [db.write] {
+    db.transaction(5)
+  }
+
+  fn missing_write_effect() -> Result<Int, String> uses [db.read] {
+    db.transaction(() => {
+      ok(db.count("Acct"))
+    })
+  }
+}
+"#;
+    let res = analyze("tx_rules.ae", src);
+    v05_assert_code(&res, "E0405", 2);
+    v05_assert_code(&res, "E0306", 3);
+    v05_assert_code(&res, "E0403", 1);
+    v05_assert_code(&res, "E0401", 1);
+    v05_assert_code(&res, "E0201", 1);
+    assert_eq!(res.diagnostics.len(), 8, "Unexpected diagnostics: {:#?}", res.diagnostics);
+    let json = diagnostics_to_json(&res.file, &res.diagnostics);
+    assert!(json.contains("callback must return Result, found 'Int'"));
+    assert!(json.contains("Cannot call async 'net.get' inside a 'db.transaction' callback"));
+}
+
+// ---- Pillar 2: env / net / json / extern ----------------------------------------------
+
+#[test]
+fn v05_env_net_and_json_capabilities_work_and_are_mockable() {
+    let src = r#"
+model Quote {
+  id: String
+  symbol: String
+  cents: Int where cents >= 0
+  tags: List<String> = []
+  note: Option<String> = none
+}
+
+service Market {
+  fn api_key() -> Result<String, String> uses [env] {
+    env.require("AETHER_V05_API_KEY")
+  }
+
+  fn region() -> String uses [env] {
+    match env.get("AETHER_V05_REGION") {
+      Some(r) => r
+      None => "eu"
+    }
+  }
+
+  fn fetch_quote(symbol: String) -> Result<Quote, String> uses [net, env] {
+    let key = env.require("AETHER_V05_API_KEY")?
+    let body = net.get("https://quotes.example.test/v1/{symbol}", timeout_ms: 250, auth: "Bearer {key}")?
+    json.decode("Quote", body)
+  }
+
+  fn publish(q: Quote) -> Result<String, String> uses [net] {
+    net.post("https://quotes.example.test/publish", json.encode(q), content_type: "application/json")
+  }
+}
+
+test "env.get / env.require / env.set" {
+  assert env.get("AETHER_V05_API_KEY").is_none()
+  assert Market.api_key().is_err()
+  assert Market.region() == "eu"
+  env.set("AETHER_V05_API_KEY", "k-123")
+  env.set("AETHER_V05_REGION", "us")
+  assert Market.api_key() == ok("k-123")
+  assert env.get("AETHER_V05_API_KEY") == some("k-123")
+  assert Market.region() == "us"
+}
+
+test "env overrides are reset between tests" {
+  assert env.get("AETHER_V05_API_KEY").is_none()
+  assert Market.region() == "eu"
+}
+
+test "unmocked network calls fail safely inside tests" {
+  env.set("AETHER_V05_API_KEY", "k")
+  let r = Market.fetch_quote("ACME")
+  assert r.is_err()
+  let direct = net.get("https://quotes.example.test/v1/ACME")
+  assert direct.is_err()
+}
+
+test "net.mock serves GET and POST, non-2xx becomes Err" {
+  env.set("AETHER_V05_API_KEY", "k")
+  net.mock("https://quotes.example.test/v1/*", 200, "\{\"id\": \"q1\", \"symbol\": \"ACME\", \"cents\": 1250, \"junk\": true}")
+  net.mock("https://quotes.example.test/v1/DOWN", 503, "maintenance")
+  net.mock("https://quotes.example.test/publish", 201, "published")
+
+  let q = Market.fetch_quote("ACME").unwrap()
+  assert q.symbol == "ACME"
+  assert q.cents == 1250
+  assert len(q.tags) == 0
+  assert q.note.is_none()
+
+  let down = Market.fetch_quote("DOWN")
+  assert down == err("HTTP 503: maintenance")
+  assert Market.publish(q) == ok("published")
+  assert net.get("https://other.example.test/").is_err()
+}
+
+test "mocks are reset between tests" {
+  assert net.get("https://quotes.example.test/v1/ACME").is_err()
+}
+
+test "json.encode / json.decode validate against the model" {
+  let q = Quote(id: "q9", symbol: "AE", cents: 5, tags: ["x"], note: some("hi"))
+  let text = json.encode(q)
+  assert text.includes("\"symbol\":\"AE\"")
+  assert json.decode("Quote", text) == ok(q)
+  assert json.encode([1, 2, 3]) == "[1,2,3]"
+  assert json.encode("a\"b") == "\"a\\\"b\""
+
+  assert json.decode("Quote", "not json").is_err()
+  assert json.decode("Quote", "[1]").is_err()
+  assert json.decode("Quote", "\{\"id\": \"q\", \"symbol\": \"S\"}") == err("$.cents: missing required field")
+  assert json.decode("Quote", "\{\"id\": \"q\", \"symbol\": 7, \"cents\": 1}") == err("$.symbol: expected String, got Int")
+  let neg = json.decode("Quote", "\{\"id\": \"q\", \"symbol\": \"S\", \"cents\": -1}")
+  assert neg.is_err()
+}
+"#;
+    let res = analyze("interop.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 6);
+
+    let out = v05_dir("interop");
+    build_program(&res.program, BuildTarget::Server, &out).expect("build failed");
+    let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server.contains("async fetch_quote(symbol)"), "net.get makes the method async");
+    assert!(server.contains("(await net.get("));
+    assert!(server.contains("{ timeout_ms: 250, auth: "));
+    assert!(server.contains("__ae_json_decode(__ae_decode_Quote, body)"));
+    assert!(!server.contains("async api_key("), "env access is synchronous");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn v05_capability_misuse_is_rejected() {
+    let src = r#"
+service S {
+  fn no_env_effect() -> Option<String> {
+    env.get("K")
+  }
+
+  fn set_outside_test() -> Result<String, String> uses [env] {
+    env.set("K", "v")
+    env.require("K")
+  }
+
+  fn mock_outside_test() -> Result<String, String> uses [net] {
+    net.mock("*", 200, "x")
+    net.get("http://x", timeout: 5)
+  }
+
+  fn no_net_effect() -> Result<String, String> {
+    net.post("http://x", "b")
+  }
+
+  fn wrong_json() -> String {
+    json.stringify(1)
+  }
+
+  fn dynamic_model(m: String) -> Int {
+    json.decode(m, "x")
+    1
+  }
+
+  fn unknown_model() -> Int {
+    json.decode("Nope", "x")
+    1
+  }
+
+  fn wrong_env() -> String uses [env] {
+    env.read("K")
+  }
+
+  fn wrong_net() -> Result<String, String> uses [net] {
+    net.fetch("u")
+  }
+
+  fn wrong_types() -> Result<String, String> uses [net] {
+    net.get(5, timeout_ms: "x")
+  }
+
+  fn arity() -> Result<String, String> uses [net, env] {
+    env.require()
+    net.get()
+  }
+}
+
+view V uses [ui] {
+  state k: String = ""
+
+  fn load() uses [env] {
+    k = env.get("K").unwrap()
+  }
+
+  render {
+    Page(title: "x") {
+      Text(text: k)
+    }
+  }
+}
+
+route "/" -> V
+"#;
+    let res = analyze("caps.ae", src);
+    v05_assert_code(&res, "E0307", 2);
+    v05_assert_code(&res, "E0114", 3);
+    v05_assert_code(&res, "E0119", 1);
+    v05_assert_code(&res, "E0115", 1);
+    v05_assert_code(&res, "E0201", 2);
+    v05_assert_code(&res, "E0111", 2);
+    v05_assert_code(&res, "E0102", 3);
+    assert!(v05_count(&res, "E0301") >= 1, "env is server-only: {:#?}", res.diagnostics);
+    let json = diagnostics_to_json(&res.file, &res.diagnostics);
+    assert!(json.contains("'net.get' has no option 'timeout'"));
+    assert!(json.contains("Did you mean 'timeout_ms'?"));
+    assert!(json.contains("Did you mean 'json.encode'?"));
+    assert!(json.contains("'env.set' is test-only"));
+    assert!(json.contains("'net.mock' is test-only"));
+}
+
+const V05_HOST_MODULE: &str = r#"
+export function slugify(s) {
+  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+export async function charge(customer, cents) {
+  if (cents <= 0) throw new Error("amount must be positive");
+  return "ch_" + customer + "_" + cents;
+}
+export function lookup(code) {
+  if (code === "explicit") return { _tag: "Err", error: "explicitly rejected" };
+  if (code === "wrapped") return { _tag: "Ok", value: { id: "r1", label: "Wrapped", weight: 2 } };
+  return { id: "r2", label: "Plain", weight: 1, ignored: true };
+}
+export function maybe(flag) {
+  return flag ? "yes" : null;
+}
+export function wrong_type() {
+  return 42;
+}
+export function fmt_money(cents) {
+  return "$" + (cents / 100).toFixed(2);
+}
+"#;
+
+#[test]
+fn v05_extern_fn_interop_end_to_end() {
+    let dir = v05_dir("extern");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/host.mjs"), V05_HOST_MODULE).unwrap();
+    std::fs::write(
+        dir.join("main.ae"),
+        r#"
+model Rate {
+  id: String
+  label: String
+  weight: Int = 0
+}
+
+extern fn slugify(s: String) -> String from "./lib/host.mjs"
+extern fn charge(customer: String, cents: Int) -> Result<String, String> from "./lib/host.mjs" uses [server.payments]
+extern fn lookup(code: String) -> Result<Rate, String> uses [server.rates] from "./lib/host.mjs"
+extern fn maybe(flag: Bool) -> Option<String> from "./lib/host.mjs"
+extern fn wrong_type() -> Result<String, String> from "./lib/host.mjs"
+extern fn fmt_money(cents: Int) -> String from "./lib/host.mjs" uses [client.format]
+
+service Billing {
+  fn pay(customer: String, cents: Int) -> Result<String, String> uses [server.payments] {
+    let id = charge(cents: cents, customer: slugify(customer))?
+    ok("paid:{id}")
+  }
+
+  fn rate(code: String) -> Result<Rate, String> uses [server.rates] {
+    lookup(code)
+  }
+}
+
+view Checkout uses [ui, net, client.format] {
+  state total: String = ""
+  state receipt: String = ""
+
+  fn refresh(cents: Int) uses [client.format] {
+    total = fmt_money(cents)
+  }
+
+  fn pay() uses [net] {
+    let r = Billing.pay("Ada Lovelace", 1250)
+    receipt = match r {
+      Ok(id) => id
+      Err(e) => e
+    }
+  }
+
+  on_mount {
+    refresh(1250)
+  }
+
+  render {
+    Page(title: "Check Out") {
+      Text(text: total)
+      Text(text: receipt)
+      Button(label: "Pay", on_click: () => pay())
+    }
+  }
+}
+
+route "/" -> Checkout
+
+test "shared extern is callable everywhere" {
+  assert slugify("Hello World") == "hello-world"
+}
+
+test "server extern: named args, awaited, throw becomes Err" {
+  assert Billing.pay("Ada Lovelace", 1250) == ok("paid:ch_ada-lovelace_1250")
+  assert Billing.pay("Ada", 0) == err("amount must be positive")
+  assert charge("x", -5).is_err()
+}
+
+test "extern return values are decoded into typed Aether values" {
+  let plain = Billing.rate("plain").unwrap()
+  assert plain.label == "Plain"
+  assert plain.weight == 1
+  assert Billing.rate("wrapped").unwrap().weight == 2
+  assert Billing.rate("explicit") == err("explicitly rejected")
+  assert maybe(true) == some("yes")
+  assert maybe(false).is_none()
+  let bad = wrong_type()
+  assert bad.is_err()
+}
+"#,
+    )
+    .unwrap();
+
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 3);
+    let harness = test_runner::emit_test_harness(&res.program);
+    assert!(harness.contains("file://"), "tests import host modules by absolute file:// URL");
+
+    let out = dir.join("dist");
+    let artifacts = aether::codegen::build_program_with_files(&res.program, &res.files, BuildTarget::All, &out)
+        .expect("build failed");
+    for target in ["server", "web", "mobile"] {
+        let copied = out.join(target).join("extern/lib/host.mjs");
+        assert!(copied.exists(), "{} must ship the host module", target);
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), V05_HOST_MODULE);
+        assert!(artifacts.iter().any(|a| a.path == copied), "artifact list must include {:?}", copied);
+    }
+    assert_eq!(artifacts.len(), 8, "5 base artifacts + 3 extern copies");
+
+    let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server.contains("await import(\"./extern/lib/host.mjs\")"));
+    assert!(server.contains("async function charge(customer, cents)"));
+    assert!(server.contains("async function slugify(s)"));
+    assert!(!server.contains("function fmt_money"), "client-only extern must not reach the server");
+    assert!(server.contains("async pay(customer, cents)"));
+
+    let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web.contains("await import(\"./extern/lib/host.mjs\")"));
+    assert!(web.contains("async function fmt_money(cents)"));
+    assert!(web.contains("(await fmt_money(cents))"));
+    assert!(!web.contains("function charge("), "server-only extern must not reach the browser");
+    assert!(!web.contains("function lookup("));
+
+    let mobile = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(mobile.contains("fmt_money") && !mobile.contains("function charge("));
+
+    for file in ["server/server.mjs", "web/app.js"] {
+        let check = std::process::Command::new("node").arg("--check").arg(out.join(file)).output().unwrap();
+        assert!(check.status.success(), "{} has a syntax error", file);
+    }
+
+    // The plain `build_program` entry point keeps working (extern paths live on the AST).
+    let out2 = dir.join("dist2");
+    let artifacts2 = build_program(&res.program, BuildTarget::Server, &out2).expect("build failed");
+    assert!(out2.join("server/extern/lib/host.mjs").exists());
+    assert_eq!(artifacts2.len(), 2);
+
+    // The built server really loads the copied module.
+    let server_proc = V05Server::start("node", &out.join("server/server.mjs"), &[("AETHER_DB_MEMORY", "1")])
+        .unwrap_or_else(|log| panic!("server failed to boot:\n{}", log));
+    let (status, body) = server_proc.rpc("Billing/pay", r#"{"args":["Grace Hopper",990]}"#);
+    assert_eq!((status, body.as_str()), (200, r#"{"result":{"_tag":"Ok","value":"paid:ch_grace-hopper_990"}}"#));
+    let (status, body) = server_proc.rpc("Billing/rate", r#"{"args":["plain"]}"#);
+    assert_eq!((status, body.as_str()), (200, r#"{"result":{"_tag":"Ok","value":{"id":"r2","label":"Plain","weight":1}}}"#));
+    drop(server_proc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_extern_fn_rules_are_enforced() {
+    let dir = v05_dir("extern_rules");
+    std::fs::write(dir.join("host.mjs"), V05_HOST_MODULE).unwrap();
+    std::fs::write(
+        dir.join("main.ae"),
+        r#"
+model Acct {
+  id: String
+  balance: Int
+}
+
+extern fn slugify(s: String) -> String from "./host.mjs"
+extern fn mixed(s: String) -> String from "./host.mjs" uses [server.a, client.b]
+extern fn escape(s: String) -> String from "../../outside.mjs"
+extern fn absolute(s: String) -> String from "/etc/passwd.mjs"
+extern fn gone(s: String) -> String from "./missing.mjs"
+extern fn charge(customer: String, cents: Int) -> Result<String, String> from "./host.mjs" uses [server.payments]
+extern fn fmt_money(cents: Int) -> String from "./host.mjs" uses [client.format]
+
+service S {
+  fn in_tx() -> Result<Int, String> uses [db.write, server.payments] {
+    db.transaction(() => {
+      let c = charge("a", 1)?
+      ok(1)
+    })
+  }
+
+  fn undeclared_effect() -> Result<String, String> {
+    charge("a", 2)
+  }
+
+  fn client_only_on_server() -> String uses [client.format] {
+    fmt_money(1)
+  }
+
+  fn in_lambda(xs: List<String>) -> List<String> {
+    xs.map((x) => slugify(x))
+  }
+
+  fn bad_named() -> Result<String, String> uses [server.payments] {
+    charge(custmer: "a", cents: 1)
+  }
+}
+
+view V uses [ui] {
+  state k: String = slugify("init")
+
+  fn load() uses [server.payments] {
+    let r = charge("a", 1)
+  }
+
+  render {
+    Page(title: "x") {
+      Text(text: k)
+    }
+  }
+}
+
+route "/" -> V
+"#,
+    )
+    .unwrap();
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    v05_assert_code(&res, "E0308", 1);
+    v05_assert_code(&res, "E0043", 2);
+    v05_assert_code(&res, "E0041", 1);
+    v05_assert_code(&res, "E0306", 1);
+    v05_assert_code(&res, "E0305", 1);
+    v05_assert_code(&res, "E0304", 1);
+    v05_assert_code(&res, "E0201", 1);
+    v05_assert_code(&res, "E0102", 1);
+    assert!(v05_count(&res, "E0301") >= 1, "server.* extern in a view: {:#?}", res.diagnostics);
+    assert!(v05_count(&res, "E0302") + v05_count(&res, "E0303") + v05_count(&res, "E0301") >= 2,
+        "client.* extern inside a service must be a boundary error: {:#?}", res.diagnostics);
+
+    let syntax = analyze(
+        "extern_syntax.ae",
+        r#"
+extern fn body(s: String) -> String from "./host.mjs" { s }
+extern fn nofrom(s: String) -> String
+"#,
+    );
+    v05_assert_code(&syntax, "E0021", 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Pillar 5: module aliases & selective imports --------------------------------------
+
+#[test]
+fn v05_module_aliases_and_selective_imports_resolve() {
+    let dir = v05_dir("aliases");
+    std::fs::write(
+        dir.join("catalog.ae"),
+        r#"
+enum Status { Active, Retired }
+
+model Product {
+  id: String
+  name: String
+  price: Int
+  status: Status = Status.Active
+}
+
+fn double(x: Int) -> Int {
+  x * 2
+}
+
+service Catalog {
+  fn add(p: Product) -> Product uses [db.write] {
+    db.insert("Product", p)
+  }
+
+  fn active() -> List<Product> uses [db.read] {
+    db.where("Product", status: Status.Active)
+  }
+}
+
+view ProductChip(product: Product) uses [ui] {
+  render {
+    Text(text: product.name)
+  }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ae"),
+        r#"
+import "./catalog.ae" as shop
+import { Product as Item, Status as St, double, ProductChip as Chip } from "./catalog.ae"
+
+fn total(items: List<shop.Product>) -> Int {
+  let mut sum = 0
+  for it in items {
+    sum = sum + shop.double(it.price)
+  }
+  sum
+}
+
+fn label(s: St) -> String {
+  match s {
+    St.Active => "active"
+    shop.Status.Retired => "retired"
+  }
+}
+
+fn first_name(items: List<Item>) -> Option<String> {
+  if len(items) == 0 {
+    return none
+  }
+  some(items[0].name)
+}
+
+view Home uses [ui, net] {
+  state items: List<Item> = []
+
+  on_mount {
+    items = shop.Catalog.active()
+  }
+
+  render {
+    Page(title: "Shop") {
+      for it in items {
+        Chip(product: it, key: it.id)
+        shop.ProductChip(product: it, key: "b-{it.id}")
+      }
+    }
+  }
+}
+
+route "/" -> Home
+
+test "aliases resolve to the canonical declarations" {
+  let a = shop.Catalog.add(Item(id: "1", name: "Tea", price: 4))
+  shop.Catalog.add(shop.Product(id: "2", name: "Old", price: 9, status: shop.Status.Retired))
+  assert a.status == St.Active
+  assert total(db.all("Product")) == 26
+  assert double(x: 5) == 10
+  assert label(St.Retired) == "retired"
+  assert label(shop.Status.Active) == "active"
+  assert first_name(shop.Catalog.active()) == some("Tea")
+  assert len(St.values()) == 2
+}
+"#,
+    )
+    .unwrap();
+
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    assert!(res.diagnostics.is_empty(), "Expected a clean check, got: {:#?}", res.diagnostics);
+    v05_run_everywhere(&res.program, 1);
+
+    let out = dir.join("dist");
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+    let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web.contains("(await Catalog.active())"), "module-qualified service call resolves to the service");
+    assert!(web.contains("__view_ProductChip("), "aliased child view resolves to the declared view");
+    assert!(!web.contains("shop."), "module aliases must not leak into generated code");
+    let check = std::process::Command::new("node").arg("--check").arg(out.join("web/app.js")).output().unwrap();
+    assert!(check.status.success(), "web/app.js syntax error");
+
+    // Bare imports keep working unchanged next to the new forms.
+    std::fs::write(
+        dir.join("bare.ae"),
+        "import \"./catalog.ae\"\n\ntest \"bare import\" {\n  assert double(2) == 4\n  let p = Product(id: \"1\", name: \"n\", price: 1)\n  assert p.status == Status.Active\n}\n",
+    )
+    .unwrap();
+    let bare = analyze_file(dir.join("bare.ae")).expect("analyze_file failed");
+    assert!(bare.diagnostics.is_empty(), "{:#?}", bare.diagnostics);
+    let (ok, output) = test_runner::run_inline_tests(&bare.program).expect("tests failed");
+    assert!(ok, "{}", output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_import_alias_errors_have_codes_and_fixes() {
+    let dir = v05_dir("alias_errors");
+    std::fs::write(
+        dir.join("lib.ae"),
+        "model Product {\n  id: String\n  name: String\n  price: Int\n}\n\nenum Status { Open, Done }\n\nfn double(x: Int) -> Int {\n  x * 2\n}\n",
+    )
+    .unwrap();
+    let main = r#"import "./lib.ae" as lib
+import { Prodct, Status as St, double as lib } from "./lib.ae"
+import { Status as String } from "./lib.ae"
+import { double as Product } from "./lib.ae"
+
+fn a(p: lib.Product) -> Int {
+  lib.double(p.price)
+}
+
+fn b() -> Int {
+  lib.duble(1)
+}
+
+fn c(lib: Int) -> Int {
+  lib
+}
+
+fn d(p: lib.Produkt) -> Int {
+  1
+}
+"#;
+    std::fs::write(dir.join("main.ae"), main).unwrap();
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    assert!(v05_count(&res, "E0042") >= 3, "unknown exports: {:#?}", res.diagnostics);
+    assert!(v05_count(&res, "E0045") >= 4, "alias collisions: {:#?}", res.diagnostics);
+    let json = diagnostics_to_json_with_map(&res.files, &res.diagnostics);
+    assert!(json.contains("Module './lib.ae' does not declare 'Prodct'"));
+    assert!(json.contains("Did you mean 'Product'?"));
+    assert!(json.contains("does not declare 'duble'"));
+    assert!(json.contains("does not declare 'Produkt'"));
+    assert!(json.contains("Import alias 'lib' collides with another import alias"));
+    assert!(json.contains("collides with the built-in name 'String'"));
+    assert!(json.contains("Import alias 'Product' collides"));
+    assert!(json.contains("Local binding 'lib' collides with import alias 'lib'"));
+
+    // The did-you-mean fixes for unknown exports are machine-applicable.
+    let only_typos = r#"import "./lib.ae" as lib
+import { Prodct as Item } from "./lib.ae"
+
+fn a(p: lib.Produkt, q: Item) -> Int {
+  lib.duble(p.price) + q.price
+}
+"#;
+    std::fs::write(dir.join("typos.ae"), only_typos).unwrap();
+    let typos = analyze_file(dir.join("typos.ae")).expect("analyze_file failed");
+    v05_assert_code(&typos, "E0042", 3);
+    let report = apply_fixes_file(dir.join("typos.ae")).expect("apply_fixes_file failed");
+    assert!(report.applied.len() >= 3, "expected 3 fixes, applied {:?}", report.applied);
+    assert_eq!(report.remaining_errors, 0);
+    let fixed = std::fs::read_to_string(dir.join("typos.ae")).unwrap();
+    assert!(fixed.contains("import { Product as Item }"), "{}", fixed);
+    assert!(fixed.contains("lib.Product") && fixed.contains("lib.double("), "{}", fixed);
+    let healed = analyze_file(dir.join("typos.ae")).expect("analyze_file failed");
+    assert!(healed.diagnostics.is_empty(), "fixed file must be clean: {:#?}", healed.diagnostics);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_net_performs_real_http_with_status_and_timeout_handling() {
+    let dir = v05_dir("net_real");
+    let notes = v05_build_server(V05_NOTES_APP, "notes.ae", &dir.join("notes"));
+    let relay = v05_build_server(
+        r#"
+service Relay {
+  fn fetch(url: String) -> Result<String, String> uses [net] {
+    net.get(url, timeout_ms: 400)
+  }
+
+  fn send(url: String, body: String) -> Result<String, String> uses [net] {
+    net.post(url, body)
+  }
+}
+"#,
+        "relay.ae",
+        &dir.join("relay"),
+    );
+    let upstream = V05Server::start("node", &notes, &[("AETHER_DB_MEMORY", "1")])
+        .unwrap_or_else(|log| panic!("upstream failed to boot:\n{}", log));
+    let server = V05Server::start("node", &relay, &[("AETHER_DB_MEMORY", "1")])
+        .unwrap_or_else(|log| panic!("relay failed to boot:\n{}", log));
+    let list_url = format!("http://localhost:{}/_aether/rpc/Notes/list", upstream.port);
+
+    // POST with the default JSON content type reaches the upstream RPC endpoint.
+    let (status, body) = server.rpc(
+        "Relay/send",
+        &format!(r#"{{"args":["{}","{{\"args\":[]}}"]}}"#, list_url),
+    );
+    assert_eq!(status, 200, "{}", body);
+    assert_eq!(body, r#"{"result":{"_tag":"Ok","value":"{\"result\":[]}"}}"#);
+
+    // Non-2xx responses become Err("HTTP <status>: ...").
+    let (status, body) = server.rpc("Relay/fetch", &format!(r#"{{"args":["{}"]}}"#, list_url));
+    assert_eq!(status, 200, "{}", body);
+    assert!(body.contains("\"_tag\":\"Err\"") && body.contains("HTTP 405: "), "{}", body);
+
+    // A peer that never answers trips the timeout instead of hanging the request.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    let started = std::time::Instant::now();
+    let (status, body) = server.rpc(
+        "Relay/fetch",
+        &format!(r#"{{"args":["http://127.0.0.1:{}/slow"]}}"#, silent_port),
+    );
+    assert_eq!(status, 200, "{}", body);
+    assert!(body.contains("net.get timed out after 400ms"), "{}", body);
+    assert!(started.elapsed() < std::time::Duration::from_secs(8), "timeout must be enforced");
+    drop(silent);
+
+    // Connection failures are values, not crashes.
+    let (status, body) = server.rpc(
+        "Relay/fetch",
+        &format!(r#"{{"args":["http://127.0.0.1:{}/gone"]}}"#, silent_port),
+    );
+    assert_eq!(status, 200, "{}", body);
+    assert!(body.contains("\"_tag\":\"Err\""), "{}", body);
+
+    drop(server);
+    drop(upstream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v05_top_level_names_cannot_shadow_runtime_globals() {
+    let src = r#"
+model Order {
+  id: String
+}
+
+service Math {
+  fn add(a: Int, b: Int) -> Int {
+    a + b
+  }
+}
+
+fn process(x: Int) -> Int {
+  x
+}
+"#;
+    let res = analyze("shadow.ae", src);
+    v05_assert_code(&res, "E0036", 2);
+    let json = diagnostics_to_json(&res.file, &res.diagnostics);
+    assert!(json.contains("Service name 'Math' shadows a JavaScript runtime global"));
+    assert!(json.contains("Function name 'process' shadows a JavaScript runtime global"));
+}
