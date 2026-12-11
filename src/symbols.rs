@@ -153,13 +153,24 @@ impl SymbolIndex {
                         },
                     );
                     for m in &s.methods {
-                        let hover = format!(
+                        let mut lines = vec![format!(
                             "```aether\n{}.{}\n```\nRPC endpoint: `POST /_aether/rpc/{}/{}`",
                             s.name,
                             format_fn_sig(m).trim_start_matches("fn "),
                             s.name,
                             m.name
-                        );
+                        )];
+                        if let Some(hr) = &m.http_route {
+                            lines.push(format!("HTTP route: `{} {}`", hr.method, hr.path));
+                        }
+                        if let Some(sc) = &m.schedule {
+                            let sdesc = match &sc.kind {
+                                ScheduleKind::EverySeconds(n) => format!("@every {}s", n),
+                                ScheduleKind::CronExpr(e) => format!("@cron \"{}\"", e),
+                            };
+                            lines.push(format!("Schedule: `{}`", sdesc));
+                        }
+                        let hover = lines.join("\n\n");
                         idx.members.insert(
                             (s.name.clone(), m.name.clone()),
                             SymbolInfo {

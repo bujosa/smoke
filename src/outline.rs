@@ -262,6 +262,16 @@ fn fn_outline_json(
     if let Some(svc) = service_name {
         fields.push(("rpc_path", Json::s(format!("/_aether/rpc/{}/{}", svc, f.name))));
     }
+    if let Some(hr) = &f.http_route {
+        fields.push(("http", Json::s(format!("{} {}", hr.method, hr.path))));
+    }
+    if let Some(sc) = &f.schedule {
+        let label = match &sc.kind {
+            ScheduleKind::EverySeconds(n) => format!("every {}s", n),
+            ScheduleKind::CronExpr(expr) => format!("cron {}", expr),
+        };
+        fields.push(("schedule", Json::s(label)));
+    }
     Json::obj(fields)
 }
 
@@ -335,13 +345,29 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                         .map(|t| t.display())
                         .unwrap_or_else(|| "Void".to_string());
                     let uses: Vec<String> = m.uses.iter().map(|u| u.name.clone()).collect();
+                    let mut tags = Vec::new();
+                    if let Some(hr) = &m.http_route {
+                        tags.push(format!("{} {}", hr.method, hr.path));
+                    }
+                    if let Some(sc) = &m.schedule {
+                        match &sc.kind {
+                            ScheduleKind::EverySeconds(n) => tags.push(format!("@every {}s", n)),
+                            ScheduleKind::CronExpr(e) => tags.push(format!("@cron \"{}\"", e)),
+                        }
+                    }
+                    let extra = if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{}]", tags.join(", "))
+                    };
                     out.push_str(&format!(
-                        "    POST /_aether/rpc/{}/{} ({}) -> {} uses [{}]\n",
+                        "    POST /_aether/rpc/{}/{} ({}) -> {} uses [{}]{}\n",
                         s.name,
                         m.name,
                         params.join(", "),
                         ret,
-                        uses.join(", ")
+                        uses.join(", "),
+                        extra
                     ));
                 }
             }

@@ -1,4 +1,4 @@
-// Aether Store v0.6 — Backend Service (Indexed SQLite + Rich Queries + ACID Transactions + Live SSE + HMAC Auth) & Tests
+// Aether Store v0.7 — Backend Service (REST HTTP + Typed RPC + Indexed SQLite + Rich Queries + ACID Transactions + Live SSE + HMAC Auth) & Tests
 
 import "./models.ae"
 
@@ -20,6 +20,7 @@ fn verify_line(req: CartItem) -> Result<CartItem, String> uses [db.read] {
 }
 
 service Store {
+  @get "/api/products"
   fn catalog() -> Result<List<Product>, String> uses [db.read, db.write, net] {
     let existing = db.all("Product")
     if len(existing) == 0 {
@@ -31,6 +32,7 @@ service Store {
     ok(existing)
   }
 
+  @get "/api/products/:id"
   fn product(id: String) -> Result<Product, String> uses [db.read, db.write, net] {
     if db.count("Product") == 0 {
       for p in default_products() {
@@ -41,6 +43,7 @@ service Store {
     ok(prod)
   }
 
+  @get "/api/products/:product_id/reviews"
   fn reviews(product_id: String) -> Result<List<Review>, String> uses [db.read, db.write, net] {
     if db.count("Review") == 0 {
       for r in default_reviews() {
@@ -81,6 +84,7 @@ service Store {
     ok(rev)
   }
 
+  @get "/api/orders"
   fn orders() -> Result<List<Order>, String> uses [db.read, net] {
     let all = db.where("Order", order_by: "-created_at")
     ok(all)

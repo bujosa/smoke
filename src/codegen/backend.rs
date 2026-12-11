@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::checker::route_param_names;
 use crate::codegen::js_expr::*;
 use crate::json::escape_str;
 
@@ -1119,11 +1120,155 @@ pub fn emit_rpc_decoders_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
+fn is_scalar_type_name(name: &str) -> bool {
+    matches!(name, "String" | "Id" | "Int" | "Float" | "Bool")
+}
+
+fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
+    let mut out = String::new();
+    out.push_str("const __aetherHttpRoutes = [\n");
+    for item in &program.items {
+        let Item::Service(s) = item else { continue };
+        for m in &s.methods {
+            let Some(route) = &m.http_route else { continue };
+            let path_params = route_param_names(&route.path);
+            let path_set: std::collections::HashSet<&str> =
+                path_params.iter().map(|x| x.as_str()).collect();
+            let non_path: Vec<&Param> = m
+                .params
+                .iter()
+                .filter(|p| !path_set.contains(p.name.as_str()))
+                .collect();
+            let has_body_method = matches!(route.method.as_str(), "POST" | "PUT" | "PATCH");
+            let single_complex_body = has_body_method
+                && non_path.len() == 1
+                && !is_scalar_type_name(&non_path[0].ty.name)
+                && !(non_path[0].ty.name == "Option"
+                    && non_path[0]
+                        .ty
+                        .args
+                        .first()
+                        .map_or(false, |t| is_scalar_type_name(&t.name)));
+
+            let mut arg_exprs = Vec::new();
+            for p in &m.params {
+                if path_set.contains(p.name.as_str()) {
+                    arg_exprs.push(format!(
+                        "__ae_parseScalar(params[{}], {}, {})",
+                        escape_str(&p.name),
+                        escape_str(&p.ty.name),
+                        escape_str(&p.name)
+                    ));
+                } else if has_body_method && p.name == "body" && p.ty.name == "String" {
+                    arg_exprs.push("rawBody".to_string());
+                } else if single_complex_body && p.name == non_path[0].name {
+                    arg_exprs.push(format!(
+                        "{}(parsedJson, {})",
+                        decoder_expr(&p.ty, ctx),
+                        escape_str(&p.name)
+                    ));
+                } else if has_body_method {
+                    let dec = decoder_expr(&p.ty, ctx);
+                    let k = escape_str(&p.name);
+                    if p.ty.name == "Option" {
+                        arg_exprs.push(format!(
+                            "((() => {{ const __v = (parsedJson && typeof parsedJson === \"object\" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, {k})) ? parsedJson[{k}] : url.searchParams.get({k}); return __v == null ? None : {dec}(__v, {k}); }})())"
+                        ));
+                    } else {
+                        arg_exprs.push(format!(
+                            "((() => {{ const __v = (parsedJson && typeof parsedJson === \"object\" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, {k})) ? parsedJson[{k}] : url.searchParams.get({k}); return {dec}(__v, {k}); }})())"
+                        ));
+                    }
+                } else {
+                    let k = escape_str(&p.name);
+                    if p.ty.name == "Option" {
+                        let inner_name = p
+                            .ty
+                            .args
+                            .first()
+                            .map(|t| t.name.as_str())
+                            .unwrap_or("String");
+                        arg_exprs.push(format!(
+                            "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? None : some(__ae_parseScalar(__q, {}, {k})); }})())",
+                            escape_str(inner_name)
+                        ));
+                    } else if matches!(p.ty.name.as_str(), "String" | "Id") {
+                        arg_exprs.push(format!("(url.searchParams.get({k}) ?? \"\")"));
+                    } else {
+                        arg_exprs.push(format!(
+                            "__ae_parseScalar(url.searchParams.get({k}), {}, {k})",
+                            escape_str(&p.ty.name)
+                        ));
+                    }
+                }
+            }
+
+            let returns_result = m.return_type.as_ref().map_or(false, |t| t.name == "Result");
+            let returns_option = m.return_type.as_ref().map_or(false, |t| t.name == "Option");
+            let auth = if m.uses.iter().any(|u| u.name == "auth.admin") {
+                "\"admin\""
+            } else if m.uses.iter().any(|u| u.name == "auth.user") {
+                "\"user\""
+            } else {
+                "null"
+            };
+            let raw_body_only = has_body_method
+                && non_path.len() == 1
+                && non_path[0].name == "body"
+                && non_path[0].ty.name == "String";
+
+            out.push_str(&format!(
+                "  {{ method: {}, path: {}, service: {}, fnName: {}, auth: {}, returnsResult: {}, returnsOption: {}, rawBodyOnly: {}, extract: (params, url, rawBody, parsedJson) => [{}] }},\n",
+                escape_str(&route.method),
+                escape_str(&route.path),
+                escape_str(&s.name),
+                escape_str(&m.name),
+                auth,
+                returns_result,
+                returns_option,
+                raw_body_only,
+                arg_exprs.join(", ")
+            ));
+        }
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("const __aetherJobs = [\n");
+    for item in &program.items {
+        let Item::Service(s) = item else { continue };
+        for m in &s.methods {
+            let Some(sched) = &m.schedule else { continue };
+            match &sched.kind {
+                ScheduleKind::EverySeconds(secs) => {
+                    out.push_str(&format!(
+                        "  {{ name: {}, service: {}, fnName: {}, kind: \"every\", seconds: {} }},\n",
+                        escape_str(&format!("{}.{}", s.name, m.name)),
+                        escape_str(&s.name),
+                        escape_str(&m.name),
+                        secs
+                    ));
+                }
+                ScheduleKind::CronExpr(expr) => {
+                    out.push_str(&format!(
+                        "  {{ name: {}, service: {}, fnName: {}, kind: \"cron\", expr: {} }},\n",
+                        escape_str(&format!("{}.{}", s.name, m.name)),
+                        escape_str(&s.name),
+                        escape_str(&m.name),
+                        escape_str(expr)
+                    ));
+                }
+            }
+        }
+    }
+    out.push_str("];\n\n");
+    out
+}
+
 pub fn emit_server(program: &Program) -> String {
     let ctx = EmitCtx::from_program(program);
     let mut out = String::new();
 
-    out.push_str("// Generated by Aether Compiler v0.6.1 — Backend Target (Node/Bun)\n");
+    out.push_str("// Generated by Aether Compiler v0.7 — Backend Target (Node/Bun)\n");
     out.push_str("import http from \"node:http\";\n");
     out.push_str("import __aeNodeFs from \"node:fs\";\n");
     out.push_str("import path from \"node:path\";\n");
@@ -1148,6 +1293,7 @@ pub fn emit_server(program: &Program) -> String {
 "#,
     );
     out.push_str(&emit_rpc_decoders_js(program, &ctx));
+    out.push_str(&emit_http_and_jobs_js(program, &ctx));
 
     // Service dispatch table and auth requirement metadata
     let mut svc_names = Vec::new();
@@ -1215,14 +1361,108 @@ if (process.env.AETHER_DEV_HOOK) {
   }
 }
 
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
+function sendJson(res, status, payload, extraHeaders = null) {
+  const body = JSON.stringify(payload);
+  const headers = {
     "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(body)),
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  });
-  res.end(JSON.stringify(payload));
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  };
+  if (extraHeaders) Object.assign(headers, extraHeaders);
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+function __ae_parseScalar(raw, kind, name) {
+  if (raw === null || raw === undefined) {
+    throw new Error(`missing required parameter '${name}'`);
+  }
+  const s = String(raw);
+  if (kind === "String" || kind === "Id") return s;
+  if (kind === "Int") {
+    if (!/^-?\d+$/.test(s.trim())) throw new Error(`parameter '${name}' must be an integer`);
+    return Number(s.trim());
+  }
+  if (kind === "Float") {
+    const n = Number(s.trim());
+    if (!s.trim() || !Number.isFinite(n)) throw new Error(`parameter '${name}' must be a number`);
+    return n;
+  }
+  if (kind === "Bool") {
+    const l = s.trim().toLowerCase();
+    if (l === "true" || l === "1") return true;
+    if (l === "false" || l === "0") return false;
+    throw new Error(`parameter '${name}' must be a boolean`);
+  }
+  return s;
+}
+
+function __ae_matchHttpRoute(method, pathname) {
+  const clean = (p) => String(p || "/").replace(/\/+$/, "") || "/";
+  const actual = clean(pathname);
+  const actualSegs = actual === "/" ? [] : actual.slice(1).split("/");
+  const allowedMethods = [];
+  for (const r of __aetherHttpRoutes) {
+    const pat = clean(r.path);
+    const patSegs = pat === "/" ? [] : pat.slice(1).split("/");
+    if (patSegs.length !== actualSegs.length) continue;
+    const params = {};
+    let ok = true;
+    for (let i = 0; i < patSegs.length; i++) {
+      if (patSegs[i].startsWith(":")) {
+        try { params[patSegs[i].slice(1)] = decodeURIComponent(actualSegs[i]); }
+        catch (_) { params[patSegs[i].slice(1)] = actualSegs[i]; }
+      } else if (patSegs[i] !== actualSegs[i]) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    if (r.method === method) return { route: r, params, allowedMethods };
+    if (!allowedMethods.includes(r.method)) allowedMethods.push(r.method);
+  }
+  return { route: null, params: {}, allowedMethods };
+}
+
+function __ae_cronFieldMatches(field, val, isDow) {
+  for (const part of String(field).split(",")) {
+    const [base, stepStr] = part.split("/");
+    const step = stepStr ? Number(stepStr) : 1;
+    if (!Number.isInteger(step) || step <= 0) continue;
+    const check = (n) => (isDow && n === 7 ? 0 : n);
+    if (base === "*") {
+      if (val % step === 0) return true;
+    } else if (base.includes("-")) {
+      const [aStr, bStr] = base.split("-");
+      const a = Number(aStr);
+      const b = Number(bStr);
+      for (let x = a; x <= b; x += step) {
+        if (check(x) === val) return true;
+      }
+    } else {
+      const n = Number(base);
+      if (stepStr) {
+        if (val >= n && (val - n) % step === 0) return true;
+      } else if (check(n) === val) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function __ae_cronMatches(expr, date) {
+  const parts = String(expr).trim().split(/\s+/);
+  if (parts.length !== 5) return false;
+  return (
+    __ae_cronFieldMatches(parts[0], date.getMinutes(), false) &&
+    __ae_cronFieldMatches(parts[1], date.getHours(), false) &&
+    __ae_cronFieldMatches(parts[2], date.getDate(), false) &&
+    __ae_cronFieldMatches(parts[3], date.getMonth() + 1, false) &&
+    __ae_cronFieldMatches(parts[4], date.getDay(), true)
+  );
 }
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
@@ -1287,7 +1527,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     });
     res.end();
     return;
@@ -1301,10 +1541,12 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/_aether/health") {
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v0.6",
+      runtime: "aether-v0.7",
       db_driver: db.driver,
       live_clients: __aeLiveClients.size,
       services: Object.keys(__aetherServices),
+      http_routes: __aetherHttpRoutes.length,
+      jobs: __aetherJobs.length,
     });
     return;
   }
@@ -1415,6 +1657,89 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Declarative HTTP/REST & Webhook routes (@get, @post, @put, @patch, @delete)
+  if (__aetherHttpRoutes.length > 0) {
+    const matched = __ae_matchHttpRoute(req.method || "GET", url.pathname);
+    if (matched.route) {
+      const r = matched.route;
+      const reqUser = extractBearerUser(req);
+      if (r.auth === "user" || r.auth === "admin") {
+        if (!reqUser) {
+          sendJson(res, 401, { error: "No autorizado: token ausente o inválido" });
+          return;
+        }
+        if (r.auth === "admin" && reqUser.role !== "admin") {
+          sendJson(res, 403, { error: "Acceso denegado: se requiere rol admin" });
+          return;
+        }
+      }
+      try {
+        let rawBody = "";
+        let parsedJson = undefined;
+        if (r.method === "POST" || r.method === "PUT" || r.method === "PATCH") {
+          rawBody = await readBody(req);
+          if (!r.rawBodyOnly && rawBody.trim().length > 0) {
+            try {
+              parsedJson = JSON.parse(rawBody);
+            } catch (_) {
+              sendJson(res, 400, { error: "Invalid JSON body" });
+              return;
+            }
+          }
+        }
+        let args;
+        try {
+          args = r.extract(matched.params, url, rawBody, parsedJson);
+        } catch (e) {
+          sendJson(res, 400, { error: String((e && e.message) || e) });
+          return;
+        }
+        const svc = __aetherServices[r.service];
+        const result = await __aeAuthStore.run({ user: reqUser }, () => svc[r.fnName](...args));
+        if (r.returnsResult && result && typeof result === "object" && (result._tag === "Ok" || result._tag === "Err")) {
+          if (result._tag === "Ok") {
+            sendJson(res, 200, result.value === undefined ? null : result.value);
+          } else {
+            const emsg = String(result.error || "Request failed");
+            const status = /not found|no encontrad/i.test(emsg)
+              ? 404
+              : /unauthorized|no autorizado/i.test(emsg)
+              ? 401
+              : /forbidden|denegado/i.test(emsg)
+              ? 403
+              : 400;
+            sendJson(res, status, { error: emsg });
+          }
+        } else if (r.returnsOption && result && typeof result === "object" && (result._tag === "Some" || result._tag === "None")) {
+          if (result._tag === "Some") sendJson(res, 200, result.value);
+          else sendJson(res, 404, { error: "Not found" });
+        } else {
+          sendJson(res, 200, result === undefined ? null : result);
+        }
+      } catch (e) {
+        if (e && e.statusCode === 413) {
+          sendJson(res, 413, { error: "Request payload exceeds 1 MiB limit" });
+          return;
+        }
+        if (e && (e.statusCode === 401 || e.statusCode === 403)) {
+          sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
+          return;
+        }
+        console.error("[aether] HTTP route error:", e);
+        sendJson(res, 500, { error: "Internal server error" });
+      }
+      return;
+    } else if (matched.allowedMethods.length > 0) {
+      sendJson(
+        res,
+        405,
+        { error: `Method Not Allowed: ${req.method} ${url.pathname}` },
+        { Allow: matched.allowedMethods.join(", ") }
+      );
+      return;
+    }
+  }
+
   // Static Web Frontend serving with SPA history fallback
   let relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
   let filePath = path.resolve(WEB_DIR, relPath);
@@ -1442,7 +1767,46 @@ if (__aeDevHook && typeof __aeDevHook.attachServer === "function") {
   __aeDevHook.attachServer(server, db);
 }
 
+const __aeJobTimers = [];
+if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherJobs.length > 0) {
+  for (const job of __aetherJobs) {
+    let running = false;
+    const runJob = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const svc = __aetherServices[job.service];
+        await __aeAuthStore.run({ user: null }, () => svc[job.fnName]());
+      } catch (e) {
+        console.error(`[aether] job '${job.name}' error:`, e);
+      } finally {
+        running = false;
+      }
+    };
+    if (job.kind === "every") {
+      const t = setInterval(runJob, Math.max(1, job.seconds) * 1000);
+      t.unref();
+      __aeJobTimers.push(t);
+    } else if (job.kind === "cron") {
+      let lastMinuteKey = "";
+      const tick = () => {
+        const d = new Date();
+        const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}-${d.getMinutes()}`;
+        if (key === lastMinuteKey) return;
+        if (__ae_cronMatches(job.expr, d)) {
+          lastMinuteKey = key;
+          runJob();
+        }
+      };
+      const t = setInterval(tick, 15000);
+      t.unref();
+      __aeJobTimers.push(t);
+    }
+  }
+}
+
 const __aeShutdown = () => {
+  for (const t of __aeJobTimers) { try { clearInterval(t); } catch (_) {} }
   try { if (typeof server.closeAllConnections === "function") server.closeAllConnections(); } catch (_) {}
   try { server.close(() => { try { if (db && typeof db.close === "function") db.close(); } catch (_) {} process.exit(0); }); } catch (_) { process.exit(0); }
 };

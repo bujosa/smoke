@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.6)
+# Aether Language Specification (v0.7)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -29,7 +29,7 @@
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.6)
+## 2. Primitivas Full-Stack del Lenguaje (v0.7)
 
 ### `import` (Módulos multi-archivo con aliases e imports selectivos)
 ```aether
@@ -119,17 +119,46 @@ view HomePage() uses [ui, net] {
   }
 }
 ```
-- **Primitivas UI:** `Page`, `Column`, `Row`, `Split`, `Grid`, `Card`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Divider`, `Image`, `Price`, `SpecRow`, `Splash`, `Modal`, `Slot`, `Input`, `Textarea`, `Select`, `Button`, `Checkbox`, `Link`, `Spinner`.
-- **Tokens tipados de layout:** `width` (`sm|md|lg|full`), `grow` (`Bool`), `radius` (`none|sm|md|lg|full`), `tone` (`neutral|accent|success|warning|danger|info|error`), `hide_on` (`mobile|desktop`), verificados en compilación (`E0137`).
-- **Persistencia cliente:** `storage.local` y `ui.set_token`/`get_token` persisten en `localStorage` en Web y memoria reactiva en Mobile.
+- **Primitivas UI:** `Page`, `Column`, `Row`, `Split`, `Grid`, `Card`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Divider`, `Image`, `Price`, `SpecRow`, `Splash`, `Modal`, `Slot`, `Input` (con `kind: "text|password|email|number|search|tel|url|date"`), `Textarea`, `Select`, `Button`, `Checkbox`, `Link`, `Spinner`, `Tabs`, `Avatar`, `Table`.
+- **Tokens tipados de layout:** `width` (`sm|md|lg|full`), `grow` (`Bool`), `radius` (`none|sm|md|lg|full`), `tone` (`neutral|accent|success|warning|danger|info|error`), `hide_on` (`mobile|desktop`), verificados en compilación (`E0137`) y aplicados en Web y Mobile.
+- **Persistencia cliente & Mobile:** `storage.local` y `ui.set_token`/`get_token` persisten en `localStorage` en Web y `@react-native-async-storage/async-storage` (con hidratación automática) en Mobile. `aether build --target mobile` genera `App.tsx`, `package.json` y `app.json` listos para Expo, con soporte nativo para `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate` y `device.push.request_permission`.
+
+### REST HTTP, Webhooks y Tareas Programadas (`v0.7`)
+```aether
+service Api {
+  @get "/api/products/:id"
+  fn get_product(id: String) -> Result<Product, String> uses [db.read] {
+    db.find("Product", id).ok_or("Not found")
+  }
+
+  @post "/webhooks/stripe"
+  fn stripe_webhook(body: String) -> Result<Bool, String> uses [db.write, secrets] {
+    ok(body.contains("payment_intent.succeeded"))
+  }
+
+  @every 60
+  fn heartbeat() uses [db.write] { ... }
+
+  @cron "0 9 * * *"
+  fn daily_summary() uses [db.read, log] { ... }
+}
+```
+- **REST & Webhooks:** `@get`, `@post`, `@put`, `@patch`, `@delete` validan prefijo `/`, rutas reservadas `/_aether/` (`E0138`), parámetros `:param` (`E0132`), y colisiones normalizadas (`E0100`). Soportan parámetros de ruta, query params, cuerpo crudo (`body: String`) y modelos JSON decodificados automáticamente, aplicando `auth.user`/`auth.admin` (`401`/`403`) y mapeando `Result` a `200`/`400`/`404`.
+- **Jobs en segundo plano:** `@every N` (segundos) y `@cron "m h dom mon dow"` (matcher 5 campos sin dependencias) validan 0 parámetros (`E0102`), sin `auth.*` (`E0301`) y sintaxis cron en compilación (`E0139`).
+
+### Ergonomía del Lenguaje (`v0.6.1`)
+- **Raw strings:** `r"..."` y `r#"{"a": 1}"#` sin interpolación ni escapes.
+- **Map literals:** `{ "k": v }` y mapa vacío `{:}` con `m["k"]`, `.get(k)->Option`, `.has(k)`, `.keys()`, `.values()`.
+- **Bucles & stdlib `snake_case`:** `while cond {}`, `break`, `continue` (`E0406` fuera de bucles), `.is_empty()`, `.first()`, `.last()`, `.to_lower()`, `.to_upper()`, `.starts_with()`, `.ends_with()`, `.unwrap_or(def)`.
+- **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `aether test`).
 
 ### `route` & `test`
 - `route "/product/:id" -> ProductPage` valida parámetros en compilación (`E0132`).
-- `test "nombre" { ... }` corre en SQLite `:memory:` aislado por test con `auth.act_as(...)`, `env.set(...)` y `net.mock(...)`.
+- `test "nombre" { ... }` corre en SQLite `:memory:` aislado por test con `auth.act_as(...)`, `env.set(...)`, `fs.*` en memoria y `net.mock(...)`.
 
 ---
 
-## 3. Roadmap hacia v0.7 – v1.0
+## 3. Roadmap hacia v0.8 – v1.0
 
 1. **Relaciones y migraciones avanzadas:** foreign keys declarativas (`@ref(Model)`), `JOIN`/preload tipado y migraciones versionadas.
 2. **UI Optimista y WebSockets bidireccionales:** bloques `optimistic { ... }` con rollback visual automático y canales de presencia en tiempo real.

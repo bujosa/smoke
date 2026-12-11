@@ -4,9 +4,9 @@
 
 **An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-*`.ae` modules → Backend HTTP + RPC + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
+*`.ae` modules → Backend HTTP REST/Webhooks + RPC + Cron Jobs + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.6.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.7.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,9 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Declarative REST, Webhooks & Cron Jobs (`v0.7`)** | Annotate `service` methods with `@get`, `@post`, `@put`, `@patch`, `@delete` (`:params`, query strings, raw `body: String` webhooks, decoded JSON models, automatic `auth.user`/`auth.admin` 401/403 & `Result` 200/400/404 mapping) and zero-arg `@every N` / `@cron "*/5 * * * *"` background jobs. |
+| **First-Class Mobile Parity & New UI (`v0.6.2`)** | Real Expo `device.*` runtime (`haptics`, `camera`, `gps`, `biometrics`, `push`), animated Toast banner overlay, `AsyncStorage` persistence & token hydration, full layout tokens, auto-generated Expo `package.json`/`app.json`, plus `Tabs`, `Avatar`, and `Table` across Web & Mobile. |
+| **Zero-Friction LLM Ergonomics (`v0.6.1`)** | Raw strings (`r"..."`, `r#"..."#`), map literals (`{ "k": v }`, `{:}`), `while`/`break`/`continue`, unified `snake_case` stdlib + `.unwrap_or()`, `scrypt` password hashing (`auth.hash_password`/`verify_password`), sandboxed `fs` capability, and `Input(kind: "password"|"email"|...)`. |
 | **Real-Time Live SSE (`v0.6`)** | Declarative `on_live [Model1, Model2] { ... }` in any `view` subscribes to transaction-safe `GET /_aether/events` SSE streams (only committed writes emit; rolled-back transactions stay silent) with auto-reconnect and unmount cleanup on Web & Mobile. |
 | **Indexed & Rich SQL Queries (`v0.6`)** | Declarative `@index` and `@unique` model field attributes plus statically typed `_gt`, `_gte`, `_lt`, `_lte`, `_ne`, `_contains`, `_in`, `order_by`, `limit`, and `offset` compiled to parameterized SQLite and JSON parity. |
 | **AI-Native MCP + Formatter + Full LSP (`v0.6`)** | Zero-dep `aether mcp` stdio server (8 structured tools including `aether_symbol`), canonical `aether fmt [--write|--check]`, and LSP `completion`, `documentSymbol`, and `formatting` wired into `editors/vscode/`. |

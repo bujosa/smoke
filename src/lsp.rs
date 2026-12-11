@@ -546,8 +546,15 @@ impl LspServer {
         let (candidates, prefix): (Vec<(String, &'static str, String)>, String) = match ctx {
             CompletionContext::Attr(pre) => (
                 vec![
-                    ("index".to_string(), "keyword", "Create SQLite secondary index on this field".to_string()),
-                    ("unique".to_string(), "keyword", "Create SQLite UNIQUE index on this field".to_string()),
+                    ("index".to_string(), "keyword", "Create SQLite secondary index on this model field".to_string()),
+                    ("unique".to_string(), "keyword", "Create SQLite UNIQUE index on this model field".to_string()),
+                    ("get".to_string(), "keyword", "@get \"/api/...\" — expose service method as HTTP GET endpoint".to_string()),
+                    ("post".to_string(), "keyword", "@post \"/api/...\" — expose service method as HTTP POST / webhook endpoint".to_string()),
+                    ("put".to_string(), "keyword", "@put \"/api/...\" — expose service method as HTTP PUT endpoint".to_string()),
+                    ("patch".to_string(), "keyword", "@patch \"/api/...\" — expose service method as HTTP PATCH endpoint".to_string()),
+                    ("delete".to_string(), "keyword", "@delete \"/api/...\" — expose service method as HTTP DELETE endpoint".to_string()),
+                    ("every".to_string(), "keyword", "@every 60 — run zero-arg service method every N seconds".to_string()),
+                    ("cron".to_string(), "keyword", "@cron \"*/5 * * * *\" — run zero-arg service method on a 5-field cron schedule".to_string()),
                 ],
                 pre,
             ),

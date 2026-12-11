@@ -1,8 +1,8 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.6 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v0.7 — AI-Agent Quick Reference
 
-Compiles modular `.ae` files into Backend (Node/Bun HTTP + Typed RPC + Live SSE + Indexed SQLite + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
+Compiles modular `.ae` files into Backend (Node/Bun HTTP REST/Webhooks + Typed RPC + Cron Jobs + Live SSE + Indexed SQLite + Auth), Reactive Web (DOM + Router), and Mobile (React Native / Expo).
 
 ## Core Rules
 1. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`.
@@ -24,7 +24,7 @@ Compiles modular `.ae` files into Backend (Node/Bun HTTP + Typed RPC + Live SSE 
 - `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`.
 - `model M { id: String; @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `rec.with(f: v)` updates immutably.
 - `fn f(a: T) -> R [uses [...]] [requires expr] { ... }` | `extern fn f(...) -> R from "./mod.mjs" uses [...]`
-- `service S { fn m(...) -> R uses [...] { ... } }` -> `POST /_aether/rpc/S/m` (`auth.user`/`auth.admin` enforce 401/403).
+- `service S { @get "/api/x/:id" fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete` with `:params`, query, raw `body: String`, or decoded JSON model, automatic `auth.user`/`auth.admin` 401/403 & `Result` 200/400/404 mapping), and zero-arg background jobs (`@every N` / `@cron "m h dom mon dow"`).
 - `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} fn act() {} render { ... Slot() ... } }`
 - `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`).
 

@@ -392,6 +392,7 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
         pending_lambda_kind: None,
         tx_depth: 0,
         loop_depth: 0,
+        seen_http_routes: HashSet::new(),
         diagnostics: Vec::new(),
     };
     checker.run(program);
@@ -422,6 +423,7 @@ struct Checker<'a> {
     pending_lambda_kind: Option<LambdaKind>,
     tx_depth: usize,
     loop_depth: usize,
+    seen_http_routes: HashSet<(String, String)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -808,6 +810,206 @@ impl<'a> Checker<'a> {
             }
             self.client_realm = false;
             self.check_fn(method, ContextKind::ServiceMethod, Some(&service.name), &HashSet::new());
+            if let Some(route) = &method.http_route {
+                self.check_http_route_attr(service, method, route);
+            }
+            if let Some(sched) = &method.schedule {
+                self.check_schedule_attr(service, method, sched);
+            }
+        }
+    }
+
+    fn check_http_route_attr(
+        &mut self,
+        service: &ServiceDecl,
+        method: &FnDecl,
+        route: &HttpRouteAttr,
+    ) {
+        if !route.path.starts_with('/') {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0138",
+                    "http",
+                    format!(
+                        "HTTP route path '{}' on '{}.{}' must start with '/'",
+                        route.path, service.name, method.name
+                    ),
+                    route.path_span,
+                )
+                .with_hint(format!("Write: @{} \"/{}\"", route.method.to_lowercase(), route.path)),
+            );
+            return;
+        }
+        if route.path == "/_aether" || route.path.starts_with("/_aether/") {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0138",
+                    "http",
+                    format!(
+                        "HTTP route '{}' uses reserved '/_aether/' prefix",
+                        route.path
+                    ),
+                    route.path_span,
+                )
+                .with_hint("Use a non-reserved path such as '/api/...' or '/webhooks/...'."),
+            );
+            return;
+        }
+        let norm_path = normalize_http_route_path(&route.path);
+        if !self.seen_http_routes.insert((route.method.clone(), norm_path)) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0100",
+                    "http",
+                    format!(
+                        "Duplicate HTTP route '{} {}' on '{}.{}'",
+                        route.method, route.path, service.name, method.name
+                    ),
+                    route.span,
+                )
+                .with_hint("Each HTTP method + path pattern must be unique across all services."),
+            );
+        }
+
+        let path_params = route_param_names(&route.path);
+        let mut path_param_set: HashSet<String> = HashSet::new();
+        for pp in &path_params {
+            if !path_param_set.insert(pp.clone()) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0138",
+                        "http",
+                        format!("Duplicate route parameter ':{}' in '{}'", pp, route.path),
+                        route.path_span,
+                    ),
+                );
+                continue;
+            }
+            match method.params.iter().find(|p| p.name == *pp) {
+                None => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0132",
+                            "http",
+                            format!(
+                                "HTTP route '{} {}' defines ':{}' but '{}.{}' has no parameter named '{}'",
+                                route.method, route.path, pp, service.name, method.name, pp
+                            ),
+                            route.path_span,
+                        )
+                        .with_hint(format!(
+                            "Add '{}: String' to the parameter list of '{}.{}'.",
+                            pp, service.name, method.name
+                        )),
+                    );
+                }
+                Some(param) => {
+                    if !matches!(param.ty.name.as_str(), "String" | "Id" | "Int" | "Float" | "Bool") {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0138",
+                                "http",
+                                format!(
+                                    "Route parameter ':{}' on '{}.{}' must have a scalar type (String, Id, Int, Float, or Bool), found '{}'",
+                                    pp, service.name, method.name, param.ty.display()
+                                ),
+                                param.ty.span,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        if matches!(route.method.as_str(), "GET" | "DELETE") {
+            for p in &method.params {
+                if path_param_set.contains(&p.name) {
+                    continue;
+                }
+                let inner = unwrap_option_type(&p.ty);
+                if !matches!(inner.name.as_str(), "String" | "Id" | "Int" | "Float" | "Bool") {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0138",
+                            "http",
+                            format!(
+                                "Query parameter '{}' on '{} {}' must be scalar or Option<scalar>, found '{}'",
+                                p.name, route.method, route.path, p.ty.display()
+                            ),
+                            p.ty.span,
+                        )
+                        .with_hint("Use @post, @put, or @patch to accept JSON models or lists in the request body."),
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_schedule_attr(
+        &mut self,
+        service: &ServiceDecl,
+        method: &FnDecl,
+        sched: &ScheduleAttr,
+    ) {
+        if !method.params.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "schedule",
+                    format!(
+                        "Scheduled job '{}.{}' must take 0 parameters, found {}",
+                        service.name,
+                        method.name,
+                        method.params.len()
+                    ),
+                    method.name_span,
+                )
+                .with_hint("Background jobs run without caller arguments. Remove parameters from this method."),
+            );
+        }
+        for eff in &method.uses {
+            if eff.name == "auth.user" || eff.name == "auth.admin" {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0301",
+                        "boundary",
+                        format!(
+                            "Scheduled job '{}.{}' cannot require '{}' (background jobs have no user session)",
+                            service.name, method.name, eff.name
+                        ),
+                        eff.span,
+                    )
+                    .with_hint("Remove auth.user/auth.admin from scheduled background jobs."),
+                );
+            }
+        }
+        match &sched.kind {
+            ScheduleKind::EverySeconds(secs) => {
+                if *secs <= 0 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0139",
+                            "schedule",
+                            format!("@every interval must be a positive number of seconds, got {}", secs),
+                            sched.span,
+                        )
+                        .with_hint("Example: @every 60 (runs every 60 seconds)."),
+                    );
+                }
+            }
+            ScheduleKind::CronExpr(expr) => {
+                if let Err(msg) = validate_cron_expr(expr) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0139",
+                            "schedule",
+                            format!("Invalid @cron expression '{}': {}", expr, msg),
+                            sched.span,
+                        )
+                        .with_hint("Use a standard 5-field cron expression: \"minute hour day month weekday\" (e.g. \"*/5 * * * *\")."),
+                    );
+                }
+            }
         }
     }
 
@@ -3882,4 +4084,77 @@ fn scope_shadows_fn(
     // View methods are themselves inserted into the view scope, so plain scope membership cannot
     // distinguish a shadowing local; state/derived shadowing is already rejected by E0109.
     false
+}
+
+fn normalize_http_route_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    let segs: Vec<&str> = trimmed
+        .split('/')
+        .map(|s| if s.starts_with(':') { ":" } else { s })
+        .collect();
+    segs.join("/")
+}
+
+pub fn validate_cron_expr(expr: &str) -> Result<(), String> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err(format!("expected 5 space-separated fields, got {}", fields.len()));
+    }
+    let bounds: [(u32, u32, &str); 5] = [
+        (0, 59, "minute"),
+        (0, 23, "hour"),
+        (1, 31, "day-of-month"),
+        (1, 12, "month"),
+        (0, 7, "day-of-week"),
+    ];
+    for (field, (min, max, label)) in fields.iter().zip(bounds.iter()) {
+        for part in field.split(',') {
+            if part.is_empty() {
+                return Err(format!("empty segment in {} field", label));
+            }
+            let (base, step_opt) = match part.split_once('/') {
+                Some((b, s)) => (b, Some(s)),
+                None => (part, None),
+            };
+            if let Some(step_str) = step_opt {
+                let step: u32 = step_str
+                    .parse()
+                    .map_err(|_| format!("invalid step '{}' in {} field", step_str, label))?;
+                if step == 0 || step > *max + 1 {
+                    return Err(format!("step '{}' out of range in {} field", step, label));
+                }
+            }
+            if base == "*" {
+                continue;
+            }
+            if let Some((start_s, end_s)) = base.split_once('-') {
+                let a: u32 = start_s
+                    .parse()
+                    .map_err(|_| format!("invalid range start '{}' in {} field", start_s, label))?;
+                let b: u32 = end_s
+                    .parse()
+                    .map_err(|_| format!("invalid range end '{}' in {} field", end_s, label))?;
+                if a < *min || b > *max || a > b {
+                    return Err(format!(
+                        "range '{}-{}' out of bounds ({}..={}) in {} field",
+                        a, b, min, max, label
+                    ));
+                }
+            } else {
+                let n: u32 = base
+                    .parse()
+                    .map_err(|_| format!("invalid value '{}' in {} field", base, label))?;
+                if n < *min || n > *max {
+                    return Err(format!(
+                        "value '{}' out of bounds ({}..={}) in {} field",
+                        n, min, max, label
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }

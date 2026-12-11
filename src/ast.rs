@@ -170,6 +170,26 @@ pub struct RouteDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct HttpRouteAttr {
+    pub method: String,
+    pub path: String,
+    pub path_span: Span,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ScheduleKind {
+    EverySeconds(i64),
+    CronExpr(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleAttr {
+    pub kind: ScheduleKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
@@ -183,6 +203,10 @@ pub struct FnDecl {
     pub body: Block,
     /// Some(..) when declared with `extern fn ... from "./mod.mjs"` (body is empty).
     pub extern_from: Option<ExternSource>,
+    /// Optional declarative HTTP/REST/Webhook endpoint (`@get "/api/..."`, `@post "/webhooks/..."`, etc.).
+    pub http_route: Option<HttpRouteAttr>,
+    /// Optional declarative background schedule (`@every 60` or `@cron "*/5 * * * *"`).
+    pub schedule: Option<ScheduleAttr>,
     pub span: Span,
 }
 

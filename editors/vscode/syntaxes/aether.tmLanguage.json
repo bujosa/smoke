@@ -47,7 +47,7 @@
         },
         {
           "name": "storage.modifier.attribute.aether",
-          "match": "@(index|unique)\\b"
+          "match": "@(index|unique|get|post|put|patch|delete|every|cron)\\b"
         },
         {
           "name": "keyword.control.aether",

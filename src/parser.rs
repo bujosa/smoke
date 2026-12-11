@@ -273,6 +273,8 @@ impl Parser {
                 abs_path: None,
                 out_rel,
             }),
+            http_route: None,
+            schedule: None,
             span: keyword_span.merge(end),
         })
     }
@@ -504,8 +506,176 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let mut http_route: Option<HttpRouteAttr> = None;
+            let mut schedule: Option<ScheduleAttr> = None;
+            let mut attr_start: Option<Span> = None;
+
+            while let Some(at_tok) = self.eat(&TokenKind::At) {
+                if attr_start.is_none() {
+                    attr_start = Some(at_tok.span);
+                }
+                let Some((attr_name, attr_span)) = self.expect_ident(
+                    "service method attribute ('get', 'post', 'put', 'patch', 'delete', 'every', 'cron')",
+                ) else {
+                    continue;
+                };
+                match attr_name.as_str() {
+                    "get" | "post" | "put" | "patch" | "delete" => {
+                        let method = attr_name.to_uppercase();
+                        let (path, path_span) = match self.peek_kind().clone() {
+                            TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                                let sp = self.advance().span;
+                                (s, sp)
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        format!("Expected route string literal after '@{}'", attr_name),
+                                        tok.span,
+                                    )
+                                    .with_hint(format!("Write: @{} \"/api/resource\"", attr_name)),
+                                );
+                                continue;
+                            }
+                        };
+                        let full_span = at_tok.span.merge(path_span);
+                        if http_route.is_some() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Duplicate HTTP route attribute on the same service method",
+                                    full_span,
+                                )
+                                .with_hint("Declare one HTTP route attribute (@get/@post/@put/@patch/@delete) per method."),
+                            );
+                        } else {
+                            http_route = Some(HttpRouteAttr {
+                                method,
+                                path,
+                                path_span,
+                                span: full_span,
+                            });
+                        }
+                    }
+                    "every" => {
+                        let (secs, num_span) = match self.peek_kind().clone() {
+                            TokenKind::IntLit(n) => {
+                                let sp = self.advance().span;
+                                (n, sp)
+                            }
+                            TokenKind::Minus => {
+                                let msp = self.advance().span;
+                                if let TokenKind::IntLit(n) = self.peek_kind().clone() {
+                                    let nsp = self.advance().span;
+                                    (-n, msp.merge(nsp))
+                                } else {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E0022",
+                                            "syntax",
+                                            "Expected positive integer seconds after '@every'",
+                                            msp,
+                                        )
+                                        .with_hint("Write: @every 60"),
+                                    );
+                                    continue;
+                                }
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Expected integer seconds after '@every'",
+                                        tok.span,
+                                    )
+                                    .with_hint("Write: @every 60 (interval in seconds)"),
+                                );
+                                continue;
+                            }
+                        };
+                        let full_span = at_tok.span.merge(num_span);
+                        if schedule.is_some() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Duplicate schedule attribute on the same service method",
+                                    full_span,
+                                )
+                                .with_hint("Use either '@every N' or '@cron \"...\"' once per method."),
+                            );
+                        } else {
+                            schedule = Some(ScheduleAttr {
+                                kind: ScheduleKind::EverySeconds(secs),
+                                span: full_span,
+                            });
+                        }
+                    }
+                    "cron" => {
+                        let (expr, expr_span) = match self.peek_kind().clone() {
+                            TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                                let sp = self.advance().span;
+                                (s, sp)
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Expected 5-field cron string literal after '@cron'",
+                                        tok.span,
+                                    )
+                                    .with_hint("Write: @cron \"*/5 * * * *\""),
+                                );
+                                continue;
+                            }
+                        };
+                        let full_span = at_tok.span.merge(expr_span);
+                        if schedule.is_some() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Duplicate schedule attribute on the same service method",
+                                    full_span,
+                                )
+                                .with_hint("Use either '@every N' or '@cron \"...\"' once per method."),
+                            );
+                        } else {
+                            schedule = Some(ScheduleAttr {
+                                kind: ScheduleKind::CronExpr(expr),
+                                span: full_span,
+                            });
+                        }
+                    }
+                    other => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0022",
+                                "syntax",
+                                format!("Unknown service method attribute '@{}'", other),
+                                at_tok.span.merge(attr_span),
+                            )
+                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron."),
+                        );
+                    }
+                }
+            }
+
             if self.check(&TokenKind::Fn) {
-                if let Some(m) = self.parse_fn() {
+                if let Some(mut m) = self.parse_fn() {
+                    if let Some(a_sp) = attr_start {
+                        m.span = a_sp.merge(m.span);
+                    }
+                    m.http_route = http_route;
+                    m.schedule = schedule;
                     methods.push(m);
                 }
             } else {
@@ -720,6 +890,8 @@ impl Parser {
             ensures,
             body,
             extern_from: None,
+            http_route: None,
+            schedule: None,
             span,
         })
     }
