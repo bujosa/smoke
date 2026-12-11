@@ -51,7 +51,7 @@
         },
         {
           "name": "keyword.control.aether",
-          "match": "\\b(if|else|match|for|in|return|assert|uses|requires|ensures|where|bind)\\b"
+          "match": "\\b(if|else|match|for|in|while|break|continue|return|assert|uses|requires|ensures|where|bind)\\b"
         },
         {
           "name": "constant.language.aether",

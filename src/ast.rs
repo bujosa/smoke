@@ -261,6 +261,13 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    Break(Span),
+    Continue(Span),
     Expr(Expr),
 }
 
@@ -346,6 +353,7 @@ pub enum ExprKind {
     Template(Vec<TemplatePart>),
     Ident(String),
     List(Vec<Expr>),
+    Map(Vec<(Expr, Expr)>),
     Bind(String),
     Unary {
         op: UnaryOp,

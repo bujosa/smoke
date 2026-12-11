@@ -1,6 +1,6 @@
 [package]
 name = "aether"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Aether — AI-agent-first full-stack programming language for Backend, Web, and Mobile"
 

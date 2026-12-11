@@ -21,6 +21,19 @@ function __ae_unwrap(v) {
   if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
   throw new Error("Aether unwrap failed: " + JSON.stringify(v));
 }
+function __ae_unwrap_or(v, fallback) {
+  if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
+  return fallback;
+}
+function __ae_is_empty(v) { return __ae_len(v) === 0; }
+function __ae_first(arr) { return Array.isArray(arr) && arr.length > 0 ? some(arr[0]) : None; }
+function __ae_last(arr) { return Array.isArray(arr) && arr.length > 0 ? some(arr[arr.length - 1]) : None; }
+function __ae_map_get(m, k) {
+  return (m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, k)) ? some(m[k]) : None;
+}
+function __ae_map_has(m, k) {
+  return Boolean(m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, k));
+}
 function __ae_try(v) {
   if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
   throw { __aeBail: true, v };
@@ -1139,6 +1152,15 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             s.push_str(&format!("{}}}\n", indent));
             s
         }
+        Stmt::While { cond, body, .. } => {
+            let mut s = format!("{}while ({}) {{\n", indent, emit_expr(cond, ctx));
+            let next_indent = format!("{}  ", indent);
+            s.push_str(&emit_block_body(body, ctx, false, &next_indent));
+            s.push_str(&format!("{}}}\n", indent));
+            s
+        }
+        Stmt::Break(_) => format!("{}break;\n", indent),
+        Stmt::Continue(_) => format!("{}continue;\n", indent),
         Stmt::Expr(e) => {
             // Emit statement-level `if`, `match`, and blocks as native JS statements so early `return` works!
             if matches!(
@@ -1229,6 +1251,13 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
         ExprKind::List(items) => {
             let inner: Vec<String> = items.iter().map(|i| emit_expr(i, ctx)).collect();
             format!("[{}]", inner.join(", "))
+        }
+        ExprKind::Map(entries) => {
+            let pairs: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("[{}]: {}", emit_expr(k, ctx), emit_expr(v, ctx)))
+                .collect();
+            format!("({{ {} }})", pairs.join(", "))
         }
         ExprKind::Unary { op, expr } => {
             let op_str = match op {
@@ -1378,47 +1407,159 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             if args.is_empty() && matches!(&callee.kind, ExprKind::Ident(n) if n == "none") {
                 return "None".to_string();
             }
-            // Helper methods on Result/Option/List/String
+            // Helper methods on Result/Option/List/String/Map (skip capability namespaces)
             if let ExprKind::Field { object, field } = &callee.kind {
+                let is_ns = matches!(
+                    &object.kind,
+                    ExprKind::Ident(n)
+                        if matches!(
+                            n.as_str(),
+                            "db" | "env"
+                                | "net"
+                                | "storage"
+                                | "auth"
+                                | "ui"
+                                | "json"
+                                | "fs"
+                                | "time"
+                                | "device"
+                                | "log"
+                        ) || ctx.enums.contains_key(n)
+                          || ctx.services.contains(n)
+                );
                 let obj_js = emit_expr(object, ctx);
-                match field.as_str() {
-                    "is_ok" if args.is_empty() => return format!("__ae_is_ok({})", obj_js),
-                    "is_err" if args.is_empty() => return format!("__ae_is_err({})", obj_js),
-                    "is_some" if args.is_empty() => return format!("__ae_is_some({})", obj_js),
-                    "is_none" if args.is_empty() => return format!("__ae_is_none({})", obj_js),
-                    "unwrap" if args.is_empty() => return format!("__ae_unwrap({})", obj_js),
-                    "ok_or" if args.len() == 1 => {
-                        return format!(
-                            "__ae_ok_or({}, {})",
-                            obj_js,
-                            emit_expr(&args[0].value, ctx)
-                        );
-                    }
-                    "len" if args.is_empty() => return format!("__ae_len({})", obj_js),
-                    "includes" if args.len() == 1 => {
-                        return format!(
-                            "__ae_includes({}, {})",
-                            obj_js,
-                            emit_expr(&args[0].value, ctx)
-                        );
-                    }
-                    "sorted" if args.len() == 1 => {
-                        return format!(
-                            "[...({})].sort({})",
-                            obj_js,
-                            emit_expr(&args[0].value, ctx)
-                        );
-                    }
-                    "with" => {
-                        let mut pairs = Vec::new();
-                        for arg in args {
-                            if let Some(name) = &arg.name {
-                                pairs.push(format!("{}: {}", name, emit_expr(&arg.value, ctx)));
-                            }
+                if !is_ns {
+                    match field.as_str() {
+                        "is_ok" if args.is_empty() => return format!("__ae_is_ok({})", obj_js),
+                        "is_err" if args.is_empty() => return format!("__ae_is_err({})", obj_js),
+                        "is_some" if args.is_empty() => return format!("__ae_is_some({})", obj_js),
+                        "is_none" if args.is_empty() => return format!("__ae_is_none({})", obj_js),
+                        "unwrap" if args.is_empty() => return format!("__ae_unwrap({})", obj_js),
+                        "unwrap_or" if args.len() == 1 => {
+                            return format!(
+                                "__ae_unwrap_or({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
                         }
-                        return format!("({{ ...({}), {} }})", obj_js, pairs.join(", "));
+                        "ok_or" if args.len() == 1 => {
+                            return format!(
+                                "__ae_ok_or({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "len" if args.is_empty() => return format!("__ae_len({})", obj_js),
+                        "is_empty" if args.is_empty() => return format!("__ae_is_empty({})", obj_js),
+                        "first" if args.is_empty() => return format!("__ae_first({})", obj_js),
+                        "last" if args.is_empty() => return format!("__ae_last({})", obj_js),
+                        "includes" | "contains" if args.len() == 1 => {
+                            return format!(
+                                "__ae_includes({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "starts_with" if args.len() == 1 => {
+                            return format!(
+                                "String({}).startsWith({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "ends_with" if args.len() == 1 => {
+                            return format!(
+                                "String({}).endsWith({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "to_lower" if args.is_empty() => {
+                            return format!("String({}).toLowerCase()", obj_js);
+                        }
+                        "to_upper" if args.is_empty() => {
+                            return format!("String({}).toUpperCase()", obj_js);
+                        }
+                        "to_string" if args.is_empty() => {
+                            return format!("String({})", obj_js);
+                        }
+                        "replace" if args.len() == 2 => {
+                            return format!(
+                                "String({}).replaceAll({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx),
+                                emit_expr(&args[1].value, ctx)
+                            );
+                        }
+                        "any" if args.len() == 1 => {
+                            return format!(
+                                "({}).some({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "all" if args.len() == 1 => {
+                            return format!(
+                                "({}).every({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "take" if args.len() == 1 => {
+                            return format!(
+                                "({}).slice(0, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "skip" if args.len() == 1 => {
+                            return format!(
+                                "({}).slice({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "reverse" if args.is_empty() => {
+                            return format!("[...({})].reverse()", obj_js);
+                        }
+                        "get" if args.len() == 1 => {
+                            return format!(
+                                "__ae_map_get({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "has" if args.len() == 1 => {
+                            return format!(
+                                "__ae_map_has({}, {})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "keys" if args.is_empty() => {
+                            return format!("Object.keys({})", obj_js);
+                        }
+                        "values" if args.is_empty() => {
+                            return format!("Object.values({})", obj_js);
+                        }
+                        "sorted" if args.len() == 1 => {
+                            return format!(
+                                "[...({})].sort({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "with" => {
+                            let mut pairs = Vec::new();
+                            for arg in args {
+                                if let Some(name) = &arg.name {
+                                    pairs.push(format!("{}: {}", name, emit_expr(&arg.value, ctx)));
+                                }
+                            }
+                            return format!("({{ ...({}), {} }})", obj_js, pairs.join(", "));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
 
                 // Capability namespaces, service calls and async intrinsics
@@ -1647,6 +1788,10 @@ pub fn block_contains_async_call(block: &Block, ctx: &EmitCtx) -> bool {
         Stmt::For { iter, body, .. } => {
             expr_contains_async_call(iter, ctx) || block_contains_async_call(body, ctx)
         }
+        Stmt::While { cond, body, .. } => {
+            expr_contains_async_call(cond, ctx) || block_contains_async_call(body, ctx)
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::Expr(e) => expr_contains_async_call(e, ctx),
     })
 }
@@ -1671,6 +1816,9 @@ pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
             expr_contains_async_call(object, ctx) || expr_contains_async_call(index, ctx)
         }
         ExprKind::List(items) => items.iter().any(|i| expr_contains_async_call(i, ctx)),
+        ExprKind::Map(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_contains_async_call(k, ctx) || expr_contains_async_call(v, ctx)),
         ExprKind::Block(blk) => block_contains_async_call(blk, ctx),
         ExprKind::If {
             cond,
@@ -1712,6 +1860,8 @@ pub fn block_contains_try(block: &Block) -> bool {
             expr_contains_try(cond) || message.as_ref().map_or(false, expr_contains_try)
         }
         Stmt::For { iter, body, .. } => expr_contains_try(iter) || block_contains_try(body),
+        Stmt::While { cond, body, .. } => expr_contains_try(cond) || block_contains_try(body),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::Expr(e) => expr_contains_try(e),
     })
 }
@@ -1727,6 +1877,9 @@ pub fn expr_contains_try(expr: &Expr) -> bool {
         ExprKind::Field { object, .. } => expr_contains_try(object),
         ExprKind::Index { object, index } => expr_contains_try(object) || expr_contains_try(index),
         ExprKind::List(items) => items.iter().any(expr_contains_try),
+        ExprKind::Map(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_contains_try(k) || expr_contains_try(v)),
         ExprKind::Block(blk) => block_contains_try(blk),
         ExprKind::If {
             cond,

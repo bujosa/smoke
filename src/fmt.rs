@@ -114,6 +114,29 @@ fn pop_matching(stack: &mut Vec<(u8, usize)>, close: u8) -> Option<(u8, usize)> 
     }
 }
 
+fn starts_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'r') {
+        return None;
+    }
+    if i > 0 {
+        let prev = bytes[i - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' {
+            return None;
+        }
+    }
+    let mut j = i + 1;
+    let mut hashes = 0usize;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) == Some(&b'"') {
+        Some(hashes)
+    } else {
+        None
+    }
+}
+
 fn scan_line_delimiters(
     line: &str,
     start_idx: usize,
@@ -124,6 +147,7 @@ fn scan_line_delimiters(
     let bytes = line.as_bytes();
     let mut i = start_idx.min(bytes.len());
     let mut in_str = false;
+    let mut raw_str_hashes: Option<usize> = None;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -131,6 +155,15 @@ fn scan_line_delimiters(
             if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
                 *in_block_comment = false;
                 i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(h) = raw_str_hashes {
+            if b == b'"' && bytes[i + 1..].len() >= h && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#') {
+                raw_str_hashes = None;
+                i += 1 + h;
             } else {
                 i += 1;
             }
@@ -145,6 +178,11 @@ fn scan_line_delimiters(
                 in_str = false;
             }
             i += 1;
+            continue;
+        }
+        if let Some(h) = starts_raw_string(bytes, i) {
+            raw_str_hashes = Some(h);
+            i += 2 + h;
             continue;
         }
         if b == b'"' {
@@ -183,6 +221,7 @@ fn normalize_line_spacing(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + 4);
     let mut i = 0usize;
     let mut in_str = false;
+    let mut raw_str_hashes: Option<usize> = None;
     let mut in_block_comment = false;
 
     while i < bytes.len() {
@@ -195,6 +234,21 @@ fn normalize_line_spacing(line: &str) -> String {
                 in_block_comment = false;
                 i += 2;
             } else {
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if let Some(h) = raw_str_hashes {
+            if b == b'"' && bytes[i + 1..].len() >= h && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#') {
+                out.push('"');
+                for _ in 0..h {
+                    out.push('#');
+                }
+                raw_str_hashes = None;
+                i += 1 + h;
+            } else {
+                let ch = line[i..].chars().next().unwrap();
+                out.push(ch);
                 i += ch.len_utf8();
             }
             continue;
@@ -212,6 +266,16 @@ fn normalize_line_spacing(line: &str) -> String {
                 in_str = false;
             }
             i += ch.len_utf8();
+            continue;
+        }
+        if let Some(h) = starts_raw_string(bytes, i) {
+            out.push('r');
+            for _ in 0..h {
+                out.push('#');
+            }
+            out.push('"');
+            raw_str_hashes = Some(h);
+            i += 2 + h;
             continue;
         }
         if b == b'"' {

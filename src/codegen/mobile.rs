@@ -876,6 +876,7 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                 "Input" => {
                     let placeholder = opt_rn(props, "placeholder", ctx, "\"\"");
                     let label = opt_rn(props, "label", ctx, "undefined");
+                    let kind = opt_rn(props, "kind", ctx, "\"text\"");
                     let disabled = opt_rn(props, "disabled", ctx, "false");
                     let control_id = opt_rn(props, "control_id", ctx, "null");
                     let grow = opt_rn(props, "grow", ctx, "true");
@@ -892,8 +893,8 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         None => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
-                        "{}<TextInput{} ref={{(el) => {{ if ({}) focusRefs.current[String({})] = el; }}}} style={{[styles.input, ({}) && {{ flex: 1 }}, {{ backgroundColor: theme.surface, borderColor: theme.borderStrong, color: theme.text }}, ({}) && styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{theme.muted}} accessibilityLabel={{{}}} editable={{!Boolean({})}} onSubmitEditing={{{}}} />\n",
-                        indent, key_attr, control_id, control_id, grow, disabled, val, onchange, placeholder, label, disabled, on_submit
+                        "{}<TextInput{} ref={{(el) => {{ if ({}) focusRefs.current[String({})] = el; }}}} style={{[styles.input, ({}) && {{ flex: 1 }}, {{ backgroundColor: theme.surface, borderColor: theme.borderStrong, color: theme.text }}, ({}) && styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{theme.muted}} accessibilityLabel={{{}}} secureTextEntry={{({}) === \"password\"}} keyboardType={{({}) === \"email\" ? \"email-address\" : ({}) === \"number\" ? \"numeric\" : ({}) === \"tel\" ? \"phone-pad\" : ({}) === \"url\" ? \"url\" : \"default\"}} autoCapitalize={{(({}) === \"email\" || ({}) === \"password\" || ({}) === \"url\") ? \"none\" : \"sentences\"}} editable={{!Boolean({})}} onSubmitEditing={{{}}} />\n",
+                        indent, key_attr, control_id, control_id, grow, disabled, val, onchange, placeholder, label, kind, kind, kind, kind, kind, kind, kind, kind, disabled, on_submit
                     )
                 }
                 "Select" => {

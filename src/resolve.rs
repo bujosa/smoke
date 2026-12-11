@@ -409,6 +409,11 @@ impl<'a> Rewriter<'a> {
                     self.expr(iter);
                     self.block(body);
                 }
+                Stmt::While { cond, body, .. } => {
+                    self.expr(cond);
+                    self.block(body);
+                }
+                Stmt::Break(_) | Stmt::Continue(_) => {}
                 Stmt::Expr(e) => self.expr(e),
             }
         }
@@ -505,6 +510,12 @@ impl<'a> Rewriter<'a> {
             ExprKind::List(items) => {
                 for i in items {
                     self.expr(i);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
                 }
             }
             ExprKind::Unary { expr, .. } | ExprKind::Try(expr) => self.expr(expr),

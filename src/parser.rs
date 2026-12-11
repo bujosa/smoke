@@ -914,6 +914,21 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::While => {
+                let start = self.advance().span;
+                let cond = self.parse_expr()?;
+                let body = self.parse_block()?;
+                let span = start.merge(body.span);
+                Some(Stmt::While { cond, body, span })
+            }
+            TokenKind::Break => {
+                let span = self.advance().span;
+                Some(Stmt::Break(span))
+            }
+            TokenKind::Continue => {
+                let span = self.advance().span;
+                Some(Stmt::Continue(span))
+            }
             _ => {
                 let expr = self.parse_expr()?;
                 if self.eat(&TokenKind::Eq).is_some() {
@@ -1476,6 +1491,13 @@ impl Parser {
                 self.advance();
                 Some(self.build_string_or_template(s, tok.span, tok.has_escapes))
             }
+            TokenKind::RawStringLit(s) => {
+                self.advance();
+                Some(Expr {
+                    kind: ExprKind::Str(s),
+                    span: tok.span,
+                })
+            }
             TokenKind::Ident(s) => {
                 self.advance();
                 Some(Expr {
@@ -1558,12 +1580,45 @@ impl Parser {
                 }
             }
             TokenKind::LBrace => {
-                let blk = self.parse_block()?;
-                let span = blk.span;
-                Some(Expr {
-                    kind: ExprKind::Block(blk),
-                    span,
-                })
+                let is_empty_map = matches!(self.peek_nth(1).kind, TokenKind::Colon)
+                    && matches!(self.peek_nth(2).kind, TokenKind::RBrace);
+                let is_kv_map = matches!(
+                    self.peek_nth(1).kind,
+                    TokenKind::StringLit(_) | TokenKind::RawStringLit(_)
+                ) && matches!(self.peek_nth(2).kind, TokenKind::Colon);
+                if is_empty_map {
+                    let start = self.advance().span;
+                    self.advance(); // ':'
+                    let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                    Some(Expr {
+                        kind: ExprKind::Map(Vec::new()),
+                        span: start.merge(end),
+                    })
+                } else if is_kv_map {
+                    let start = self.advance().span;
+                    let mut entries = Vec::new();
+                    while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+                        let k = self.parse_expr()?;
+                        self.expect(&TokenKind::Colon, "':'")?;
+                        let v = self.parse_expr()?;
+                        entries.push((k, v));
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                    }
+                    let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                    Some(Expr {
+                        kind: ExprKind::Map(entries),
+                        span: start.merge(end),
+                    })
+                } else {
+                    let blk = self.parse_block()?;
+                    let span = blk.span;
+                    Some(Expr {
+                        kind: ExprKind::Block(blk),
+                        span,
+                    })
+                }
             }
             TokenKind::If => {
                 let start = self.advance().span;

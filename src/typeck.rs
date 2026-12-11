@@ -20,6 +20,7 @@ pub enum Ty {
     Bool,
     Void,
     List(Box<Ty>),
+    Map(Box<Ty>),
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     Model(String),
@@ -37,6 +38,7 @@ impl Ty {
             Ty::Bool => "Bool".to_string(),
             Ty::Void => "Void".to_string(),
             Ty::List(t) => format!("List<{}>", t.display()),
+            Ty::Map(t) => format!("Map<{}>", t.display()),
             Ty::Option(t) => format!("Option<{}>", t.display()),
             Ty::Result(ok, err) => format!("Result<{}, {}>", ok.display(), err.display()),
             Ty::Model(n) | Ty::Enum(n) => n.clone(),
@@ -59,6 +61,7 @@ fn is_compatible(expected: &Ty, actual: &Ty) -> bool {
     match (expected, actual) {
         (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => true,
         (Ty::List(a), Ty::List(b)) => is_compatible(a, b),
+        (Ty::Map(a), Ty::Map(b)) => is_compatible(a, b),
         (Ty::Option(a), Ty::Option(b)) => is_compatible(a, b),
         (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => {
             is_compatible(ok1, ok2) && is_compatible(err1, err2)
@@ -130,10 +133,16 @@ struct TypeChecker {
 
 const STR_METHODS: &[&str] = &[
     "len",
+    "is_empty",
     "trim",
+    "to_lower",
+    "to_upper",
     "toLowerCase",
     "toUpperCase",
+    "contains",
     "includes",
+    "starts_with",
+    "ends_with",
     "startsWith",
     "endsWith",
     "slice",
@@ -149,17 +158,25 @@ const STR_METHODS: &[&str] = &[
 
 const LIST_METHODS: &[&str] = &[
     "len",
+    "is_empty",
+    "first",
+    "last",
     "push",
     "filter",
     "map",
     "find",
     "findIndex",
+    "any",
+    "all",
     "some",
     "every",
     "sorted",
+    "contains",
     "includes",
     "join",
     "slice",
+    "take",
+    "skip",
     "concat",
     "reverse",
     "indexOf",
@@ -169,9 +186,10 @@ const LIST_METHODS: &[&str] = &[
     "flatMap",
 ];
 
-const NUM_METHODS: &[&str] = &["toFixed", "toString"];
-const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap"];
-const OPTION_METHODS: &[&str] = &["is_some", "is_none", "unwrap", "ok_or"];
+const MAP_METHODS: &[&str] = &["len", "is_empty", "get", "has", "keys", "values"];
+const NUM_METHODS: &[&str] = &["toFixed", "toString", "to_string"];
+const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or"];
+const OPTION_METHODS: &[&str] = &["is_some", "is_none", "unwrap", "unwrap_or", "ok_or"];
 
 impl TypeChecker {
     fn run(&mut self, program: &Program) {
@@ -244,6 +262,14 @@ impl TypeChecker {
                     .map(|a| self.resolve_type(a))
                     .unwrap_or(Ty::Unknown);
                 Ty::List(Box::new(elem))
+            }
+            "Map" => {
+                let val = te
+                    .args
+                    .last()
+                    .map(|a| self.resolve_type(a))
+                    .unwrap_or(Ty::Unknown);
+                Ty::Map(Box::new(val))
             }
             "Option" => {
                 let inner = te
@@ -600,7 +626,7 @@ impl TypeChecker {
                 _,
                 "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
                 | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
-                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on",
+                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on" | "kind",
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 if let ExprKind::Str(lit) = &prop.value.kind {
@@ -613,6 +639,9 @@ impl TypeChecker {
                         }
                         ("Link", "variant") => Some(&["default", "muted", "button"]),
                         ("Spinner", "size") => Some(&["sm", "md", "lg"]),
+                        ("Input", "kind") => Some(&[
+                            "text", "password", "email", "number", "search", "tel", "url", "date",
+                        ]),
                         _ => None,
                     };
                     if let Some(opts) = allowed {
@@ -837,6 +866,20 @@ impl TypeChecker {
                         last_ty = Ty::Void;
                     }
                 }
+                Stmt::While { cond, body, .. } => {
+                    let cty = self.infer_expr(cond, &local);
+                    self.check_bool_cond(&cty, cond.span);
+                    let mut loop_env = local.clone();
+                    self.check_block(body, &mut loop_env);
+                    if is_last {
+                        last_ty = Ty::Void;
+                    }
+                }
+                Stmt::Break(_) | Stmt::Continue(_) => {
+                    if is_last {
+                        last_ty = Ty::Void;
+                    }
+                }
                 Stmt::Expr(e) => {
                     let ety = self.infer_expr(e, &local);
                     if is_last {
@@ -899,6 +942,18 @@ impl TypeChecker {
                     }
                 }
                 Ty::List(Box::new(elem))
+            }
+            ExprKind::Map(entries) => {
+                let mut val_ty = Ty::Unknown;
+                for (k, v) in entries {
+                    let kt = self.infer_expr(k, env);
+                    self.expect_type(&Ty::Str, &kt, k.span, "map literal key");
+                    let vt = self.infer_expr(v, env);
+                    if val_ty == Ty::Unknown && vt != Ty::Unknown {
+                        val_ty = vt;
+                    }
+                }
+                Ty::Map(Box::new(val_ty))
             }
             ExprKind::Unary { op, expr: inner } => {
                 let it = self.infer_expr(inner, env);
@@ -1041,12 +1096,25 @@ impl TypeChecker {
             ExprKind::Index { object, index } => {
                 let obj_ty = self.infer_expr(object, env);
                 let idx_ty = self.infer_expr(index, env);
-                if idx_ty != Ty::Unknown && idx_ty != Ty::Int {
-                    self.expect_type(&Ty::Int, &idx_ty, index.span, "index expression");
-                }
                 match obj_ty {
-                    Ty::List(elem) => *elem,
-                    Ty::Str => Ty::Str,
+                    Ty::Map(val) => {
+                        if idx_ty != Ty::Unknown && idx_ty != Ty::Str {
+                            self.expect_type(&Ty::Str, &idx_ty, index.span, "map index key");
+                        }
+                        *val
+                    }
+                    Ty::List(elem) => {
+                        if idx_ty != Ty::Unknown && idx_ty != Ty::Int {
+                            self.expect_type(&Ty::Int, &idx_ty, index.span, "index expression");
+                        }
+                        *elem
+                    }
+                    Ty::Str => {
+                        if idx_ty != Ty::Unknown && idx_ty != Ty::Int {
+                            self.expect_type(&Ty::Int, &idx_ty, index.span, "index expression");
+                        }
+                        Ty::Str
+                    }
                     _ => Ty::Unknown,
                 }
             }
@@ -1335,7 +1403,8 @@ impl TypeChecker {
                             self.infer_expr(&a.value, env);
                         }
                         return match field.as_str() {
-                            "issue_token" => Ty::Str,
+                            "issue_token" | "hash_password" => Ty::Str,
+                            "verify_password" => Ty::Bool,
                             "act_as" | "clear" => Ty::Void,
                             _ => Ty::Unknown,
                         };
@@ -1364,7 +1433,20 @@ impl TypeChecker {
                     if root == "json" {
                         return self.infer_json_call(field, args, env);
                     }
-                    if matches!(root.as_str(), "fs" | "device" | "log" | "storage") {
+                    if root == "fs" {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return match field.as_str() {
+                            "read_text" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+                            "write_text" | "delete" => {
+                                Ty::Result(Box::new(Ty::Bool), Box::new(Ty::Str))
+                            }
+                            "exists" => Ty::Bool,
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if matches!(root.as_str(), "device" | "log" | "storage") {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
@@ -1783,9 +1865,27 @@ impl TypeChecker {
                 }
                 match method {
                     "len" | "indexOf" => Ty::Int,
-                    "includes" | "startsWith" | "endsWith" => Ty::Bool,
+                    "is_empty" | "contains" | "includes" | "starts_with" | "ends_with"
+                    | "startsWith" | "endsWith" => Ty::Bool,
                     "split" => Ty::List(Box::new(Ty::Str)),
                     _ => Ty::Str,
+                }
+            }
+            Ty::Map(val) => {
+                for a in args {
+                    self.infer_expr(&a.value, env);
+                }
+                if !MAP_METHODS.contains(&method) {
+                    self.emit_unknown_method(obj_ty, method, MAP_METHODS, method_span);
+                    return Ty::Unknown;
+                }
+                match method {
+                    "len" => Ty::Int,
+                    "is_empty" | "has" => Ty::Bool,
+                    "get" => Ty::Option(val.clone()),
+                    "keys" => Ty::List(Box::new(Ty::Str)),
+                    "values" => Ty::List(val.clone()),
+                    _ => Ty::Unknown,
                 }
             }
             Ty::List(elem) => {
@@ -1870,12 +1970,14 @@ impl TypeChecker {
                         }
                         Ty::Int
                     }
-                    "some" | "every" => {
+                    "some" | "every" | "any" | "all" => {
                         if let Some(arg0) = args.first() {
                             self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env);
                         }
                         Ty::Bool
                     }
+                    "is_empty" => Ty::Bool,
+                    "first" | "last" => Ty::Option(elem.clone()),
                     "sorted" => {
                         if let Some(arg0) = args.first() {
                             self.infer_lambda_with_params(
@@ -1892,7 +1994,7 @@ impl TypeChecker {
                         }
                         Ty::Void
                     }
-                    "includes" => {
+                    "includes" | "contains" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
@@ -1904,7 +2006,7 @@ impl TypeChecker {
                         }
                         Ty::Str
                     }
-                    "slice" | "concat" | "reverse" => {
+                    "slice" | "take" | "skip" | "concat" | "reverse" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
@@ -1944,7 +2046,7 @@ impl TypeChecker {
                 }
                 match method {
                     "is_ok" | "is_err" => Ty::Bool,
-                    "unwrap" => ok_t.as_ref().clone(),
+                    "unwrap" | "unwrap_or" => ok_t.as_ref().clone(),
                     _ => Ty::Unknown,
                 }
             }
@@ -1956,7 +2058,7 @@ impl TypeChecker {
                 }
                 match method {
                     "is_some" | "is_none" => Ty::Bool,
-                    "unwrap" => inner.as_ref().clone(),
+                    "unwrap" | "unwrap_or" => inner.as_ref().clone(),
                     "ok_or" => {
                         let err_ty = arg_tys.into_iter().next().unwrap_or(Ty::Unknown);
                         Ty::Result(inner.clone(), Box::new(err_ty))

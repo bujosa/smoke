@@ -23,6 +23,9 @@ pub enum TokenKind {
     Match,
     For,
     In,
+    While,
+    Break,
+    Continue,
     Return,
     Uses,
     Requires,
@@ -39,6 +42,7 @@ pub enum TokenKind {
     IntLit(i64),
     FloatLit(f64),
     StringLit(String),
+    RawStringLit(String),
 
     // Punctuation
     LParen,
@@ -217,6 +221,22 @@ impl<'a> Lexer<'a> {
         // Number literal
         if b.is_ascii_digit() {
             return Some(self.lex_number());
+        }
+
+        // Raw string literal: r"..." or r#"..."# (no escaping or {interpolation})
+        if b == b'r' {
+            if self.peek_next() == Some(b'"') {
+                return Some(self.lex_raw_string());
+            }
+            if self.peek_next() == Some(b'#') {
+                let mut h = 1;
+                while self.bytes.get(self.pos + h) == Some(&b'#') {
+                    h += 1;
+                }
+                if self.bytes.get(self.pos + h) == Some(&b'"') {
+                    return Some(self.lex_raw_string());
+                }
+            }
         }
 
         // Identifier or keyword (handle LLM anti-habit tokens gracefully)
@@ -415,6 +435,57 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn lex_raw_string(&mut self) -> Token {
+        let start = self.pos;
+        self.pos += 1; // skip 'r'
+        let mut hashes = 0usize;
+        while self.peek() == Some(b'#') {
+            hashes += 1;
+            self.pos += 1;
+        }
+        self.pos += 1; // skip opening '"'
+        let content_start = self.pos;
+        let mut closed = false;
+        let mut content_end = self.pos;
+
+        while self.pos < self.bytes.len() {
+            if self.bytes[self.pos] == b'"' {
+                let mut matched = true;
+                for k in 0..hashes {
+                    if self.bytes.get(self.pos + 1 + k) != Some(&b'#') {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    content_end = self.pos;
+                    self.pos += 1 + hashes;
+                    closed = true;
+                    break;
+                }
+            }
+            let ch = self.src[self.pos..].chars().next().unwrap();
+            self.pos += ch.len_utf8();
+        }
+        if !closed {
+            content_end = self.pos;
+            let span = self.mk_span(start, self.pos);
+            self.diagnostics.push(Diagnostic::error(
+                "E0003",
+                "syntax",
+                "Unterminated raw string literal",
+                span,
+            ));
+        }
+        let value = self.src[content_start..content_end].to_string();
+        Token {
+            kind: TokenKind::RawStringLit(value),
+            span: self.mk_span(start, self.pos),
+            newline_before: false,
+            has_escapes: false,
+        }
+    }
+
     fn lex_number(&mut self) -> Token {
         let start = self.pos;
         while let Some(b) = self.peek() {
@@ -481,6 +552,9 @@ impl<'a> Lexer<'a> {
             "match" => TokenKind::Match,
             "for" => TokenKind::For,
             "in" => TokenKind::In,
+            "while" => TokenKind::While,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
             "return" => TokenKind::Return,
             "uses" => TokenKind::Uses,
             "requires" => TokenKind::Requires,

@@ -957,6 +957,7 @@ fn emit_element_web(
         "Input" => {
             let placeholder = opt_expr(props, "placeholder", ctx, "\"\"");
             let label = opt_expr(props, "label", ctx, "null");
+            let kind = opt_expr(props, "kind", ctx, "\"text\"");
             let disabled = opt_expr(props, "disabled", ctx, "false");
             let control_id = opt_expr(props, "control_id", ctx, "null");
             let grow = opt_expr(props, "grow", ctx, "true");
@@ -992,8 +993,8 @@ fn emit_element_web(
                 (None, None) => "null".to_string(),
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"input\", {{ type: \"text\", className: ({}) ? \"ae-input ae-input-grow\" : \"ae-input\", value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
-                indent, target, grow, val_js, placeholder, label, disabled, control_id, on_input_js, on_keydown_js, key_js
+                "{}{}.push(__ae_h(\"input\", {{ type: ({} || \"text\"), className: ({}) ? \"ae-input ae-input-grow\" : \"ae-input\", value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
+                indent, target, kind, grow, val_js, placeholder, label, disabled, control_id, on_input_js, on_keydown_js, key_js
             ));
         }
         "Select" => {

@@ -54,6 +54,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "value",
             "placeholder",
             "label",
+            "kind",
             "disabled",
             "control_id",
             "grow",
@@ -387,6 +388,7 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
         lambda_stack: Vec::new(),
         pending_lambda_kind: None,
         tx_depth: 0,
+        loop_depth: 0,
         diagnostics: Vec::new(),
     };
     checker.run(program);
@@ -416,6 +418,7 @@ struct Checker<'a> {
     lambda_stack: Vec<LambdaKind>,
     pending_lambda_kind: Option<LambdaKind>,
     tx_depth: usize,
+    loop_depth: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -1753,6 +1756,7 @@ impl<'a> Checker<'a> {
                     loop_scope.insert(var.clone());
                     let mut loop_declared = HashSet::new();
                     loop_declared.insert(var.clone());
+                    self.loop_depth += 1;
                     self.check_block_with_declared(
                         body,
                         &mut loop_scope,
@@ -1761,6 +1765,46 @@ impl<'a> Checker<'a> {
                         state_names,
                         effects,
                     );
+                    self.loop_depth -= 1;
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.check_expr(cond, &local, ctx, state_names, effects);
+                    self.loop_depth += 1;
+                    self.check_block_with_declared(
+                        body,
+                        &mut local.clone(),
+                        HashSet::new(),
+                        ctx,
+                        state_names,
+                        effects,
+                    );
+                    self.loop_depth -= 1;
+                }
+                Stmt::Break(span) => {
+                    if self.loop_depth == 0 {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0406",
+                                "control-flow",
+                                "'break' can only be used inside a 'for' or 'while' loop",
+                                *span,
+                            )
+                            .with_hint("Use 'return' to exit a function, or place 'break' inside a loop."),
+                        );
+                    }
+                }
+                Stmt::Continue(span) => {
+                    if self.loop_depth == 0 {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0406",
+                                "control-flow",
+                                "'continue' can only be used inside a 'for' or 'while' loop",
+                                *span,
+                            )
+                            .with_hint("Place 'continue' inside a 'for' or 'while' loop."),
+                        );
+                    }
                 }
                 Stmt::Expr(e) => {
                     self.check_expr_lowered(e, &local, ctx, state_names, effects);
@@ -2424,6 +2468,12 @@ impl<'a> Checker<'a> {
                     self.check_expr(item, scope, ctx, state_names, effects);
                 }
             }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.check_expr(k, scope, ctx, state_names, effects);
+                    self.check_expr(v, scope, ctx, state_names, effects);
+                }
+            }
             ExprKind::Unary { expr: inner, .. } => {
                 self.check_expr(inner, scope, ctx, state_names, effects);
             }
@@ -2543,8 +2593,10 @@ impl<'a> Checker<'a> {
                 let kind = self.pending_lambda_kind.take().unwrap_or(LambdaKind::Plain);
                 let prev_in_lambda = self.in_lambda;
                 let prev_iife = self.iife_depth;
+                let prev_loop = self.loop_depth;
                 let prev_sync = self.sync_only_context;
                 let prev_fn_ret = self.current_fn_ret.clone();
+                self.loop_depth = 0;
                 self.lambda_stack.push(kind);
                 if kind == LambdaKind::Transaction {
                     // '?' inside the callback bails to the db.transaction boundary (rollback + Err).
@@ -2568,6 +2620,7 @@ impl<'a> Checker<'a> {
                 self.current_fn_ret = prev_fn_ret;
                 self.in_lambda = prev_in_lambda;
                 self.iife_depth = prev_iife;
+                self.loop_depth = prev_loop;
                 self.sync_only_context = prev_sync;
             }
             ExprKind::Block(blk) => {
@@ -2729,7 +2782,25 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if root == "fs" {
-                        let eff = if field.starts_with("read") {
+                        let valid_fs = &["read_text", "write_text", "exists", "delete"];
+                        if !valid_fs.contains(&field.as_str()) {
+                            self.unknown_capability_method(
+                                "fs",
+                                field,
+                                valid_fs,
+                                &[
+                                    ("read", "read_text"),
+                                    ("readFile", "read_text"),
+                                    ("write", "write_text"),
+                                    ("writeFile", "write_text"),
+                                    ("remove", "delete"),
+                                    ("unlink", "delete"),
+                                ],
+                                callee,
+                            );
+                            return;
+                        }
+                        let eff = if field == "read_text" || field == "exists" {
                             "fs.read"
                         } else {
                             "fs.write"
@@ -2749,7 +2820,7 @@ impl<'a> Checker<'a> {
                     }
                     if root == "auth" {
                         match field.as_str() {
-                            "issue_token" | "verify_token" => {
+                            "issue_token" | "verify_token" | "hash_password" | "verify_password" => {
                                 effects.entry("secrets".to_string()).or_insert(call_span);
                             }
                             "act_as" | "clear" => {

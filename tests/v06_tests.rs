@@ -730,3 +730,174 @@ fn v06_lsp_completion_document_symbol_and_formatting() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v061_raw_strings_map_literals_while_stdlib_passwords_fs_and_input_kind() {
+    // 1. Static checks: break/continue outside loop -> E0406, bad Input.kind -> E0137, bad fs method -> E0114
+    let bad = r#"
+fn bad_loop() {
+  break
+  continue
+}
+
+service BadFs {
+  fn nope() -> Bool uses [fs.read] {
+    fs.readFile("a.txt")
+    true
+  }
+}
+
+view BadInput() uses [ui] {
+  state s: String = ""
+  render {
+    Page(title: "Bad") {
+      Input(value: bind s, kind: "secret_magic")
+    }
+  }
+}
+"#;
+    let bad_res = analyze("bad_v061.ae", bad);
+    assert_eq!(
+        bad_res.diagnostics.iter().filter(|d| d.code == "E0406").count(),
+        2,
+        "Expected 2 E0406 for stray break/continue: {:#?}",
+        bad_res.diagnostics
+    );
+    assert!(bad_res.diagnostics.iter().any(|d| d.code == "E0114"));
+    assert!(bad_res.diagnostics.iter().any(|d| d.code == "E0137"));
+
+    // 2. Full runtime test: raw JSON strings, map literals, while/break/continue,
+    // unified snake_case stdlib + unwrap_or, scrypt passwords, sandboxed fs, and Input(kind:)
+    let src = r##"
+model UserPayload {
+  id: String
+  name: String
+}
+
+service AuthAndFiles {
+  fn register(pwd: String) -> String uses [secrets] {
+    auth.hash_password(pwd)
+  }
+
+  fn check_pwd(pwd: String, hash: String) -> Bool uses [secrets] {
+    auth.verify_password(pwd, hash)
+  }
+
+  fn write_note(path: String, text: String) -> Result<Bool, String> uses [fs.write] {
+    fs.write_text(path, text)
+  }
+
+  fn read_note(path: String) -> Result<String, String> uses [fs.read] {
+    fs.read_text(path)
+  }
+
+  fn has_note(path: String) -> Bool uses [fs.read] {
+    fs.exists(path)
+  }
+
+  fn del_note(path: String) -> Result<Bool, String> uses [fs.write] {
+    fs.delete(path)
+  }
+}
+
+view LoginView() uses [ui] {
+  state email: String = ""
+  state password: String = ""
+
+  render {
+    Page(title: "Login") {
+      Input(value: bind email, kind: "email", placeholder: "Email")
+      Input(value: bind password, kind: "password", placeholder: "Password")
+    }
+  }
+}
+
+route "/" -> LoginView
+
+test "v0.6.1 raw strings, map literals, while/break/continue, snake_case stdlib, passwords & fs" {
+  // Raw strings (r"..." and r#"..."#) parse JSON without escaping `{`
+  let raw_json = r#"{"id":"u1","name":"Ana"}"#
+  let parsed = json.decode("UserPayload", raw_json).unwrap()
+  assert parsed.id == "u1" && parsed.name == "Ana"
+  assert r"literal {braces}" == "literal \{braces}"
+
+  // Map literals & methods
+  let headers = { "Authorization": "Bearer abc", "X-App": "Aether" }
+  let empty_m = {:}
+  assert headers.len() == 2 && empty_m.is_empty()
+  assert headers["X-App"] == "Aether"
+  assert headers.has("Authorization")
+  assert headers.get("X-App").unwrap_or("none") == "Aether"
+  assert headers.get("Missing").unwrap_or("fallback") == "fallback"
+  assert headers.keys().contains("X-App")
+
+  // while + break + continue
+  let mut i = 0
+  let mut sum = 0
+  while i < 10 {
+    i += 1
+    if i % 2 == 0 {
+      continue
+    }
+    if i > 7 {
+      break
+    }
+    sum += i
+  }
+  assert sum == 16
+
+  // Unified snake_case String & List stdlib + Result/Option unwrap_or
+  let s = "  Hello Aether World  ".trim()
+  assert s.to_lower() == "hello aether world"
+  assert s.to_upper() == "HELLO AETHER WORLD"
+  assert s.contains("Aether")
+  assert s.starts_with("Hello")
+  assert s.ends_with("World")
+  assert s.replace(" ", "-") == "Hello-Aether-World"
+
+  let nums = [10, 20, 30, 40]
+  assert !nums.is_empty()
+  assert nums.first().unwrap_or(0) == 10
+  assert nums.last().unwrap_or(0) == 40
+  assert nums.contains(20)
+  assert nums.any((n) => n > 35)
+  assert nums.all((n) => n >= 10)
+  assert nums.take(2) == [10, 20]
+  assert nums.skip(2) == [30, 40]
+  assert nums.reverse() == [40, 30, 20, 10]
+  assert env.get("UNSET_KEY").unwrap_or("default-val") == "default-val"
+
+  // Real scrypt password hashing & verification
+  let hashed = AuthAndFiles.register("super-secret-123")
+  assert hashed.starts_with("scrypt$")
+  assert AuthAndFiles.check_pwd("super-secret-123", hashed)
+  assert !AuthAndFiles.check_pwd("wrong-password", hashed)
+
+  // Sandboxed fs capability (works in memory during tests, blocks path traversal)
+  assert !AuthAndFiles.has_note("notes/hello.txt")
+  assert AuthAndFiles.write_note("notes/hello.txt", "Hola v0.6.1").is_ok()
+  assert AuthAndFiles.has_note("notes/hello.txt")
+  assert AuthAndFiles.read_note("notes/hello.txt").unwrap_or("") == "Hola v0.6.1"
+  assert AuthAndFiles.read_note("../etc/passwd").is_err()
+  assert AuthAndFiles.del_note("notes/hello.txt").unwrap_or(false)
+  assert !AuthAndFiles.has_note("notes/hello.txt")
+}
+"##;
+    let res = analyze("v061_features.ae", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+
+    let (ok, out) = test_runner::run_inline_tests(&res.program).unwrap();
+    assert!(ok, "v0.6.1 inline tests failed:\n{}", out);
+
+    // Verify Web & Mobile codegen for Input(kind: "password" | "email")
+    let dir = std::env::temp_dir().join(format!("aether_v061_ui_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    build_program(&res.program, BuildTarget::All, &dir).unwrap();
+    let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
+    assert!(web_js.contains("type: (\"password\" || \"text\")"));
+    assert!(web_js.contains("type: (\"email\" || \"text\")"));
+    let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
+    assert!(mob_tsx.contains("secureTextEntry={(\"password\") === \"password\"}"));
+    assert!(mob_tsx.contains("keyboardType="));
+    let _ = fs::remove_dir_all(&dir);
+}

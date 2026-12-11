@@ -347,8 +347,16 @@ impl SymbolIndex {
                     ("admin", "property", "Bool: true if current user has role 'admin'"),
                     ("issue_token", "method", "auth.issue_token(id: String, role: String) -> String"),
                     ("verify_token", "method", "auth.verify_token(token: String) -> Option<User>"),
+                    ("hash_password", "method", "auth.hash_password(password: String) -> String (scrypt)"),
+                    ("verify_password", "method", "auth.verify_password(password: String, hash: String) -> Bool"),
                     ("act_as", "method", "auth.act_as(id: String, role: String) (test-only)"),
                     ("clear", "method", "auth.clear() (test-only)"),
+                ],
+                "fs" => &[
+                    ("read_text", "method", "fs.read_text(path: String) -> Result<String, String>"),
+                    ("write_text", "method", "fs.write_text(path: String, content: String) -> Result<Bool, String>"),
+                    ("exists", "method", "fs.exists(path: String) -> Bool"),
+                    ("delete", "method", "fs.delete(path: String) -> Result<Bool, String>"),
                 ],
                 "storage" => &[
                     ("get", "method", "storage.get(key: String) -> String"),
@@ -401,11 +409,11 @@ impl SymbolIndex {
         for kw in [
             "import", "model", "enum", "service", "view", "route", "fn", "extern",
             "state", "derived", "on_mount", "on_live", "render", "match", "if", "else",
-            "for", "let", "mut", "return", "uses", "requires", "ensures", "where", "test", "assert",
+            "for", "while", "break", "continue", "let", "mut", "return", "uses", "requires", "ensures", "where", "test", "assert",
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "storage", "time", "log"] {
+        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "device"] {
             out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
         }
         for ui_el in [

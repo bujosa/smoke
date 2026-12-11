@@ -29,8 +29,8 @@ function createJsonDb(filePath = null) {
     if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
     else emitChange([String(name)]);
   }
-  if (filePath && typeof fs !== "undefined" && fs.existsSync(filePath)) {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  if (filePath && typeof __aeNodeFs !== "undefined" && __aeNodeFs.existsSync(filePath)) {
+    const raw = JSON.parse(__aeNodeFs.readFileSync(filePath, "utf8"));
     for (const [k, v] of Object.entries(raw)) {
       if (Array.isArray(v)) tables.set(k, v);
     }
@@ -41,9 +41,9 @@ function createJsonDb(filePath = null) {
     return copy;
   }
   function persist(nextTables) {
-    if (filePath && typeof fs !== "undefined") {
+    if (filePath && typeof __aeNodeFs !== "undefined") {
       const dir = path.dirname(filePath);
-      fs.mkdirSync(dir, { recursive: true });
+      __aeNodeFs.mkdirSync(dir, { recursive: true });
       const obj = {};
       for (const [k, v] of nextTables.entries()) obj[k] = v;
       const tmp = path.join(
@@ -51,10 +51,10 @@ function createJsonDb(filePath = null) {
         `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
       );
       try {
-        fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-        fs.renameSync(tmp, filePath);
+        __aeNodeFs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+        __aeNodeFs.renameSync(tmp, filePath);
       } catch (e) {
-        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+        try { if (__aeNodeFs.existsSync(tmp)) __aeNodeFs.unlinkSync(tmp); } catch (_) {}
         throw e;
       }
     }
@@ -312,8 +312,8 @@ function createJsonDb(filePath = null) {
 }
 
 function createSqliteDb(SqliteCtor, dbPath) {
-  if (dbPath !== ":memory:" && typeof fs !== "undefined" && typeof path !== "undefined") {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  if (dbPath !== ":memory:" && typeof __aeNodeFs !== "undefined" && typeof path !== "undefined") {
+    __aeNodeFs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const conn = new SqliteCtor(dbPath);
   if (dbPath !== ":memory:") {
@@ -770,7 +770,7 @@ async function createAetherDb() {
 
   const jsonPath = isMemory
     ? null
-    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof fs !== "undefined"
+    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
         ? path.resolve(process.cwd(), ".aether-data/db.json")
         : null));
   return createJsonDb(jsonPath);
@@ -827,6 +827,24 @@ const auth = {
     const verified = __aeVerifyToken(token);
     return verified ? some(verified) : None;
   },
+  hash_password(password) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derived = crypto.scryptSync(String(password), salt, 64).toString("hex");
+    return `scrypt$${salt}$${derived}`;
+  },
+  verify_password(password, stored) {
+    const parts = String(stored || "").split("$");
+    if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+    const [, salt, hex] = parts;
+    if (!salt || !hex || hex.length !== 128) return false;
+    try {
+      const derived = crypto.scryptSync(String(password), salt, 64);
+      const expected = Buffer.from(hex, "hex");
+      return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    } catch (_) {
+      return false;
+    }
+  },
   act_as(id, role = "user") {
     __aeTestAuthUser = { id: String(id), role: String(role) };
   },
@@ -834,6 +852,87 @@ const auth = {
     __aeTestAuthUser = null;
   },
 };
+
+// ---- fs: sandboxed server file storage (uses [fs.read] / [fs.write]) ----
+const __aeMemFs = new Map();
+function __aeFsSafeRel(rel) {
+  const clean = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!clean || clean.split("/").some((seg) => seg === ".." || seg === ".")) {
+    return null;
+  }
+  return clean;
+}
+function __aeFsResolve(rel) {
+  const clean = __aeFsSafeRel(rel);
+  if (!clean) return null;
+  const root = (typeof process !== "undefined" && process.env && process.env.AETHER_FS_ROOT)
+    ? path.resolve(process.env.AETHER_FS_ROOT)
+    : path.resolve(process.cwd(), ".aether-data/files");
+  const full = path.resolve(root, clean);
+  if (full !== root && !full.startsWith(root + path.sep)) return null;
+  return { root, full, clean };
+}
+const fs = {
+  read_text(rel) {
+    const isMem = typeof process !== "undefined" && process.env && process.env.AETHER_DB_MEMORY === "1";
+    const clean = __aeFsSafeRel(rel);
+    if (!clean) return err("Invalid or unsafe file path");
+    if (isMem || typeof __aeNodeFs === "undefined") {
+      return __aeMemFs.has(clean) ? ok(__aeMemFs.get(clean)) : err(`File not found: ${clean}`);
+    }
+    const target = __aeFsResolve(clean);
+    if (!target) return err("Invalid or unsafe file path");
+    try {
+      return ok(__aeNodeFs.readFileSync(target.full, "utf8"));
+    } catch (e) {
+      return err(`fs.read_text failed: ${e && e.message ? e.message : e}`);
+    }
+  },
+  write_text(rel, content) {
+    const isMem = typeof process !== "undefined" && process.env && process.env.AETHER_DB_MEMORY === "1";
+    const clean = __aeFsSafeRel(rel);
+    if (!clean) return err("Invalid or unsafe file path");
+    if (isMem || typeof __aeNodeFs === "undefined") {
+      __aeMemFs.set(clean, String(content ?? ""));
+      return ok(true);
+    }
+    const target = __aeFsResolve(clean);
+    if (!target) return err("Invalid or unsafe file path");
+    try {
+      __aeNodeFs.mkdirSync(path.dirname(target.full), { recursive: true });
+      __aeNodeFs.writeFileSync(target.full, String(content ?? ""), "utf8");
+      return ok(true);
+    } catch (e) {
+      return err(`fs.write_text failed: ${e && e.message ? e.message : e}`);
+    }
+  },
+  exists(rel) {
+    const isMem = typeof process !== "undefined" && process.env && process.env.AETHER_DB_MEMORY === "1";
+    const clean = __aeFsSafeRel(rel);
+    if (!clean) return false;
+    if (isMem || typeof __aeNodeFs === "undefined") return __aeMemFs.has(clean);
+    const target = __aeFsResolve(clean);
+    return Boolean(target && __aeNodeFs.existsSync(target.full));
+  },
+  delete(rel) {
+    const isMem = typeof process !== "undefined" && process.env && process.env.AETHER_DB_MEMORY === "1";
+    const clean = __aeFsSafeRel(rel);
+    if (!clean) return err("Invalid or unsafe file path");
+    if (isMem || typeof __aeNodeFs === "undefined") {
+      return ok(__aeMemFs.delete(clean));
+    }
+    const target = __aeFsResolve(clean);
+    if (!target) return err("Invalid or unsafe file path");
+    try {
+      if (!__aeNodeFs.existsSync(target.full)) return ok(false);
+      __aeNodeFs.unlinkSync(target.full);
+      return ok(true);
+    } catch (e) {
+      return err(`fs.delete failed: ${e && e.message ? e.message : e}`);
+    }
+  },
+};
+function __ae_fs_reset() { __aeMemFs.clear(); }
 
 const log = { info: (...a) => console.log("[aether]", ...a), error: (...a) => console.error("[aether]", ...a) };
 
@@ -1024,9 +1123,9 @@ pub fn emit_server(program: &Program) -> String {
     let ctx = EmitCtx::from_program(program);
     let mut out = String::new();
 
-    out.push_str("// Generated by Aether Compiler v0.5 — Backend Target (Node/Bun)\n");
+    out.push_str("// Generated by Aether Compiler v0.6.1 — Backend Target (Node/Bun)\n");
     out.push_str("import http from \"node:http\";\n");
-    out.push_str("import fs from \"node:fs\";\n");
+    out.push_str("import __aeNodeFs from \"node:fs\";\n");
     out.push_str("import path from \"node:path\";\n");
     out.push_str("import crypto from \"node:crypto\";\n");
     out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
@@ -1320,19 +1419,19 @@ const server = http.createServer(async (req, res) => {
   let relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
   let filePath = path.resolve(WEB_DIR, relPath);
   const insideWeb = filePath === WEB_DIR || filePath.startsWith(WEB_DIR + path.sep);
-  if (!insideWeb || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  if (!insideWeb || !__aeNodeFs.existsSync(filePath) || __aeNodeFs.statSync(filePath).isDirectory()) {
     filePath = path.join(WEB_DIR, "index.html");
   }
-  if (fs.existsSync(filePath)) {
+  if (__aeNodeFs.existsSync(filePath)) {
     const ext = path.extname(filePath);
     if (ext === ".html" && __aeDevHook && typeof __aeDevHook.transformHtml === "function") {
-      const html = __aeDevHook.transformHtml(fs.readFileSync(filePath, "utf8"));
+      const html = __aeDevHook.transformHtml(__aeNodeFs.readFileSync(filePath, "utf8"));
       res.writeHead(200, { "Content-Type": MIME[ext] || "text/html; charset=utf-8" });
       res.end(html);
       return;
     }
     res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-    fs.createReadStream(filePath).pipe(res);
+    __aeNodeFs.createReadStream(filePath).pipe(res);
   } else {
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("Not found");
