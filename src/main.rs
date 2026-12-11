@@ -22,6 +22,7 @@ use aether::package::{
     DepSource, DepSpec,
 };
 use aether::scaffold::{scaffold_project, ProjectTemplate};
+use aether::sdk::{emit_sdk, SdkLang};
 use aether::spec::AETHER_AGENT_SPEC;
 
 fn main() {
@@ -53,13 +54,14 @@ fn main() {
         "migrate" => cmd_migrate(rest),
         "bench" => cmd_bench(rest),
         "deploy" => cmd_deploy(rest),
+        "sdk" => cmd_sdk(rest),
         "fmt" => cmd_fmt(rest),
         "openapi" => cmd_openapi(rest),
         "doctor" => cmd_doctor(rest),
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 1.2.0");
+            println!("aether 1.3.0");
             0
         }
         other => {
@@ -73,7 +75,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v1.2.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
+        r#"Aether Compiler v1.3.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -85,6 +87,7 @@ USAGE:
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
   aether migrate <file.ae> [--dialect sqlite|postgres] [--out migrations/] [--json]
                                                               Generate deterministic SQLite/PostgreSQL DDL + SHA-256 hash
+  aether sdk     <file.ae> [--lang ts|python] [--out sdk/]    Generate zero-dep typed TypeScript or Python client SDK
   aether bench   <file.ae> [--iterations 10] [--json]         Benchmark compile speed (KLOC/s), 4-target emit & bundle sizes
   aether deploy  <file.ae> [--out deploy] [--name app] [--json]
                                                               Generate Dockerfile, docker-compose, fly.toml, render.yaml, Edge & SQL
@@ -100,7 +103,7 @@ USAGE:
   aether install [dir]                                        Install/restore all dependencies from aether.json
   aether pkg     audit [dir] [--json] | pack [dir] [--out f]  Audit dependency capabilities or pack a .tar.gz release
   aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors
-  aether mcp                                                  Start Model Context Protocol (MCP) server (14 AI-agent tools)"#
+  aether mcp                                                  Start Model Context Protocol (MCP) server (15 AI-agent tools)"#
     );
 }
 
@@ -139,6 +142,7 @@ fn first_positional(args: &[String]) -> Option<String> {
                 | "--iterations"
                 | "--dialect"
                 | "--name"
+                | "--lang"
         ) {
             i += 2;
             continue;
@@ -875,4 +879,60 @@ fn cmd_bench(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn cmd_sdk(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether sdk <file.ae> [--lang ts|python] [--out <dir|file>]");
+        return 1;
+    };
+    let lang = match get_opt(args, "--lang") {
+        Some(l) => match SdkLang::from_str(&l) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        },
+        None => SdkLang::TypeScript,
+    };
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if res.has_errors() {
+        eprintln!("Cannot generate SDK: '{}' has compile errors.", file_path);
+        return 1;
+    }
+    let code = emit_sdk(&res.program, lang);
+    if let Some(out) = get_opt(args, "--out") {
+        let p = PathBuf::from(&out);
+        let target = if out.ends_with(".ts") || out.ends_with(".py") {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            p
+        } else {
+            let _ = std::fs::create_dir_all(&p);
+            p.join(lang.filename())
+        };
+        if let Err(e) = std::fs::write(&target, &code) {
+            eprintln!("Failed writing '{}': {}", target.display(), e);
+            return 1;
+        }
+        println!(
+            "Generated {} SDK ({} bytes) -> '{}'",
+            lang.as_str(),
+            code.len(),
+            target.display()
+        );
+    } else {
+        print!("{}", code);
+    }
+    0
 }

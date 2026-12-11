@@ -296,6 +296,8 @@ impl Parser {
             schedule: None,
             rate_limit_rpm: None,
             cache_ttl_secs: None,
+            worker_topic: None,
+            worker_retries: None,
             span: keyword_span.merge(end),
         })
     }
@@ -592,6 +594,8 @@ impl Parser {
             let mut schedule: Option<ScheduleAttr> = None;
             let mut rate_limit_rpm: Option<(i64, Span)> = None;
             let mut cache_ttl_secs: Option<(i64, Span)> = None;
+            let mut worker_topic: Option<(String, Span)> = None;
+            let mut worker_retries: Option<(i64, Span)> = None;
             let mut attr_start: Option<Span> = None;
 
             while let Some(at_tok) = self.eat(&TokenKind::At) {
@@ -803,6 +807,60 @@ impl Parser {
                             cache_ttl_secs = Some((val, full_span));
                         }
                     }
+                    "worker" => {
+                        let (topic, tspan) = match self.peek_kind().clone() {
+                            TokenKind::StringLit(s) => {
+                                let sp = self.advance().span;
+                                (s, sp)
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Expected topic string literal after '@worker'",
+                                        tok.span,
+                                    )
+                                    .with_hint("Write: @worker \"emails\""),
+                                );
+                                continue;
+                            }
+                        };
+                        let full_span = at_tok.span.merge(tspan);
+                        if worker_topic.is_some() {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0022",
+                                "syntax",
+                                "Duplicate '@worker' attribute on the same method",
+                                full_span,
+                            ));
+                        } else {
+                            worker_topic = Some((topic, full_span));
+                        }
+                    }
+                    "retries" => {
+                        let (val, nspan) = match self.peek_kind().clone() {
+                            TokenKind::IntLit(n) => {
+                                let sp = self.advance().span;
+                                (n, sp)
+                            }
+                            _ => {
+                                let tok = self.peek().clone();
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Expected integer after '@retries'",
+                                        tok.span,
+                                    )
+                                    .with_hint("Write: @retries 3"),
+                                );
+                                continue;
+                            }
+                        };
+                        worker_retries = Some((val, at_tok.span.merge(nspan)));
+                    }
                     other => {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -811,7 +869,7 @@ impl Parser {
                                 format!("Unknown service method attribute '@{}'", other),
                                 at_tok.span.merge(attr_span),
                             )
-                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron, @rate_limit, @cache."),
+                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron, @rate_limit, @cache, @worker, @retries."),
                         );
                     }
                 }
@@ -826,6 +884,8 @@ impl Parser {
                     m.schedule = schedule;
                     m.rate_limit_rpm = rate_limit_rpm;
                     m.cache_ttl_secs = cache_ttl_secs;
+                    m.worker_topic = worker_topic;
+                    m.worker_retries = worker_retries;
                     methods.push(m);
                 }
             } else {
@@ -1088,6 +1148,8 @@ impl Parser {
             schedule: None,
             rate_limit_rpm: None,
             cache_ttl_secs: None,
+            worker_topic: None,
+            worker_retries: None,
             span,
         })
     }

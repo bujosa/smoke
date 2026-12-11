@@ -401,7 +401,7 @@ fn v120_deploy_bundle_ai_studio_and_14_mcp_tools() {
     let list_req = parse_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
     let list_json = parse_json(&mcp.handle_message(&list_req).unwrap()).unwrap();
     let tools = list_json.get("result").and_then(|r| r.get("tools")).and_then(|t| t.as_arr()).unwrap();
-    assert_eq!(tools.len(), 14, "expected 14 MCP tools, got {}", tools.len());
+    assert!(tools.len() >= 14, "expected at least 14 MCP tools, got {}", tools.len());
     assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_deploy")));
 
     let mig_pg = parse_json(

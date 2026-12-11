@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static TEST_HARNESS_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use crate::ast::*;
-use crate::codegen::backend::{emit_db_schema_js, emit_services_js, DB_RUNTIME_JS};
+use crate::codegen::backend::{emit_db_schema_js, emit_services_js, emit_workers_js, DB_RUNTIME_JS};
 use crate::codegen::js_expr::*;
 use crate::json::escape_str;
 
@@ -24,6 +24,7 @@ pub fn emit_test_harness(program: &Program) -> String {
     out.push_str(&emit_models_js(program, &ctx));
     out.push_str(&emit_shared_fns_js(program, &ctx));
     out.push_str(&emit_services_js(program, &ctx));
+    out.push_str(&emit_workers_js(program));
     out.push_str(&emit_db_schema_js(program, &ctx));
     out.push_str("db.__init(__aetherSchema);\n\n");
 
@@ -31,7 +32,7 @@ pub fn emit_test_harness(program: &Program) -> String {
     for item in &program.items {
         if let Item::Test(t) = item {
             out.push_str(&format!(
-                "  {{ name: {}, fn: async () => {{\n    db.reset();\n    auth.clear();\n    __ae_env_reset();\n    __ae_fs_reset();\n    __ae_http_reset();\n    __ae_net_test_mode();\n    __ae_ai_test_mode();\n{}  }} }},\n",
+                "  {{ name: {}, fn: async () => {{\n    db.reset();\n    auth.clear();\n    __ae_env_reset();\n    __ae_fs_reset();\n    __ae_http_reset();\n    __ae_net_test_mode();\n    __ae_ai_test_mode();\n    __ae_queue_reset();\n    __ae_email_reset();\n{}  }} }},\n",
                 escape_str(&t.name),
                 emit_block_body(&t.body, &ctx, false, "    ")
             ));

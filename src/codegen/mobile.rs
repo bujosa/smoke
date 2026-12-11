@@ -1381,6 +1381,30 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         indent, on_upload, key_attr, disabled, label
                     )
                 }
+                "Chart" => {
+                    let title = opt_rn(props, "title", ctx, "\"\"");
+                    let labels = opt_rn(props, "labels", ctx, "[]");
+                    let values = opt_rn(props, "values", ctx, "[]");
+                    format!(
+                        "{}{{(() => {{ const __ls = Array.isArray({}) ? {} : []; const __vs = Array.isArray({}) ? {}.map((v: any) => Number(v) || 0) : []; const __mx = Math.max(1, ...__vs); return (<View{} style={{[styles.chartBox, {{ borderColor: theme.border, backgroundColor: theme.surface }}]}}>{{Boolean({}) ? (<Text style={{[styles.chartTitle, {{ color: theme.text }}]}}>{{String({})}}</Text>) : null}}<View style={{styles.chartBars}}>{{__vs.map((__v: number, __i: number) => (<View key={{__i}} style={{styles.chartCol}}><Text style={{[styles.chartVal, {{ color: theme.muted }}]}}>{{String(__v)}}</Text><View style={{[styles.chartBar, {{ height: Math.max(6, Math.round((__v / __mx) * 84)), backgroundColor: theme.accent }}]}} /><Text numberOfLines={{1}} style={{[styles.chartLbl, {{ color: theme.muted }}]}}>{{String(__ls[__i] ?? __i + 1)}}</Text></View>))}}</View></View>); }})()}}\n",
+                        indent, labels, labels, values, values, key_attr, title, title
+                    )
+                }
+                "Accordion" => {
+                    let title = get_prop(props, "title")
+                        .or_else(|| get_pos(props, 0))
+                        .map(|e| emit_expr(e, ctx))
+                        .unwrap_or_else(|| "\"Details\"".to_string());
+                    let inner_indent = format!("{}    ", indent);
+                    let inner: String = children
+                        .iter()
+                        .map(|c| emit_rn_node(c, ctx, &inner_indent))
+                        .collect();
+                    format!(
+                        "{}<View{} style={{[styles.accordion, {{ borderColor: theme.border, backgroundColor: theme.surface }}]}}>\n{}  <Text style={{[styles.accordionTitle, {{ color: theme.text }}]}}>▾ {{String({})}}</Text>\n{}  <View style={{styles.accordionBody}}>\n{}{}  </View>\n{}</View>\n",
+                        indent, key_attr, indent, title, indent, inner, indent, indent
+                    )
+                }
                 other => {
                     if ctx.views.contains(other) {
                         let mut attrs = vec!["__env={__env}".to_string()];
@@ -1547,6 +1571,16 @@ const styles = StyleSheet.create({
   codeBlockText: { padding: 14, fontFamily: "Menlo", fontSize: 12.5, lineHeight: 20, color: "#E2E8F0" },
   fileUpload: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1.5, borderStyle: "dashed", borderColor: "#6366F1", backgroundColor: "rgba(99,102,241,0.12)", alignItems: "center" },
   fileUploadText: { fontSize: 13.5, fontWeight: "700", color: "#6366F1" },
+  chartBox: { borderRadius: 12, borderWidth: 1, padding: 14, gap: 10, width: "100%" },
+  chartTitle: { fontSize: 13.5, fontWeight: "700" },
+  chartBars: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-around", height: 120, gap: 8 },
+  chartCol: { flex: 1, alignItems: "center", gap: 4 },
+  chartBar: { width: "68%", borderRadius: 5 },
+  chartVal: { fontSize: 10 },
+  chartLbl: { fontSize: 10.5 },
+  accordion: { borderRadius: 10, borderWidth: 1, padding: 12, gap: 8, width: "100%" },
+  accordionTitle: { fontSize: 14, fontWeight: "700" },
+  accordionBody: { gap: 8 },
 });
 "##;
 

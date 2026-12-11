@@ -38,6 +38,8 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Table", &["columns", "rows", "empty_text", "key"]),
     ("CodeBlock", &["code", "lang", "title", "copyable", "key"]),
     ("FileUpload", &["label", "accept", "disabled", "control_id", "on_upload", "key"]),
+    ("Chart", &["kind", "title", "labels", "values", "tone", "height", "key"]),
+    ("Accordion", &["title", "open", "key"]),
     (
         "Textarea",
         &[
@@ -135,12 +137,13 @@ const KNOWN_EFFECTS: &[&str] = &[
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime", "ai",
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime", "ai", "queue", "email", "crypto",
 ];
 
 const AI_COMPLETE_OPTIONS: &[&str] = &["system", "model", "temperature", "max_tokens", "timeout_ms"];
 const AI_STREAM_OPTIONS: &[&str] = &["channel", "on_token", "system", "model", "temperature", "max_tokens", "timeout_ms"];
 const AI_EMBED_OPTIONS: &[&str] = &["model", "timeout_ms"];
+const EMAIL_SEND_OPTIONS: &[&str] = &["to", "subject", "body", "from", "html"];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
@@ -3257,6 +3260,18 @@ impl<'a> Checker<'a> {
                         self.check_ai_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
+                    if root == "queue" && !scope.contains("queue") {
+                        self.check_queue_call(field, callee, args, call_span, effects);
+                        return;
+                    }
+                    if root == "email" && !scope.contains("email") {
+                        self.check_email_call(field, callee, args, call_span, ctx, effects);
+                        return;
+                    }
+                    if root == "crypto" && !scope.contains("crypto") {
+                        self.check_crypto_call(field, callee, args, call_span, effects);
+                        return;
+                    }
                     if root == "fs" {
                         let valid_fs = &["read_text", "write_text", "exists", "delete"];
                         if !valid_fs.contains(&field.as_str()) {
@@ -3350,7 +3365,7 @@ impl<'a> Checker<'a> {
                             );
                             return;
                         }
-                        let valid_http = &["header", "method", "path", "ip", "set_header", "clear"];
+                        let valid_http = &["header", "cookie", "method", "path", "ip", "set_header", "clear"];
                         if !valid_http.contains(&field.as_str()) {
                             self.unknown_capability_method(
                                 "http",
@@ -3779,6 +3794,12 @@ impl<'a> Checker<'a> {
                 }
                 if root == "ai" && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed") {
                     return Some((format!("ai.{}", field), false));
+                }
+                if root == "queue" && field == "drain" {
+                    return Some(("queue.drain".to_string(), false));
+                }
+                if root == "email" && field == "send" {
+                    return Some(("email.send".to_string(), false));
                 }
                 if self.services.contains_key(root) {
                     let key = format!("{}.{}", root, field);
@@ -4524,6 +4545,144 @@ impl<'a> Checker<'a> {
                         ("embedding", "embed"),
                         ("similarity", "cosine"),
                     ],
+                    callee,
+                );
+            }
+        }
+    }
+
+    fn check_queue_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "enqueue" => {
+                effects.entry("db.write".to_string()).or_insert(call_span);
+                self.expect_arg_count("queue.enqueue", 2, args, call_span);
+            }
+            "pending" | "dead_letters" => {
+                effects.entry("db.read".to_string()).or_insert(call_span);
+                self.expect_arg_count(&format!("queue.{}", method), 1, args, call_span);
+            }
+            "drain" => {
+                effects.entry("db.write".to_string()).or_insert(call_span);
+                self.expect_arg_count("queue.drain", 0, args, call_span);
+            }
+            other => {
+                effects.entry("db.write".to_string()).or_insert(call_span);
+                self.unknown_capability_method(
+                    "queue",
+                    other,
+                    &["enqueue", "pending", "dead_letters", "drain"],
+                    &[("push", "enqueue"), ("add", "enqueue"), ("dispatch", "enqueue"), ("flush", "drain")],
+                    callee,
+                );
+            }
+        }
+    }
+
+    fn check_email_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        ctx: ContextKind,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "send" => {
+                effects.entry("net".to_string()).or_insert(call_span);
+                let mut seen = HashSet::new();
+                for arg in args {
+                    if let Some(n) = &arg.name {
+                        if !EMAIL_SEND_OPTIONS.contains(&n.as_str()) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0102",
+                                    "type",
+                                    format!("'email.send' has no option '{}'", n),
+                                    arg.name_span.unwrap_or(arg.span),
+                                )
+                                .with_hint("Write: email.send(to: \"...\", subject: \"...\", body: \"...\", html?: \"...\", from?: \"...\")."),
+                            );
+                        } else {
+                            seen.insert(n.as_str());
+                        }
+                    }
+                }
+                let pos_count = args.iter().filter(|a| a.name.is_none()).count();
+                if pos_count == 0 {
+                    for req in ["to", "subject", "body"] {
+                        if !seen.contains(req) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0102",
+                                    "type",
+                                    format!("'email.send' requires named argument '{}:'", req),
+                                    call_span,
+                                )
+                                .with_hint("Write: email.send(to: \"user@example.com\", subject: \"Hello\", body: \"...\")."),
+                            );
+                        }
+                    }
+                } else if pos_count != 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!("'email.send' expects 3 positional args (to, subject, body) or named args, got {}", pos_count),
+                            call_span,
+                        ),
+                    );
+                }
+            }
+            "sent" | "last_to" | "last_subject" => {
+                self.test_only(&format!("email.{}", method), ctx, call_span);
+                self.expect_arg_count(&format!("email.{}", method), 0, args, call_span);
+            }
+            other => {
+                effects.entry("net".to_string()).or_insert(call_span);
+                self.unknown_capability_method(
+                    "email",
+                    other,
+                    &["send", "sent", "last_to", "last_subject"],
+                    &[("deliver", "send"), ("mail", "send"), ("count", "sent")],
+                    callee,
+                );
+            }
+        }
+    }
+
+    fn check_crypto_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "sha256" | "base64_encode" | "base64_decode" => {
+                self.expect_arg_count(&format!("crypto.{}", method), 1, args, call_span);
+            }
+            "uuid" => {
+                self.expect_arg_count("crypto.uuid", 0, args, call_span);
+            }
+            "encrypt" | "decrypt" => {
+                effects.entry("secrets".to_string()).or_insert(call_span);
+                self.expect_arg_count(&format!("crypto.{}", method), 1, args, call_span);
+            }
+            other => {
+                self.unknown_capability_method(
+                    "crypto",
+                    other,
+                    &["sha256", "base64_encode", "base64_decode", "uuid", "encrypt", "decrypt"],
+                    &[("hash", "sha256"), ("b64", "base64_encode"), ("encode_base64", "base64_encode"), ("decode_base64", "base64_decode")],
                     callee,
                 );
             }

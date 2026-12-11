@@ -21,6 +21,7 @@ pub mod package;
 pub mod parser;
 pub mod resolve;
 pub mod scaffold;
+pub mod sdk;
 pub mod span;
 pub mod spec;
 pub mod symbols;

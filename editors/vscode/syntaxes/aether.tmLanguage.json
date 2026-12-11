@@ -47,7 +47,7 @@
         },
         {
           "name": "storage.modifier.attribute.aether",
-          "match": "@(index|unique|ref|get|post|put|patch|delete|every|cron|rate_limit|cache)\\b"
+          "match": "@(index|unique|ref|get|post|put|patch|delete|every|cron|rate_limit|cache|worker|retries)\\b"
         },
         {
           "name": "keyword.control.aether",
@@ -59,7 +59,7 @@
         },
         {
           "name": "variable.language.aether",
-          "match": "\\b(db|ui|net|fs|env|auth|time|rand|log|storage|device|json|http|realtime|ai)\\b"
+          "match": "\\b(db|ui|net|fs|env|auth|time|rand|log|storage|device|json|http|realtime|ai|queue|email|crypto)\\b"
         }
       ]
     },
@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "support.class.ui.aether",
-          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table|CodeBlock|FileUpload)\\b"
+          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table|CodeBlock|FileUpload|Chart|Accordion)\\b"
         }
       ]
     },

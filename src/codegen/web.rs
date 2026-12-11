@@ -1383,6 +1383,29 @@ fn emit_element_web(
                 indent, label, accept, disabled, control_id, on_upload, target, key_js
             ));
         }
+        "Chart" => {
+            let kind = opt_expr(props, "kind", ctx, "\"bar\"");
+            let title = opt_expr(props, "title", ctx, "\"\"");
+            let labels = opt_expr(props, "labels", ctx, "[]");
+            let values = opt_expr(props, "values", ctx, "[]");
+            let tone = opt_expr(props, "tone", ctx, "\"accent\"");
+            let height = opt_expr(props, "height", ctx, "180");
+            out.push_str(&format!(
+                "{}{}.push(__ae_renderChart({}, {}, {}, {}, {}, {}, {}));\n",
+                indent, target, kind, title, labels, values, tone, height, key_js
+            ));
+        }
+        "Accordion" => {
+            let title = get_prop(props, "title")
+                .or_else(|| get_positional_prop(props, 0))
+                .map(|e| emit_expr(e, ctx))
+                .unwrap_or_else(|| "\"Details\"".to_string());
+            let open = opt_expr(props, "open", ctx, "false");
+            out.push_str(&format!(
+                "{}{}.push(__ae_h(\"details\", {{ className: \"ae-accordion\", open: Boolean({}) ? \"open\" : undefined }}, [__ae_h(\"summary\", {{ className: \"ae-accordion-head\" }}, [String({})]), __ae_h(\"div\", {{ className: \"ae-accordion-body\" }}, {})], {}));\n",
+                indent, target, open, title, children_arg, key_js
+            ));
+        }
         other => {
             if ctx.views.contains(other) {
                 let mut pairs = Vec::new();
@@ -1901,6 +1924,64 @@ function __ae_h(tag, props, children, key = null) {
   return { tag, props: props || {}, children: (children || []).flat(), key };
 }
 
+const __aeSvgTags = new Set(["svg", "g", "path", "rect", "polyline", "polygon", "circle", "line", "text", "title"]);
+function __ae_renderChart(kind, title, labels, values, tone, height, key = null) {
+  const ls = Array.isArray(labels) ? labels.map(String) : [];
+  const vs = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
+  const n = Math.max(ls.length, vs.length);
+  const h = Math.max(110, Number(height) || 180);
+  const w = 480;
+  const padL = 28, padR = 16, padT = 18, padB = 30;
+  const cw = w - padL - padR;
+  const ch = h - padT - padB;
+  const maxVal = Math.max(1, ...vs.map((v) => Math.abs(v)));
+  const colors = { accent: "#6366f1", success: "#10b981", warning: "#f59e0b", danger: "#ef4444", neutral: "#64748b" };
+  const stroke = colors[String(tone || "accent")] || colors.accent;
+  const svgKids = [
+    __ae_h("line", { x1: padL, y1: padT + ch, x2: w - padR, y2: padT + ch, stroke: "rgba(148,163,184,0.28)", "stroke-width": "1" }, []),
+    __ae_h("line", { x1: padL, y1: padT + ch / 2, x2: w - padR, y2: padT + ch / 2, stroke: "rgba(148,163,184,0.14)", "stroke-dasharray": "3 3", "stroke-width": "1" }, []),
+  ];
+  const k = String(kind || "bar").toLowerCase();
+  if (n > 0) {
+    if (k === "line" || k === "area") {
+      const pts = [];
+      for (let i = 0; i < n; i++) {
+        const val = vs[i] || 0;
+        const x = padL + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
+        const y = padT + ch - (Math.max(0, val) / maxVal) * ch;
+        pts.push([x, y, val, ls[i] || String(i + 1)]);
+      }
+      const ptStr = pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+      if (k === "area") {
+        const poly = `${padL},${padT + ch} ${ptStr} ${pts[pts.length - 1][0].toFixed(1)},${padT + ch}`;
+        svgKids.push(__ae_h("polygon", { points: poly, fill: stroke, "fill-opacity": "0.18" }, []));
+      }
+      svgKids.push(__ae_h("polyline", { points: ptStr, fill: "none", stroke, "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }, []));
+      for (const [x, y, val, lbl] of pts) {
+        svgKids.push(__ae_h("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: "4", fill: stroke }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
+        svgKids.push(__ae_h("text", { x: x.toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
+      }
+    } else {
+      const slot = cw / n;
+      const bw = Math.max(10, Math.min(44, slot * 0.62));
+      for (let i = 0; i < n; i++) {
+        const val = vs[i] || 0;
+        const lbl = ls[i] || String(i + 1);
+        const bh = Math.max(2, (Math.max(0, val) / maxVal) * ch);
+        const x = padL + i * slot + (slot - bw) / 2;
+        const y = padT + ch - bh;
+        svgKids.push(__ae_h("rect", { x: x.toFixed(1), y: y.toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), rx: "5", fill: stroke, opacity: "0.9" }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
+        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: Math.max(11, y - 5).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.78", "font-size": "10" }, [String(val)]));
+        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
+      }
+    }
+  }
+  const kids = [];
+  if (title) kids.push(__ae_h("div", { className: "ae-chart-title" }, [String(title)]));
+  kids.push(__ae_h("svg", { className: "ae-chart-svg", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet" }, svgKids));
+  return __ae_h("div", { className: "ae-chart" }, kids, key);
+}
+
 function __ae_applyProps(el, prevProps, nextProps) {
   el.__aeHandlers = el.__aeHandlers || {};
   const keys = new Set([...Object.keys(prevProps || {}), ...Object.keys(nextProps || {})]);
@@ -1908,7 +1989,11 @@ function __ae_applyProps(el, prevProps, nextProps) {
     const v = nextProps[k];
     if (k === "className") {
       const nextCls = v || "";
-      if (el.className !== nextCls) el.className = nextCls;
+      if (typeof SVGElement !== "undefined" && el instanceof SVGElement) {
+        if (el.getAttribute("class") !== nextCls) el.setAttribute("class", nextCls);
+      } else if (el.className !== nextCls) {
+        el.className = nextCls;
+      }
     } else if (k === "style") {
       if (v == null) el.removeAttribute("style");
       else if (el.getAttribute("style") !== v) el.setAttribute("style", v);
@@ -1948,7 +2033,9 @@ function __ae_createDom(vnode) {
   if (typeof vnode === "string" || typeof vnode === "number") {
     return document.createTextNode(String(vnode));
   }
-  const el = document.createElement(vnode.tag);
+  const el = __aeSvgTags.has(vnode.tag)
+    ? document.createElementNS("http://www.w3.org/2000/svg", vnode.tag)
+    : document.createElement(vnode.tag);
   for (const child of vnode.children) {
     el.appendChild(__ae_createDom(child));
   }
@@ -3295,4 +3382,35 @@ body {
 }
 .ae-fileupload.is-disabled { opacity: 0.5; pointer-events: none; }
 .ae-fileupload-input { display: none; }
+.ae-chart {
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 14px 16px;
+  background: rgba(15, 23, 42, 0.04);
+}
+.ae-chart-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  opacity: 0.88;
+}
+.ae-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.ae-accordion {
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+.ae-accordion-head {
+  padding: 12px 15px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ae-accordion-head::after { content: "▾"; opacity: 0.65; transition: transform 140ms ease; }
+.ae-accordion[open] > .ae-accordion-head::after { transform: rotate(180deg); }
+.ae-accordion-body { padding: 0 15px 14px; display: flex; flex-direction: column; gap: 10px; }
 "##;

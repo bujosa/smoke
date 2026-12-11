@@ -116,6 +116,18 @@ const http = {
     const v = __aeEdgeReqCtx.headers[k];
     return v !== undefined && v !== null ? some(String(v)) : None;
   },
+  cookie(name) {
+    const target = String(name || "").trim();
+    if (!target) return None;
+    const raw = __aeEdgeReqCtx.headers["cookie"];
+    if (!raw) return None;
+    for (const part of String(raw).split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() === target) return some(part.slice(eq + 1).trim());
+    }
+    return None;
+  },
   method() { return String(__aeEdgeReqCtx.method || "GET"); },
   path() { return String(__aeEdgeReqCtx.path || "/"); },
   ip() { return String(__aeEdgeReqCtx.ip || "edge"); },
@@ -166,6 +178,30 @@ const auth = {
 const realtime = {
   async publish(_ch, _payload) { return true; },
   async presence(_ch) { return 0; },
+};
+
+const __aeEdgeQueue = [];
+let __aeEdgeWorkers = new Map();
+function __ae_queue_register(ws) { __aeEdgeWorkers = new Map((ws || []).map((w) => [String(w.topic), w])); }
+const queue = {
+  enqueue(topic, payload) {
+    const id = "job-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    __aeEdgeQueue.push({ id, topic: String(topic || "default"), payload: String(payload ?? ""), status: "pending" });
+    return id;
+  },
+  pending(topic) { return __aeEdgeQueue.filter((j) => j.status === "pending" && (!topic || j.topic === String(topic))).length; },
+  dead_letters(topic) { return __aeEdgeQueue.filter((j) => j.status === "dead" && (!topic || j.topic === String(topic))).length; },
+  async drain() {
+    let n = 0;
+    for (const j of __aeEdgeQueue) {
+      if (j.status !== "pending") continue;
+      const w = __aeEdgeWorkers.get(j.topic);
+      if (!w) continue;
+      try { const r = await w.run(j.payload); j.status = (r && r._tag === "Err") ? "dead" : "completed"; } catch (_) { j.status = "dead"; }
+      n++;
+    }
+    return n;
+  },
 };
 
 // Relational in-memory DB with @ref FK enforcement, rich filters & ACID rollback for Edge isolates
@@ -450,7 +486,7 @@ export default {
     if (url.pathname === "/_aether/health") {
       return done(__aeEdgeJson(200, {
         ok: true,
-        runtime: "aether-v1.2-edge",
+        runtime: "aether-v1.3-edge",
         db_driver: db.driver,
         services: Object.keys(__aetherServices),
         http_routes: __aetherHttpRoutes.length,
@@ -462,7 +498,7 @@ export default {
 
     if (url.pathname === "/_aether/metrics" && request.method === "GET") {
       const snap = {
-        runtime: "aether-v1.2-edge",
+        runtime: "aether-v1.3-edge",
         uptime_seconds: Number(((Date.now() - __aeEdgeMetrics.startedAt) / 1000).toFixed(2)),
         http_requests_total: __aeEdgeMetrics.requests,
         http_errors_total: __aeEdgeMetrics.errors,

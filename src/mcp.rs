@@ -21,6 +21,7 @@ use crate::bench::{format_bench_json, run_benchmark};
 use crate::codegen::{build_program_with_files, test_runner, BuildTarget};
 use crate::context::build_context_json;
 use crate::deploy::{format_deploy_json, generate_deploy_bundle};
+use crate::sdk::{emit_sdk, SdkLang};
 use crate::diagnostic::diagnostics_to_json_with_map;
 use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
@@ -272,6 +273,15 @@ fn tools_manifest() -> Json {
             ],
             vec!["file"],
         ),
+        tool_schema(
+            "aether_sdk",
+            "Generate a zero-dependency typed TypeScript or Python client SDK directly from an .ae project's models, enums, and services.",
+            vec![
+                ("file", str_prop("Path to the entry .ae file")),
+                ("lang", str_prop("Target SDK language: 'ts' (default) or 'python'")),
+            ],
+            vec!["file"],
+        ),
     ])
 }
 
@@ -510,6 +520,18 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             }
             let plan = generate_deploy_bundle(&res.program, &res.files, &out, app_name)?;
             Ok(format_deploy_json(&plan))
+        }
+        "aether_sdk" => {
+            let file = req_str(args, "file")?;
+            let lang = match args.and_then(|a| a.get("lang")).and_then(|v| v.as_str()) {
+                Some(l) => SdkLang::from_str(l)?,
+                None => SdkLang::TypeScript,
+            };
+            let res = analyze_file(file)?;
+            if res.has_errors() {
+                return Err(format!("Cannot generate SDK: '{}' has compile errors", file));
+            }
+            Ok(emit_sdk(&res.program, lang))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

@@ -260,6 +260,10 @@ pub struct FnDecl {
     pub rate_limit_rpm: Option<(i64, Span)>,
     /// Optional auto-invalidating read cache TTL in seconds (`@cache 30`).
     pub cache_ttl_secs: Option<(i64, Span)>,
+    /// Optional durable background queue worker (`@worker "emails"`).
+    pub worker_topic: Option<(String, Span)>,
+    /// Optional retry count for `@worker` handlers (`@retries 3`).
+    pub worker_retries: Option<(i64, Span)>,
     pub span: Span,
 }
 

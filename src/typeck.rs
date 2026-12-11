@@ -631,9 +631,17 @@ impl TypeChecker {
             ("Checkbox", "on_change") | ("Tabs", "on_change") | ("FileUpload", "on_upload") => {
                 self.expect_type(&Ty::Action(Some(1)), actual, prop.value.span, &ctx_label);
             }
-            ("Tabs", "items") | ("Table", "columns") => {
+            ("Tabs", "items") | ("Table", "columns") | ("Chart", "labels") => {
                 self.expect_type(
                     &Ty::List(Box::new(Ty::Str)),
+                    actual,
+                    prop.value.span,
+                    &ctx_label,
+                );
+            }
+            ("Chart", "values") => {
+                self.expect_type(
+                    &Ty::List(Box::new(Ty::Unknown)),
                     actual,
                     prop.value.span,
                     &ctx_label,
@@ -1453,7 +1461,7 @@ impl TypeChecker {
                             self.infer_expr(&a.value, env);
                         }
                         return match field.as_str() {
-                            "header" => Ty::Option(Box::new(Ty::Str)),
+                            "header" | "cookie" => Ty::Option(Box::new(Ty::Str)),
                             "method" | "path" | "ip" => Ty::Str,
                             "set_header" | "clear" => Ty::Void,
                             _ => Ty::Unknown,
@@ -1500,6 +1508,42 @@ impl TypeChecker {
                     }
                     if root == "ai" {
                         return self.infer_ai_call(field, args, env);
+                    }
+                    if root == "queue" {
+                        for a in args {
+                            let aty = self.infer_expr(&a.value, env);
+                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'queue.{}'", field));
+                        }
+                        return match field.as_str() {
+                            "enqueue" => Ty::Str,
+                            "pending" | "dead_letters" | "drain" => Ty::Int,
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "email" {
+                        for a in args {
+                            let aty = self.infer_expr(&a.value, env);
+                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'email.{}'", field));
+                        }
+                        return match field.as_str() {
+                            "send" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+                            "sent" => Ty::Int,
+                            "last_to" | "last_subject" => Ty::Option(Box::new(Ty::Str)),
+                            _ => Ty::Unknown,
+                        };
+                    }
+                    if root == "crypto" {
+                        for a in args {
+                            let aty = self.infer_expr(&a.value, env);
+                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'crypto.{}'", field));
+                        }
+                        return match field.as_str() {
+                            "sha256" | "base64_encode" | "uuid" => Ty::Str,
+                            "base64_decode" | "encrypt" | "decrypt" => {
+                                Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str))
+                            }
+                            _ => Ty::Unknown,
+                        };
                     }
                     if root == "env" {
                         let tys: Vec<Ty> =

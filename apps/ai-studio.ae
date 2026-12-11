@@ -123,6 +123,21 @@ service StudioApi {
     let ws = ensure_default_workspace()
     ok(db.children("PromptRun", "workspace_id", ws.id))
   }
+
+  @post "/api/studio/notify"
+  fn notify_digest(recipient: String) -> Result<String, String> uses [db.write] {
+    ok(queue.enqueue("digest-email", recipient.trim()))
+  }
+
+  @worker "digest-email"
+  @retries 2
+  fn send_digest_worker(recipient: String) -> Result<String, String> uses [net] {
+    email.send(
+      to: recipient,
+      subject: "Aether AI Studio Digest",
+      body: "Your workspace knowledge base & prompt runs are ready."
+    )
+  }
 }
 
 view AIStudio() uses [ui, net] {
@@ -250,6 +265,18 @@ view AIStudio() uses [ui, net] {
           Stat(label: "Metrics Endpoint", value: "/_aether/metrics", tone: "accent")
         }
 
+        Chart(
+          kind: "bar",
+          title: "Workspace Telemetry Overview",
+          labels: ["Docs", "Prompt Runs", "Workers", "Targets"],
+          values: [docs.len(), runs.len(), 1, 4],
+          tone: "accent"
+        )
+
+        Accordion(title: "Full-Stack Endpoints & Production Capabilities (v1.3)", open: false) {
+          Text("REST + OpenAPI 3.1 (/_aether/docs) · Prometheus (/_aether/metrics) · Queues (/_aether/queues) · Dev Mailbox (/_aether/mailbox) · Uploads (/_aether/upload) · WebSockets (/_aether/ws)", muted: true)
+        }
+
         if active_tab == "Knowledge & Uploads" {
           Card(padding: 18, radius: "lg") {
             Column(gap: 12) {
@@ -345,4 +372,12 @@ test "AI Studio full-stack db.search, ai.stream, ai.extract & cascade FKs" {
 
   ai.mock("invalid prio", r#"{"id":"i-2","summary":"Bad","priority":9}"#)
   assert StudioApi.triage("Trigger invalid prio").is_err()
+
+  // Durable job queue + @worker + transactional email mailbox
+  let _ = StudioApi.notify_digest("founder@aether.dev").unwrap()
+  assert queue.pending("digest-email") == 1
+  let ran = queue.drain()
+  assert ran == 1
+  assert email.sent() == 1
+  assert email.last_to().unwrap_or("") == "founder@aether.dev"
 }

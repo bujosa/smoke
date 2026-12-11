@@ -1161,6 +1161,21 @@ const http = {
     if (__aeTestHttpHeaders.has(k)) return some(__aeTestHttpHeaders.get(k));
     return None;
   },
+  cookie(name) {
+    const target = String(name || "").trim();
+    if (!target) return None;
+    const hdr = http.header("cookie");
+    if (!hdr || hdr._tag !== "Some") return None;
+    for (const part of String(hdr.value).split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() === target) {
+        try { return some(decodeURIComponent(part.slice(eq + 1).trim())); }
+        catch (_) { return some(part.slice(eq + 1).trim()); }
+      }
+    }
+    return None;
+  },
   method() {
     const store = __aeAuthStore.getStore();
     return (store && store.req && store.req.method) || "";
@@ -1245,6 +1260,89 @@ const realtime = {
   async presence(channel) {
     const set = __aeWsRooms.get(String(channel || "default"));
     return set ? set.size : 0;
+  },
+};
+
+// ---- queue: durable background job queues with retries & dead-letter accounting ----
+const __aeQueueStore = [];
+let __aeQueueWorkers = new Map();
+let __aeQueueRunning = false;
+function __ae_queue_register(workers) {
+  __aeQueueWorkers = new Map();
+  for (const w of workers || []) {
+    __aeQueueWorkers.set(String(w.topic), w);
+  }
+}
+function __ae_queue_reset() { __aeQueueStore.length = 0; }
+function __ae_queue_stats() {
+  let pending = 0, running = 0, completed = 0, dead = 0;
+  for (const j of __aeQueueStore) {
+    if (j.status === "pending") pending++;
+    else if (j.status === "running") running++;
+    else if (j.status === "completed") completed++;
+    else if (j.status === "dead") dead++;
+  }
+  return { pending, running, completed, dead, total: __aeQueueStore.length, workers: Array.from(__aeQueueWorkers.keys()) };
+}
+const queue = {
+  enqueue(topic, payload) {
+    const t = String(topic || "default");
+    const w = __aeQueueWorkers.get(t);
+    const id = "job-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    __aeQueueStore.push({
+      id,
+      topic: t,
+      payload: String(payload ?? ""),
+      status: "pending",
+      attempts: 0,
+      max_retries: w && w.retries > 0 ? w.retries : 3,
+      last_error: "",
+      created_at: Date.now(),
+    });
+    return id;
+  },
+  pending(topic) {
+    const t = String(topic || "");
+    return __aeQueueStore.filter((j) => j.status === "pending" && (!t || j.topic === t)).length;
+  },
+  dead_letters(topic) {
+    const t = String(topic || "");
+    return __aeQueueStore.filter((j) => j.status === "dead" && (!t || j.topic === t)).length;
+  },
+  async drain() {
+    if (__aeQueueRunning) return 0;
+    __aeQueueRunning = true;
+    let processed = 0;
+    try {
+      for (const job of __aeQueueStore) {
+        if (job.status !== "pending") continue;
+        const worker = __aeQueueWorkers.get(job.topic);
+        if (!worker || typeof worker.run !== "function") continue;
+        job.status = "running";
+        while (job.attempts < job.max_retries) {
+          job.attempts += 1;
+          try {
+            const res = await worker.run(job.payload);
+            if (res && typeof res === "object" && res._tag === "Err") {
+              job.last_error = String(res.error || "Worker returned Err");
+            } else {
+              job.status = "completed";
+              processed += 1;
+              break;
+            }
+          } catch (e) {
+            job.last_error = String(e && e.message ? e.message : e);
+          }
+        }
+        if (job.status !== "completed") {
+          job.status = "dead";
+          processed += 1;
+        }
+      }
+    } finally {
+      __aeQueueRunning = false;
+    }
+    return processed;
   },
 };
 "#;
@@ -1585,6 +1683,36 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
         }
     }
     out.push_str("];\n\n");
+    out.push_str(&emit_workers_js(program));
+    out
+}
+
+pub fn emit_workers_js(program: &Program) -> String {
+    let mut out = String::new();
+    out.push_str("const __aetherWorkers = [\n");
+    for item in &program.items {
+        if let Item::Service(s) = item {
+            for m in &s.methods {
+                if let Some((topic, _)) = &m.worker_topic {
+                    let retries = m.worker_retries.map(|(n, _)| n.max(1)).unwrap_or(3);
+                    out.push_str(&format!(
+                        "  {{ topic: {}, retries: {}, service: {}, fnName: {}, run: (payload) => (typeof __aeAuthStore !== \"undefined\" ? __aeAuthStore.run({{ user: null }}, () => {}.{}({})) : {}.{}({})) }},\n",
+                        escape_str(topic),
+                        retries,
+                        escape_str(&s.name),
+                        escape_str(&m.name),
+                        s.name,
+                        m.name,
+                        if m.params.is_empty() { "" } else { "payload" },
+                        s.name,
+                        m.name,
+                        if m.params.is_empty() { "" } else { "payload" }
+                    ));
+                }
+            }
+        }
+    }
+    out.push_str("];\n__ae_queue_register(__aetherWorkers);\n\n");
     out
 }
 
@@ -2368,7 +2496,7 @@ const __aeHandleHttp = async (req, res) => {
     const wsStats = __aeWsStats(null);
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v1.2",
+      runtime: "aether-v1.3",
       db_driver: db.driver,
       cloud_sync: __aeCloudSync.mode,
       cloud_sync_pushed: __aeCloudSync.pushed,
@@ -2378,12 +2506,25 @@ const __aeHandleHttp = async (req, res) => {
       services: Object.keys(__aetherServices),
       http_routes: __aetherHttpRoutes.length,
       jobs: __aetherJobs.length,
+      workers: __aetherWorkers.length,
       openapi: "/_aether/openapi.json",
       docs: "/_aether/docs",
       metrics: "/_aether/metrics",
+      queues: "/_aether/queues",
+      mailbox: "/_aether/mailbox",
       ws: "/_aether/ws",
       upload: "/_aether/upload",
     });
+    return;
+  }
+
+  if (url.pathname === "/_aether/queues" && req.method === "GET") {
+    sendJson(res, 200, __ae_queue_stats(), { "Cache-Control": "no-store" });
+    return;
+  }
+
+  if (url.pathname === "/_aether/mailbox" && req.method === "GET") {
+    sendJson(res, 200, { count: __aeMailbox.length, messages: __aeMailbox }, { "Cache-Control": "no-store" });
     return;
   }
 
@@ -3052,6 +3193,11 @@ if (__aeDevHook && typeof __aeDevHook.attachServer === "function") {
 }
 
 const __aeJobTimers = [];
+if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherWorkers.length > 0) {
+  const qt = setInterval(() => { queue.drain().catch(() => {}); }, 250);
+  qt.unref();
+  __aeJobTimers.push(qt);
+}
 if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherJobs.length > 0) {
   for (const job of __aetherJobs) {
     let running = false;

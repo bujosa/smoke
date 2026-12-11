@@ -194,3 +194,13 @@ service Api {
 2. **Búsqueda full-text, migraciones PostgreSQL y Turso/LibSQL Cloud Sync sin dependencias:** `db.search("Model", query, limit:, offset:)`, `aether migrate --dialect postgres|sqlite` (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `JSONB`, FKs), y sincronización write-through + hidratación inicial contra LibSQL `/v2/pipeline` vía `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
 3. **Uploads binarios y primitiva UI #33 (`FileUpload`):** `POST /_aether/upload` (binario raw, JSON base64 y `multipart/form-data`, límite 5 MiB) + `GET /_aether/files/:key` (inmutable con ETag 304 y protección contra traversal) + `FileUpload(label:, accept:, on_upload:)` en Web y Mobile.
 4. **Empaquetador de despliegue en producción (`aether deploy`) + 14ª herramienta MCP (`aether_deploy`):** genera `Dockerfile`, `docker-compose.yml`, `fly.toml`, `render.yaml`, `wrangler.toml`, migraciones SQLite + PostgreSQL y builds minificados de 4 targets en un solo paso. Incluye app showcase full-stack [apps/ai-studio.ae](../apps/ai-studio.ae).
+
+---
+
+## Novedades en `v1.3.0`
+
+1. **Colas duraderas con reintentos (`@worker` + `queue.*`):** `@worker "topic"` `@retries N` con ejecución en segundo plano, dead-letter queue, `GET /_aether/queues` y `queue.drain()` determinístico en tests.
+2. **Email transaccional sin dependencias (`email.*`):** `email.send(to:, subject:, body:, html?:, from?:)` con soporte Resend, SendGrid, Postmark y buzón local (`GET /_aether/mailbox` + `email.sent()`/`last_to()`/`last_subject()` en tests).
+3. **Criptografía universal y cookies (`crypto.*` + `http.cookie`):** `crypto.sha256`, `base64_encode`/`decode`, `uuid` universales, cifrado autenticado **AES-256-GCM** (`crypto.encrypt`/`decrypt`, `uses [secrets]`) y `http.cookie(name)`.
+4. **Gráficos SVG nativos (`Chart` #34) y `Accordion` (#35):** visualización responsiva bar/line/area sin librerías en Web (SVG VDOM) y Mobile (Expo).
+5. **Generador de SDKs tipados (`aether sdk`) + 15ª herramienta MCP (`aether_sdk`):** genera clientes sin dependencias en **TypeScript** (`aether-client.ts`) y **Python 3.10+** (`aether_client.py`) directo desde los modelos y servicios `.ae`.

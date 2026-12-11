@@ -432,6 +432,26 @@ impl SymbolIndex {
                     ("cosine", "method", "ai.cosine(a: List<Float>, b: List<Float>) -> Float"),
                     ("mock", "method", "ai.mock(pattern: String, response: String) (test-only)"),
                 ],
+                "queue" => &[
+                    ("enqueue", "method", "queue.enqueue(topic: String, payload: String) -> String"),
+                    ("pending", "method", "queue.pending(topic: String) -> Int"),
+                    ("dead_letters", "method", "queue.dead_letters(topic: String) -> Int"),
+                    ("drain", "method", "queue.drain() -> Int"),
+                ],
+                "email" => &[
+                    ("send", "method", "email.send(to: String, subject: String, body: String, html?: String, from?: String) -> Result<String, String>"),
+                    ("sent", "method", "email.sent() -> Int (test-only)"),
+                    ("last_to", "method", "email.last_to() -> Option<String> (test-only)"),
+                    ("last_subject", "method", "email.last_subject() -> Option<String> (test-only)"),
+                ],
+                "crypto" => &[
+                    ("sha256", "method", "crypto.sha256(text: String) -> String"),
+                    ("base64_encode", "method", "crypto.base64_encode(text: String) -> String"),
+                    ("base64_decode", "method", "crypto.base64_decode(b64: String) -> Result<String, String>"),
+                    ("uuid", "method", "crypto.uuid() -> String"),
+                    ("encrypt", "method", "crypto.encrypt(plaintext: String) -> Result<String, String> (uses [secrets])"),
+                    ("decrypt", "method", "crypto.decrypt(ciphertext: String) -> Result<String, String> (uses [secrets])"),
+                ],
                 "device" => &[
                     ("haptics", "module", "device.haptics.impact(style?: \"light\"|\"medium\"|\"heavy\")"),
                     ("camera", "module", "device.camera.capture() -> Result<String, String>"),
@@ -486,14 +506,14 @@ impl SymbolIndex {
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime", "ai"] {
+        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime", "ai", "queue", "email", "crypto"] {
             out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
         }
         for ui_el in [
             "Page", "Column", "Row", "Split", "Grid", "Card", "Heading", "Subheading", "Text",
             "Badge", "Stat", "ProgressBar", "Banner", "EmptyState", "Divider", "Image", "Price",
             "SpecRow", "Splash", "Modal", "Slot", "Input", "Textarea", "Select", "Button",
-            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table", "CodeBlock", "FileUpload",
+            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table", "CodeBlock", "FileUpload", "Chart", "Accordion",
         ] {
             out.push((ui_el.to_string(), "view", format!("Built-in UI primitive {}", ui_el)));
         }
