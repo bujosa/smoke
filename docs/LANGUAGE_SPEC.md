@@ -176,3 +176,12 @@ service Api {
 2. **WebSockets bidireccionales y presencia (`on_channel` + `realtime.*`):** motor RFC 6455 sin dependencias en Node 24 y `Bun.serve` nativo en Bun en el mismo puerto (`/_aether/ws?channel=...`, `/_aether/ws/publish`, `/_aether/ws/stats`), con `realtime.publish(ch, msg)`, `realtime.presence(ch)` y `on_channel "room" (msg: String) { ... }` en Web y Mobile.
 3. **Target Web-Standard Edge (`--target edge`):** compila servicios, REST, OpenAPI 3.1, `@cache`, `@rate_limit` y relaciones `@ref` a `edge/worker.mjs` + `wrangler.toml` con **cero imports `node:*`** listo para Cloudflare Workers, Deno Deploy y Vercel Edge.
 4. **Distribución oficial:** empaquetador `.vsix` sin npm ([scripts/pack-vsix.sh](scripts/pack-vsix.sh)), instalador universal ([install.sh](install.sh)) y Playground interactivo en vivo dentro del portal de docs escrito en Aether (`aether-docs`).
+
+---
+
+## Novedades en `v1.1.0`
+
+1. **Stdlib nativa de IA y extracción tipada (`uses [ai]`):** efecto server-only `ai` (bloqueado en vistas vía `E0301` y sandboxeado en paquetes vía `E0309`), `ai.complete`, `ai.extract("Model", prompt)` con esquema inferido en tiempo de compilación (`E0115`) y validación completa de invariantes `where`, `ai.embed`, similitud coseno pura universal `ai.cosine(a, b)` y `ai.mock(pattern, response)` exclusivo para tests (`E0307`). Enrutamiento multi-proveedor sin dependencias para OpenAI/Ollama, Anthropic y Gemini en Node, Bun y Edge Workers.
+2. **Observabilidad de producción:** cabeceras automáticas `X-Request-Id` y `Server-Timing: app;dur=...` en cada respuesta HTTP/RPC/Edge y endpoint `GET /_aether/metrics` (formato Prometheus 0.0.4 o `?format=json`).
+3. **SEO, OpenGraph y SSR Shell compilado:** `web/index.html` incluye `<meta name="description">`, etiquetas OpenGraph, `<meta name="theme-color">`, favicon SVG inline sin 404, estilos críticos anti-FOUC y `<div id="app" data-ae-ssr="1">` pre-renderizado antes de hidratar.
+4. **Benchmark integrado y 13 herramientas MCP:** `aether bench <file.ae> [--iterations N] [--json]` + herramienta MCP `aether_bench`.

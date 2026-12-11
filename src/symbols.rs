@@ -424,6 +424,13 @@ impl SymbolIndex {
                     ("publish", "method", "realtime.publish(channel: String, payload: String) -> Bool"),
                     ("presence", "method", "realtime.presence(channel: String) -> Int"),
                 ],
+                "ai" => &[
+                    ("complete", "method", "ai.complete(prompt: String, system?: String, model?: String, temperature?: Float, max_tokens?: Int) -> Result<String, String>"),
+                    ("extract", "method", "ai.extract(\"Model\", prompt: String, system?: String, model?: String, temperature?: Float) -> Result<Model, String>"),
+                    ("embed", "method", "ai.embed(text: String, model?: String) -> Result<List<Float>, String>"),
+                    ("cosine", "method", "ai.cosine(a: List<Float>, b: List<Float>) -> Float"),
+                    ("mock", "method", "ai.mock(pattern: String, response: String) (test-only)"),
+                ],
                 "device" => &[
                     ("haptics", "module", "device.haptics.impact(style?: \"light\"|\"medium\"|\"heavy\")"),
                     ("camera", "module", "device.camera.capture() -> Result<String, String>"),
@@ -478,7 +485,7 @@ impl SymbolIndex {
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime"] {
+        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime", "ai"] {
             out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
         }
         for ui_el in [

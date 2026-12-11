@@ -257,7 +257,7 @@ const base = "http://127.0.0.1:{port}";
 const wsUrl = "ws://127.0.0.1:{port}/_aether/ws?channel=lobby";
 
 const h = await fetch(base + "/_aether/health").then(r => r.json());
-if (h.runtime !== "aether-v1.0" || h.ws !== "/_aether/ws") throw new Error("bad health: " + JSON.stringify(h));
+if (!String(h.runtime || "").startsWith("aether-v") || h.ws !== "/_aether/ws") throw new Error("bad health: " + JSON.stringify(h));
 
 const openWs = () => new Promise((res, rej) => {{
   const ws = new WebSocket(wsUrl);
@@ -383,7 +383,7 @@ const worker = mod.default;
 
 const h = await worker.fetch(new Request("https://edge.aether.dev/_aether/health"));
 const hj = await h.json();
-if (hj.runtime !== "aether-v1.0-edge") throw new Error("bad edge health: " + JSON.stringify(hj));
+if (!String(hj.runtime || "").startsWith("aether-v") || !String(hj.runtime).endsWith("-edge")) throw new Error("bad edge health: " + JSON.stringify(hj));
 
 const oa = await worker.fetch(new Request("https://edge.aether.dev/_aether/openapi.json"));
 const oaj = await oa.json();

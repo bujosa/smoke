@@ -43,7 +43,7 @@
       "patterns": [
         {
           "name": "keyword.declaration.aether",
-          "match": "\\b(import|from|as|extern|model|enum|service|view|route|test|fn|let|mut|state|derived|on_mount|on_live|render|theme)\\b"
+          "match": "\\b(import|from|as|extern|model|enum|service|view|route|test|fn|let|mut|state|derived|on_mount|on_live|on_channel|render|theme)\\b"
         },
         {
           "name": "storage.modifier.attribute.aether",
@@ -51,7 +51,7 @@
         },
         {
           "name": "keyword.control.aether",
-          "match": "\\b(if|else|match|for|in|while|break|continue|return|assert|uses|requires|ensures|where|bind)\\b"
+          "match": "\\b(if|else|match|for|in|while|break|continue|return|assert|uses|requires|ensures|where|bind|optimistic)\\b"
         },
         {
           "name": "constant.language.aether",
@@ -59,7 +59,7 @@
         },
         {
           "name": "variable.language.aether",
-          "match": "\\b(db|ui|net|fs|env|auth|time|rand|log|storage|device|json)\\b"
+          "match": "\\b(db|ui|net|fs|env|auth|time|rand|log|storage|device|json|http|realtime|ai)\\b"
         }
       ]
     },
@@ -79,7 +79,7 @@
       "patterns": [
         {
           "name": "support.class.ui.aether",
-          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table)\\b"
+          "match": "\\b(Page|Column|Row|Grid|Split|Card|Divider|Slot|Image|Price|SpecRow|Splash|Modal|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Input|Textarea|Select|Button|Checkbox|Link|Spinner|Tabs|Avatar|Table|CodeBlock)\\b"
         }
       ]
     },

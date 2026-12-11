@@ -12,11 +12,91 @@ pub struct WebBundle {
     pub css: String,
 }
 
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct StaticSeoMeta {
+    page_title: Option<String>,
+    theme: Option<String>,
+    heading: Option<String>,
+    description: Option<String>,
+}
+
+fn extract_str_lit(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Str(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
+    for node in nodes {
+        if let UiNode::Element { tag, props, children, .. } = node {
+            if tag == "Page" {
+                for p in props {
+                    if let Some(name) = &p.name {
+                        if name == "title" && meta.page_title.is_none() {
+                            meta.page_title = extract_str_lit(&p.value);
+                        } else if name == "theme" && meta.theme.is_none() {
+                            meta.theme = extract_str_lit(&p.value);
+                        }
+                    }
+                }
+            } else if tag == "Heading" && meta.heading.is_none() {
+                if let Some(p) = props.first() {
+                    meta.heading = extract_str_lit(&p.value);
+                }
+            } else if tag == "Text" && meta.description.is_none() {
+                if let Some(p) = props.first() {
+                    if let Some(s) = extract_str_lit(&p.value) {
+                        if s.len() >= 18 {
+                            meta.description = Some(s);
+                        }
+                    }
+                }
+            }
+            collect_static_seo(children, meta);
+        }
+    }
+}
+
 pub fn emit_web(program: &Program) -> WebBundle {
     let root_view = find_root_view(program);
-    let title = root_view
-        .map(|v| v.name.clone())
+    let mut seo = StaticSeoMeta::default();
+    if let Some(v) = root_view {
+        collect_static_seo(&v.render, &mut seo);
+    }
+    let title = seo
+        .page_title
+        .clone()
+        .or_else(|| seo.heading.clone())
+        .or_else(|| root_view.map(|v| v.name.clone()))
         .unwrap_or_else(|| "Aether App".to_string());
+    let description = seo
+        .description
+        .clone()
+        .unwrap_or_else(|| format!("{} — Built with Aether", title));
+    let description_short: String = description.chars().take(180).collect();
+    let theme = seo.theme.as_deref().unwrap_or("focus");
+    let (theme_color, boot_bg, boot_fg) = match theme {
+        "dark" => ("#0b0d14", "#0b0d14", "#e5e7eb"),
+        "docs" => ("#090b10", "#090b10", "#e6edf3"),
+        "store" => ("#0f172a", "#f8fafc", "#0f172a"),
+        _ => ("#6366f1", "#f8fafc", "#0f172a"),
+    };
 
     // Use relative asset paths when the app has no nested SPA routes (works on both Aether Server & static subpaths like GitHub Pages)
     let has_nested_route = program.items.iter().any(|it| match it {
@@ -25,22 +105,44 @@ pub fn emit_web(program: &Program) -> WebBundle {
     });
     let asset_prefix = if has_nested_route { "/" } else { "./" };
 
+    let title_esc = html_escape(&title);
+    let desc_esc = html_escape(&description_short);
+    let heading_esc = html_escape(seo.heading.as_deref().unwrap_or(&title));
+    let favicon_svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M16 6l8.5 20h-4.1l-1.8-4.5h-5.2L11.6 26H7.5L16 6zm0 7.1l-1.7 4.6h3.4L16 13.1z' fill='%23fff'/%3E%3C/svg%3E";
+
     let html = format!(
         r#"<!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="{theme}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{}</title>
-  <link rel="stylesheet" href="{}styles.css" />
+  <title>{title}</title>
+  <meta name="description" content="{desc}" />
+  <meta name="theme-color" content="{theme_color}" />
+  <meta name="generator" content="Aether v1.1" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{title}" />
+  <meta property="og:description" content="{desc}" />
+  <link rel="icon" type="image/svg+xml" href="{favicon}" />
+  <style>html,body{{background:{boot_bg};color:{boot_fg};margin:0}}.ae-ssr-shell{{max-width:780px;margin:0 auto;padding:48px 24px;font-family:system-ui,-apple-system,sans-serif}}.ae-ssr-shell h1{{margin:0 0 12px;font-size:1.75rem}}.ae-ssr-shell p{{margin:0;opacity:.72;line-height:1.6}}</style>
+  <link rel="stylesheet" href="{prefix}styles.css" />
 </head>
 <body>
-  <div id="app"></div>
-  <script type="module" src="{}app.js"></script>
+  <div id="app" data-ae-ssr="1"><main class="ae-ssr-shell"><h1>{heading}</h1><p>{desc}</p></main></div>
+  <noscript><p style="text-align:center;padding:16px">Enable JavaScript to interact with {title}.</p></noscript>
+  <script type="module" src="{prefix}app.js"></script>
 </body>
 </html>
 "#,
-        title, asset_prefix, asset_prefix
+        theme = html_escape(theme),
+        title = title_esc,
+        desc = desc_esc,
+        theme_color = theme_color,
+        favicon = favicon_svg,
+        boot_bg = boot_bg,
+        boot_fg = boot_fg,
+        prefix = asset_prefix,
+        heading = heading_esc,
     );
 
     let css = WEB_STYLES_CSS.to_string();
@@ -327,7 +429,7 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
 
     let mut out = String::new();
     out.push_str(&format!(
-        "function mount_{}(root, __routeParams = {{}}) {{\n",
+        "function mount_{}(root, __routeParams = {{}}) {{\n  if (root && root.getAttribute && root.getAttribute(\"data-ae-ssr\")) {{ root.innerHTML = \"\"; root.removeAttribute(\"data-ae-ssr\"); }}\n",
         view.name
     ));
     if !view.params.is_empty() {

@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod bench;
 pub mod checker;
 pub mod codegen;
 pub mod context;

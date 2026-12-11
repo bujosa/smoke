@@ -4,6 +4,7 @@ use std::process;
 use std::time::Instant;
 
 use aether::{analyze_file, codegen::{build_program_with_options, test_runner, BuildOptions, BuildTarget}};
+use aether::bench::{format_bench_human, format_bench_json, run_benchmark};
 use aether::context::{build_context_json, build_context_markdown};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
@@ -49,13 +50,14 @@ fn main() {
         "install" => cmd_install(rest),
         "pkg" => cmd_pkg(rest),
         "migrate" => cmd_migrate(rest),
+        "bench" => cmd_bench(rest),
         "fmt" => cmd_fmt(rest),
         "openapi" => cmd_openapi(rest),
         "doctor" => cmd_doctor(rest),
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 1.0.0");
+            println!("aether 1.1.0");
             0
         }
         other => {
@@ -69,7 +71,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v1.0.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
+        r#"Aether Compiler v1.1.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile, Edge)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -80,6 +82,7 @@ USAGE:
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
   aether migrate <file.ae> [--out migrations/] [--json]       Generate deterministic SQLite DDL migration + SHA-256 hash
+  aether bench   <file.ae> [--iterations 10] [--json]         Benchmark compile speed (KLOC/s), 4-target emit & bundle sizes
   aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
   aether build   <file.ae> [--target all|web|server|mobile|edge] [--out dist] [--minify] [--json]
                                                               Compile to Backend, Web, Mobile (Expo), or Edge Worker
@@ -92,7 +95,7 @@ USAGE:
   aether install [dir]                                        Install/restore all dependencies from aether.json
   aether pkg     audit [dir] [--json] | pack [dir] [--out f]  Audit dependency capabilities or pack a .tar.gz release
   aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors
-  aether mcp                                                  Start Model Context Protocol (MCP) server (12 AI-agent tools)"#
+  aether mcp                                                  Start Model Context Protocol (MCP) server (13 AI-agent tools)"#
     );
 }
 
@@ -128,6 +131,7 @@ fn first_positional(args: &[String]) -> Option<String> {
                 | "--branch"
                 | "--permissions"
                 | "--dir"
+                | "--iterations"
         ) {
             i += 2;
             continue;
@@ -788,4 +792,29 @@ fn cmd_migrate(args: &[String]) -> i32 {
         print!("{}", plan.sql);
     }
     0
+}
+
+fn cmd_bench(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether bench <file.ae> [--iterations 10] [--json]");
+        return 1;
+    };
+    let json_mode = has_flag(args, "--json");
+    let iterations = get_opt(args, "--iterations")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(10);
+    match run_benchmark(&file_path, iterations) {
+        Ok(report) => {
+            if json_mode {
+                println!("{}", format_bench_json(&report));
+            } else {
+                print!("{}", format_bench_human(&report));
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
 }

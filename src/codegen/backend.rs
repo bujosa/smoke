@@ -1646,6 +1646,101 @@ if (process.env.AETHER_DEV_HOOK) {
   }
 }
 
+const __aeMetrics = {
+  startedAt: Date.now(),
+  httpRequests: 0,
+  httpErrors: 0,
+  rpcCalls: 0,
+  restCalls: 0,
+  cacheHits: 0,
+  cacheMisses: 0,
+  rateLimited: 0,
+  dbWrites: 0,
+  latencies: [],
+  latencyIdx: 0,
+  routes: Object.create(null),
+};
+function __aeRecordMetric(method, pathname, status, durMs) {
+  if (pathname === "/_aether/metrics") return;
+  __aeMetrics.httpRequests += 1;
+  if (status >= 400) __aeMetrics.httpErrors += 1;
+  if (__aeMetrics.latencies.length < 512) __aeMetrics.latencies.push(durMs);
+  else {
+    __aeMetrics.latencies[__aeMetrics.latencyIdx] = durMs;
+    __aeMetrics.latencyIdx = (__aeMetrics.latencyIdx + 1) % 512;
+  }
+  const key = `${method} ${pathname}`;
+  __aeMetrics.routes[key] = (__aeMetrics.routes[key] || 0) + 1;
+}
+function __aeMetricsSnapshot() {
+  const ws = __aeWsStats(null);
+  const xs = __aeMetrics.latencies.slice().sort((a, b) => a - b);
+  const avg = xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+  const p95 = xs.length ? xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))] : 0;
+  return {
+    runtime: "aether-v1.1",
+    uptime_seconds: Number(((Date.now() - __aeMetrics.startedAt) / 1000).toFixed(2)),
+    http_requests_total: __aeMetrics.httpRequests,
+    http_errors_total: __aeMetrics.httpErrors,
+    rpc_calls_total: __aeMetrics.rpcCalls,
+    rest_calls_total: __aeMetrics.restCalls,
+    cache_hits_total: __aeMetrics.cacheHits,
+    cache_misses_total: __aeMetrics.cacheMisses,
+    rate_limited_total: __aeMetrics.rateLimited,
+    db_writes_total: __aeMetrics.dbWrites,
+    ws_active_clients: ws.total,
+    sse_active_clients: __aeLiveClients.size,
+    http_duration_ms_avg: Number(avg.toFixed(3)),
+    http_duration_ms_p95: Number(p95.toFixed(3)),
+    routes: __aeMetrics.routes,
+  };
+}
+function __aeMetricsPrometheus() {
+  const s = __aeMetricsSnapshot();
+  return [
+    '# HELP aether_uptime_seconds Process uptime in seconds.',
+    '# TYPE aether_uptime_seconds gauge',
+    `aether_uptime_seconds ${s.uptime_seconds}`,
+    '# HELP aether_http_requests_total Total HTTP requests handled.',
+    '# TYPE aether_http_requests_total counter',
+    `aether_http_requests_total ${s.http_requests_total}`,
+    '# HELP aether_http_errors_total Total HTTP 4xx/5xx responses.',
+    '# TYPE aether_http_errors_total counter',
+    `aether_http_errors_total ${s.http_errors_total}`,
+    '# HELP aether_rpc_calls_total Total typed RPC calls handled.',
+    '# TYPE aether_rpc_calls_total counter',
+    `aether_rpc_calls_total ${s.rpc_calls_total}`,
+    '# HELP aether_rest_calls_total Total declarative REST/Webhook route calls handled.',
+    '# TYPE aether_rest_calls_total counter',
+    `aether_rest_calls_total ${s.rest_calls_total}`,
+    '# HELP aether_cache_hits_total Response cache hits.',
+    '# TYPE aether_cache_hits_total counter',
+    `aether_cache_hits_total ${s.cache_hits_total}`,
+    '# HELP aether_cache_misses_total Response cache misses.',
+    '# TYPE aether_cache_misses_total counter',
+    `aether_cache_misses_total ${s.cache_misses_total}`,
+    '# HELP aether_rate_limited_total Requests rejected with HTTP 429.',
+    '# TYPE aether_rate_limited_total counter',
+    `aether_rate_limited_total ${s.rate_limited_total}`,
+    '# HELP aether_db_writes_total Total committed database write mutations.',
+    '# TYPE aether_db_writes_total counter',
+    `aether_db_writes_total ${s.db_writes_total}`,
+    '# HELP aether_ws_active_clients Currently connected WebSocket clients.',
+    '# TYPE aether_ws_active_clients gauge',
+    `aether_ws_active_clients ${s.ws_active_clients}`,
+    '# HELP aether_sse_active_clients Currently connected Live SSE clients.',
+    '# TYPE aether_sse_active_clients gauge',
+    `aether_sse_active_clients ${s.sse_active_clients}`,
+    '# HELP aether_http_duration_ms_avg Rolling average HTTP duration in milliseconds.',
+    '# TYPE aether_http_duration_ms_avg gauge',
+    `aether_http_duration_ms_avg ${s.http_duration_ms_avg}`,
+    '# HELP aether_http_duration_ms_p95 Rolling 95th percentile HTTP duration in milliseconds.',
+    '# TYPE aether_http_duration_ms_p95 gauge',
+    `aether_http_duration_ms_p95 ${s.http_duration_ms_p95}`,
+    "",
+  ].join("\n");
+}
+
 function sendJson(res, status, payload, extraHeaders = null) {
   const raw = Buffer.from(JSON.stringify(payload), "utf8");
   const useGzip = Boolean(res.__aeAcceptGzip) && raw.length >= 1024;
@@ -1970,6 +2065,7 @@ let __aeLiveSeq = 0;
 if (db && typeof db.__onChange === "function") {
   db.__onChange((models) => {
     __aeDbWriteGen += 1;
+    __aeMetrics.dbWrites += 1;
     __aeCache.clear();
     __aeLiveSeq += 1;
     for (const client of __aeLiveClients) {
@@ -1997,17 +2093,34 @@ function __ae_reqCtx(req, url) {
 
 const __aeHandleHttp = async (req, res) => {
   const __reqStart = Date.now();
+  const __reqHrStart = typeof performance !== "undefined" ? performance.now() : __reqStart;
+  const __reqId = String(req.headers["x-request-id"] || "").trim()
+    || ("ae-" + __reqStart.toString(36) + "-" + Math.random().toString(36).slice(2, 8));
   res.__aeAcceptGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const __origWriteHead = res.writeHead.bind(res);
+  let __metricRecorded = false;
+  res.writeHead = (code, hdrs) => {
+    const dur = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - __reqHrStart);
+    if (!__metricRecorded) {
+      __metricRecorded = true;
+      __aeRecordMetric(req.method || "GET", url.pathname, Number(code) || 200, dur);
+    }
+    const merged = Object.assign({}, hdrs || {});
+    if (!merged["X-Request-Id"]) merged["X-Request-Id"] = __reqId;
+    if (!merged["Server-Timing"]) merged["Server-Timing"] = `app;dur=${dur.toFixed(2)}`;
+    return __origWriteHead(code, merged);
+  };
   if (process.env.AETHER_LOG === "json") {
     res.on("finish", () => {
       const ctx = __ae_reqCtx(req, url);
       console.log(JSON.stringify({
         ts: new Date().toISOString(),
+        request_id: __reqId,
         method: ctx.method,
         path: ctx.path,
         status: res.statusCode,
-        duration_ms: Date.now() - __reqStart,
+        duration_ms: Number(((typeof performance !== "undefined" ? performance.now() : Date.now()) - __reqHrStart).toFixed(2)),
         ip: ctx.ip,
       }));
     });
@@ -2032,7 +2145,7 @@ const __aeHandleHttp = async (req, res) => {
     const wsStats = __aeWsStats(null);
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v1.0",
+      runtime: "aether-v1.1",
       db_driver: db.driver,
       live_clients: __aeLiveClients.size,
       ws_clients: wsStats.total,
@@ -2041,8 +2154,27 @@ const __aeHandleHttp = async (req, res) => {
       jobs: __aetherJobs.length,
       openapi: "/_aether/openapi.json",
       docs: "/_aether/docs",
+      metrics: "/_aether/metrics",
       ws: "/_aether/ws",
     });
+    return;
+  }
+
+  if (url.pathname === "/_aether/metrics" && req.method === "GET") {
+    const wantJson = url.searchParams.get("format") === "json"
+      || String(req.headers["accept"] || "").includes("application/json");
+    if (wantJson) {
+      sendJson(res, 200, __aeMetricsSnapshot(), { "Cache-Control": "no-store" });
+    } else {
+      const text = __aeMetricsPrometheus();
+      res.writeHead(200, {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Content-Length": String(Buffer.byteLength(text)),
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(text);
+    }
     return;
   }
 
@@ -2171,6 +2303,7 @@ const __aeHandleHttp = async (req, res) => {
         const rl = __ae_checkRateLimit(`${reqCtx.ip}:rpc:${rpcKey}`, policy.rateLimit);
         if (rl.headers) Object.assign(extraHdrs, rl.headers);
         if (!rl.ok) {
+          __aeMetrics.rateLimited += 1;
           sendJson(res, 429, { error: "Too Many Requests" }, extraHdrs);
           return;
         }
@@ -2181,6 +2314,8 @@ const __aeHandleHttp = async (req, res) => {
       if (cacheKey) {
         const hit = __ae_cacheGet(cacheKey);
         if (hit) {
+          __aeMetrics.cacheHits += 1;
+          __aeMetrics.rpcCalls += 1;
           extraHdrs["X-Aether-Cache"] = "HIT";
           sendJson(res, hit.status, hit.payload, extraHdrs);
           return;
@@ -2212,9 +2347,11 @@ const __aeHandleHttp = async (req, res) => {
         return;
       }
       const genBefore = __aeDbWriteGen;
+      __aeMetrics.rpcCalls += 1;
       const result = await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[methodName](...args));
       const payload = { result };
       if (cacheKey) {
+        __aeMetrics.cacheMisses += 1;
         __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);
         extraHdrs["X-Aether-Cache"] = "MISS";
       }
@@ -2257,6 +2394,7 @@ const __aeHandleHttp = async (req, res) => {
           const rl = __ae_checkRateLimit(`${reqCtx.ip}:http:${r.method}:${r.path}`, r.rateLimit);
           if (rl.headers) Object.assign(extraHdrs, rl.headers);
           if (!rl.ok) {
+            __aeMetrics.rateLimited += 1;
             sendJson(res, 429, { error: "Too Many Requests" }, extraHdrs);
             return;
           }
@@ -2267,6 +2405,8 @@ const __aeHandleHttp = async (req, res) => {
         if (cacheKey) {
           const hit = __ae_cacheGet(cacheKey);
           if (hit) {
+            __aeMetrics.cacheHits += 1;
+            __aeMetrics.restCalls += 1;
             extraHdrs["X-Aether-Cache"] = "HIT";
             sendJson(res, hit.status, hit.payload, extraHdrs);
             return;
@@ -2293,6 +2433,7 @@ const __aeHandleHttp = async (req, res) => {
           return;
         }
         const genBefore = __aeDbWriteGen;
+        __aeMetrics.restCalls += 1;
         const svc = __aetherServices[r.service];
         const result = await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args));
         let outStatus = 200;
@@ -2320,6 +2461,7 @@ const __aeHandleHttp = async (req, res) => {
           outPayload = result === undefined ? null : result;
         }
         if (cacheKey && outStatus === 200) {
+          __aeMetrics.cacheMisses += 1;
           __ae_cacheSet(cacheKey, outStatus, outPayload, r.cacheTtl, genBefore);
           extraHdrs["X-Aether-Cache"] = "MISS";
         }

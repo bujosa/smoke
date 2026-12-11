@@ -31,7 +31,7 @@ pub fn emit_test_harness(program: &Program) -> String {
     for item in &program.items {
         if let Item::Test(t) = item {
             out.push_str(&format!(
-                "  {{ name: {}, fn: async () => {{\n    db.reset();\n    auth.clear();\n    __ae_env_reset();\n    __ae_fs_reset();\n    __ae_http_reset();\n    __ae_net_test_mode();\n{}  }} }},\n",
+                "  {{ name: {}, fn: async () => {{\n    db.reset();\n    auth.clear();\n    __ae_env_reset();\n    __ae_fs_reset();\n    __ae_http_reset();\n    __ae_net_test_mode();\n    __ae_ai_test_mode();\n{}  }} }},\n",
                 escape_str(&t.name),
                 emit_block_body(&t.body, &ctx, false, "    ")
             ));

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 use crate::analyze_file;
 use crate::ast::Item;
+use crate::bench::{format_bench_json, run_benchmark};
 use crate::codegen::{build_program_with_files, test_runner, BuildTarget};
 use crate::context::build_context_json;
 use crate::diagnostic::diagnostics_to_json_with_map;
@@ -239,6 +240,24 @@ fn tools_manifest() -> Json {
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
+        tool_schema(
+            "aether_bench",
+            "Benchmark Aether compiler pipeline latency (analyze + Server/Web/Mobile/Edge emit in microseconds, KLOC/s) and output bundle/AI-context sizes.",
+            vec![
+                ("file", str_prop("Path to the entry .ae file")),
+                (
+                    "iterations",
+                    Json::obj(vec![
+                        ("type", Json::s("integer")),
+                        (
+                            "description",
+                            Json::s("Number of benchmark iterations (default: 5, max: 200)"),
+                        ),
+                    ]),
+                ),
+            ],
+            vec!["file"],
+        ),
     ])
 }
 
@@ -441,6 +460,16 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             }
             let plan = crate::migrate::build_migration(&res.program);
             Ok(crate::migrate::migration_plan_json(&plan))
+        }
+        "aether_bench" => {
+            let file = req_str(args, "file")?;
+            let iters = args
+                .and_then(|a| a.get("iterations"))
+                .and_then(|v| v.as_i64())
+                .map(|n| n.max(1) as usize)
+                .unwrap_or(5);
+            let report = run_benchmark(file, iters)?;
+            Ok(format_bench_json(&report))
         }
         other => Err(format!("Unknown MCP tool '{}'", other)),
     }

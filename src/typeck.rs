@@ -1498,6 +1498,9 @@ impl TypeChecker {
                     if root == "net" {
                         return self.infer_net_call(field, args, env);
                     }
+                    if root == "ai" {
+                        return self.infer_ai_call(field, args, env);
+                    }
                     if root == "env" {
                         let tys: Vec<Ty> =
                             args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
@@ -1969,6 +1972,88 @@ impl TypeChecker {
         match method {
             "get" | "post" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
             "mock" => Ty::Void,
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn infer_ai_call(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        env: &HashMap<String, Binding>,
+    ) -> Ty {
+        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let mut positional = 0usize;
+        let mut first_pos_arg: Option<&CallArg> = None;
+        for (arg, ty) in args.iter().zip(tys.iter()) {
+            let (expected, label) = match (&arg.name, method) {
+                (Some(n), "complete" | "extract" | "embed") => match n.as_str() {
+                    "system" | "model" => (Ty::Str, format!("option '{}' of 'ai.{}'", n, method)),
+                    "temperature" => (Ty::Float, format!("option 'temperature' of 'ai.{}'", method)),
+                    "max_tokens" | "timeout_ms" => (Ty::Int, format!("option '{}' of 'ai.{}'", n, method)),
+                    _ => continue,
+                },
+                (Some(_), _) => continue,
+                (None, _) => {
+                    positional += 1;
+                    if positional == 1 {
+                        first_pos_arg = Some(arg);
+                    }
+                    match (method, positional) {
+                        ("complete", 1) => (Ty::Str, "prompt of 'ai.complete'".to_string()),
+                        ("extract", 1) => (Ty::Str, "model name of 'ai.extract'".to_string()),
+                        ("extract", 2) => (Ty::Str, "prompt of 'ai.extract'".to_string()),
+                        ("embed", 1) => (Ty::Str, "text of 'ai.embed'".to_string()),
+                        ("cosine", 1) | ("cosine", 2) => (
+                            Ty::List(Box::new(Ty::Float)),
+                            format!("vector {} of 'ai.cosine'", positional),
+                        ),
+                        ("mock", 1) => (Ty::Str, "pattern of 'ai.mock'".to_string()),
+                        ("mock", 2) => (Ty::Str, "response of 'ai.mock'".to_string()),
+                        _ => continue,
+                    }
+                }
+            };
+            self.expect_type(&expected, ty, arg.value.span, &label);
+        }
+        match method {
+            "complete" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+            "embed" => Ty::Result(Box::new(Ty::List(Box::new(Ty::Float))), Box::new(Ty::Str)),
+            "cosine" => Ty::Float,
+            "mock" => Ty::Void,
+            "extract" => {
+                let target = match first_pos_arg.map(|a| &a.value.kind) {
+                    Some(ExprKind::Str(name)) => {
+                        if self.models.contains_key(name) {
+                            Ty::Model(name.clone())
+                        } else {
+                            let candidates: Vec<String> = self.models.keys().cloned().collect();
+                            let span = first_pos_arg.unwrap().value.span;
+                            let mut diag = Diagnostic::error(
+                                "E0115",
+                                "type",
+                                format!("Unknown model '{}' in 'ai.extract'", name),
+                                span,
+                            );
+                            if let Some(best) = closest_match(name, &candidates) {
+                                let repl = format!("\"{}\"", best);
+                                diag = diag
+                                    .with_hint(format!("Did you mean model '{}'?", best))
+                                    .with_fix(format!("Replace with {}", repl), span, repl);
+                            } else if !candidates.is_empty() {
+                                diag = diag.with_hint(format!(
+                                    "Declared models: {}.",
+                                    candidates.join(", ")
+                                ));
+                            }
+                            self.diagnostics.push(diag);
+                            Ty::Unknown
+                        }
+                    }
+                    _ => Ty::Unknown,
+                };
+                Ty::Result(Box::new(target), Box::new(Ty::Str))
+            }
             _ => Ty::Unknown,
         }
     }

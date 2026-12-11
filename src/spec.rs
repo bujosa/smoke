@@ -1,8 +1,8 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.0 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.1 — AI-Agent Quick Reference
 
-Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/Bun HTTP REST/Webhooks + Bidirectional RFC 6455 WebSockets + OpenAPI 3.1 + `/_aether/docs` + Rate Limit + Cache + Gzip/ETag + Typed RPC + Cron Jobs + Live SSE + Relational SQLite FKs + Auth), Reactive Web (DOM + Router + Optimistic UI), Mobile (React Native / Expo), and Web-Standard Edge Workers (`--target edge`).
+Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/Bun HTTP REST/Webhooks + Native AI/LLM `ai.*` + Bidirectional RFC 6455 WebSockets + Prometheus `/_aether/metrics` + `Server-Timing` + OpenAPI 3.1 + `/_aether/docs` + Rate Limit + Cache + Gzip/ETag + Typed RPC + Cron Jobs + Live SSE + Relational SQLite FKs + Auth), Reactive Web (DOM + SSR/SEO shell + Router + Optimistic UI), Mobile (React Native / Expo), and Web-Standard Edge Workers (`--target edge`).
 
 ## Core Rules
 1. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`.
@@ -16,7 +16,7 @@ Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/
    - `List<T>`: `.len()`, `.is_empty()`, `.first()->Option`, `.last()->Option`, `.find(f)->Option`, `.contains(x)`, `.push(x)`, `.filter(f)`, `.map(f)`, `.flat_map(f)`, `.reduce(init, f)`, `.sum()`, `.unique()`, `.any(f)`, `.all(f)`, `.sorted(f)`, `.take(n)`, `.skip(n)`, `.reverse()`, `.join(sep)`
    - `Int`/`Float`/`Bool`: `.to_string()` | `Option`/`Result`: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap()`, `.unwrap_or(def)`, `.ok_or(msg)`
 8. Explicit effects `uses [...]` (static boundaries `E0301`/`E0302`):
-   - Server-only: `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `auth.user`, `auth.admin`
+   - Server-only: `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `ai`, `auth.user`, `auth.admin`
    - Client-only: `ui`, `storage.local` | Mobile-only: `device.camera|gps|haptics|push|biometrics` | Universal: `net`, `time`, `rand`, `log`
 
 ## Declarations
@@ -37,6 +37,8 @@ Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/
 - `net` (`net`): `net.get(url [, headers, auth, timeout_ms])`, `net.post(url, body [, headers, auth, timeout_ms])`, `net.mock(pat, status, body)` (test-only).
 - `json`: `json.encode(x)`, `json.decode("M", text)->Result<M, String>`.
 - `realtime` (`uses [net]`, Server/Web/Mobile): `realtime.publish(channel, payload)->Bool`, `realtime.presence(channel)->Int`; WebSocket endpoint `GET /_aether/ws?channel=<name>` + `on_channel "room" (msg: String) {}`.
+- `ai` (`uses [ai]`, Server/Edge): `ai.complete(prompt [, system, model, temperature, max_tokens])->Result<String,String>`, `ai.extract("Model", prompt [, system, model, temperature])->Result<Model,String>` (compile-time schema + `where` validation), `ai.embed(text [, model])->Result<List<Float>,String>`, `ai.cosine(a, b)->Float` (pure universal), `ai.mock(pattern, response)` (test-only).
+- Observability: automatic `X-Request-Id`, `Server-Timing: app;dur=...`, and `GET /_aether/metrics` (Prometheus text or `?format=json`).
 - Universal: `len`, `uid()`, `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `time.wait(ms)`, `time.now()`, `time.iso()`, `rand.int(a, b)`, `rand.float()`, `rand.bool()`, `rand.uuid()`, `rand.pick(xs)`, `log.info/warn/error`.
 
 ## UI Primitives & Tokens
@@ -46,5 +48,5 @@ Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/
 - Client helpers: `ui.navigate`, `ui.back`, `ui.copy`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
 ## CLI & MCP
-`aether new [--template fullstack|api|minimal|package]` · `add <pkg> --path|--git` · `install` · `pkg audit|pack` · `migrate [--out]` · `context [--json]` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all [--minify]` · `lsp` · `mcp` (12 tools)
+`aether new [--template fullstack|api|minimal|package]` · `add <pkg> --path|--git` · `install` · `pkg audit|pack` · `migrate [--out]` · `bench [--iterations N] [--json]` · `context [--json]` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all|edge [--minify]` · `lsp` · `mcp` (13 tools)
 "##;

@@ -366,7 +366,7 @@ fn f() -> List<Book> uses [db.read] { db.children("Book", "no_such_col", "1") }
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .unwrap();
-    assert_eq!(tools.len(), 12, "expected 12 MCP tools, got {}", tools.len());
+    assert!(tools.len() >= 12, "expected at least 12 MCP tools, got {}", tools.len());
     assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_pkg_audit")));
     assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_migrate")));
 

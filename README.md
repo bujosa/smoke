@@ -4,9 +4,9 @@
 
 **An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-*`.ae` modules & packages → Backend (HTTP REST/Webhooks + RFC 6455 WebSockets + OpenAPI 3.1 + Cache/RateLimit + Gzip/ETag + Cron + Live SSE + SQLite FKs + Auth) · Reactive Web (DOM + Optimistic UI) · Mobile (React Native / Expo) · Edge Workers (`--target edge`)*
+*`.ae` modules & packages → Backend (HTTP REST/Webhooks + Native AI/LLM `ai.*` + RFC 6455 WebSockets + Prometheus `/_aether/metrics` + OpenAPI 3.1 + Cache/RateLimit + Gzip/ETag + Cron + Live SSE + SQLite FKs + Auth) · Reactive Web (DOM + SSR/SEO + Optimistic UI) · Mobile (React Native / Expo) · Edge Workers (`--target edge`)*
 
-[![Version](https://img.shields.io/badge/version-1.0.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-1.1.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile%20%7C%20Edge-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,7 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Native AI Stdlib, Telemetry, SSR/SEO & Bench (`v1.1`)** | Server-only **`uses [ai]`** capability (`ai.complete`, compile-time schema-validated **`ai.extract("Model", ...)`** enforcing `where` invariants, `ai.embed`, pure universal **`ai.cosine`**, deterministic offline `ai.mock` across OpenAI/Anthropic/Gemini/Ollama), automatic **`X-Request-Id`**, **`Server-Timing`**, and **`GET /_aether/metrics`** (Prometheus 0.0.4 + JSON) on Server & Edge, compiled Web SEO/OpenGraph/SVG favicon/zero-FOUC SSR shell, plus **`aether bench`** CLI & **13th MCP tool (`aether_bench`)**. |
 | **Optimistic UI, WebSockets & Edge Workers (`v1.0`)** | Declarative `optimistic { ... }` view blocks with automatic state rollback on `Err` (`E0310`), zero-dep **bidirectional RFC 6455 WebSockets** & presence rooms (`on_channel "room" (msg) {}`, `realtime.publish`/`presence`, `GET /_aether/ws`) on both Bun & Node 24, **Web-Standard Edge Worker target (`--target edge` → `worker.mjs` + `wrangler.toml`, 0 `node:*` imports)**, installable `.vsix` packager (`scripts/pack-vsix.sh`), and `install.sh`. |
 | **Capability-Sandboxed Package System (`v0.10`)** | Share & reuse `.ae` packages via `aether new --template package`, `aether add <pkg> --path\|--git`, `aether install`, `aether.lock` (SHA-256), `aether pkg audit\|pack`, bare imports (`import "pkg"`, `import { X } from "pkg"`), and **compile-time capability sandboxing (`E0309`)** enforcing `aether.json` `"permissions"` (zero `postinstall` scripts!). |
 | **Relational Preloads & SQL Migrations (`v0.10`)** | Typed `@ref` traversal helpers (`db.children("Child", "fk", id)` & `db.parent("Parent", fk_id)`) plus deterministic, topologically ordered SQLite DDL migrations via `aether migrate <file.ae> [--out migrations/]` (SHA-256 schema fingerprint) and MCP `aether_migrate` / `aether_pkg_audit` (**12 MCP tools**). |

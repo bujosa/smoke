@@ -115,6 +115,7 @@ const KNOWN_EFFECTS: &[&str] = &[
     "fs.write",
     "env",
     "secrets",
+    "ai",
     "auth.user",
     "auth.admin",
     "net",
@@ -133,8 +134,11 @@ const KNOWN_EFFECTS: &[&str] = &[
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
     "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime",
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime", "ai",
 ];
+
+const AI_COMPLETE_OPTIONS: &[&str] = &["system", "model", "temperature", "max_tokens", "timeout_ms"];
+const AI_EMBED_OPTIONS: &[&str] = &["model", "timeout_ms"];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
@@ -279,6 +283,7 @@ pub fn effect_realm(eff: &str) -> EffectRealm {
         || eff.starts_with("fs.")
         || eff == "env"
         || eff == "secrets"
+        || eff == "ai"
         || eff.starts_with("auth.")
         || eff.starts_with("server.")
     {
@@ -3246,6 +3251,10 @@ impl<'a> Checker<'a> {
                         self.check_net_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
+                    if root == "ai" && !scope.contains("ai") {
+                        self.check_ai_call(field, callee, args, call_span, ctx, effects);
+                        return;
+                    }
                     if root == "fs" {
                         let valid_fs = &["read_text", "write_text", "exists", "delete"];
                         if !valid_fs.contains(&field.as_str()) {
@@ -3762,6 +3771,12 @@ impl<'a> Checker<'a> {
                 }
                 if root == "net" && (field == "get" || field == "post") {
                     return Some((format!("net.{}", field), false));
+                }
+                if root == "realtime" && (field == "publish" || field == "presence") {
+                    return Some((format!("realtime.{}", field), false));
+                }
+                if root == "ai" && matches!(field.as_str(), "complete" | "extract" | "embed") {
+                    return Some((format!("ai.{}", field), false));
                 }
                 if self.services.contains_key(root) {
                     let key = format!("{}.{}", root, field);
@@ -4365,6 +4380,116 @@ impl<'a> Checker<'a> {
                     other,
                     &["get", "require", "set"],
                     &[("read", "get"), ("var", "get"), ("must", "require"), ("expect", "require")],
+                    callee,
+                );
+            }
+        }
+    }
+
+    fn check_ai_call(
+        &mut self,
+        method: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+        ctx: ContextKind,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        match method {
+            "complete" | "extract" | "embed" => {
+                effects.entry("ai".to_string()).or_insert(call_span);
+                let api = format!("ai.{}", method);
+                let positional: Vec<&CallArg> =
+                    args.iter().filter(|a| a.name.is_none()).collect();
+                let expected = if method == "extract" { 2 } else { 1 };
+                if positional.len() != expected {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!(
+                                "'{}' expects {} positional argument(s), got {}",
+                                api,
+                                expected,
+                                positional.len()
+                            ),
+                            call_span,
+                        )
+                        .with_hint(match method {
+                            "extract" => "Write: ai.extract(\"ModelName\", prompt) or ai.extract(\"ModelName\", prompt, model: \"gpt-4o-mini\").",
+                            "embed" => "Write: ai.embed(text) or ai.embed(text, model: \"text-embedding-3-small\").",
+                            _ => "Write: ai.complete(prompt) or ai.complete(prompt, system: \"...\", model: \"...\").",
+                        }),
+                    );
+                }
+                if method == "extract" {
+                    if let Some(first) = positional.first() {
+                        if !matches!(first.value.kind, ExprKind::Str(_)) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0119",
+                                    "type",
+                                    "'ai.extract' requires a string literal model name as its first argument",
+                                    first.value.span,
+                                )
+                                .with_hint("Write: ai.extract(\"Model\", prompt) — the target model schema is validated at compile time."),
+                            );
+                        }
+                    }
+                }
+                let allowed_opts = if method == "embed" {
+                    AI_EMBED_OPTIONS
+                } else {
+                    AI_COMPLETE_OPTIONS
+                };
+                let valid: Vec<String> = allowed_opts.iter().map(|s| s.to_string()).collect();
+                for arg in args {
+                    if let Some(n) = &arg.name {
+                        if !allowed_opts.contains(&n.as_str()) {
+                            let nspan = arg.name_span.unwrap_or(arg.span);
+                            let mut diag = Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!("'{}' has no option '{}'", api, n),
+                                nspan,
+                            );
+                            if let Some(best) = closest_match(n, &valid) {
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", best))
+                                    .with_fix(format!("Replace with '{}'", best), nspan, best);
+                            } else {
+                                diag = diag
+                                    .with_hint(format!("Supported options: {}.", valid.join(", ")));
+                            }
+                            self.diagnostics.push(diag);
+                        }
+                    }
+                }
+            }
+            "cosine" => {
+                // Pure vector similarity math — no capability effect needed
+                self.expect_arg_count("ai.cosine", 2, args, call_span);
+            }
+            "mock" => {
+                self.test_only("ai.mock", ctx, call_span);
+                self.expect_arg_count("ai.mock", 2, args, call_span);
+            }
+            other => {
+                effects.entry("ai".to_string()).or_insert(call_span);
+                self.unknown_capability_method(
+                    "ai",
+                    other,
+                    &["complete", "extract", "embed", "cosine", "mock"],
+                    &[
+                        ("chat", "complete"),
+                        ("generate", "complete"),
+                        ("prompt", "complete"),
+                        ("ask", "complete"),
+                        ("parse", "extract"),
+                        ("structured", "extract"),
+                        ("embedding", "embed"),
+                        ("similarity", "cosine"),
+                    ],
                     callee,
                 );
             }

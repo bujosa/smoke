@@ -2,7 +2,7 @@
   "name": "aether-lang",
   "displayName": "Aether (.ae)",
   "description": "Syntax highlighting and zero-dependency Language Server Protocol (LSP) for Aether (.ae) full-stack language.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "aether-lang",
   "engines": {
     "vscode": "^1.80.0"

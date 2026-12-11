@@ -342,6 +342,7 @@ const db = (() => {
 const EDGE_FETCH_HANDLER_JS: &str = r##"
 const __aeEdgeCache = new Map();
 const __aeEdgeRates = new Map();
+const __aeEdgeMetrics = { startedAt: Date.now(), requests: 0, errors: 0, rpcCalls: 0, restCalls: 0, cacheHits: 0, cacheMisses: 0, rateLimited: 0 };
 db.__onChange(() => { __aeEdgeCache.clear(); });
 
 function __aeEdgeJson(status, data, extra = {}) {
@@ -355,6 +356,18 @@ function __aeEdgeJson(status, data, extra = {}) {
       ...extra,
     },
   });
+}
+
+function __aeEdgeFinish(resp, reqId, t0, pathname) {
+  const dur = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0);
+  if (pathname !== "/_aether/metrics") {
+    __aeEdgeMetrics.requests += 1;
+    if (resp.status >= 400) __aeEdgeMetrics.errors += 1;
+  }
+  const hdrs = new Headers(resp.headers);
+  if (!hdrs.has("X-Request-Id")) hdrs.set("X-Request-Id", reqId);
+  if (!hdrs.has("Server-Timing")) hdrs.set("Server-Timing", `app;dur=${dur.toFixed(2)}`);
+  return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: hdrs });
 }
 
 function __ae_parseScalar(raw, tyName, paramName) {
@@ -392,10 +405,14 @@ function __aeEdgeMatchRoute(routePath, pathname) {
 
 export default {
   async fetch(request, cfEnv = {}, _ctx = null) {
+    const __t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     __aeEdgeEnv = cfEnv || {};
+    globalThis.__aeEdgeEnv = __aeEdgeEnv;
     const url = new URL(request.url);
     const headers = {};
     request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+    const __reqId = (headers["x-request-id"] || "").trim()
+      || ("ae-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8));
     const ip = headers["cf-connecting-ip"] || headers["x-forwarded-for"] || "edge";
     __aeEdgeReqCtx = { headers, method: request.method, path: url.pathname, ip };
     __aeEdgeAuthUser = null;
@@ -405,45 +422,80 @@ export default {
       if (verified && verified._tag === "Some") __aeEdgeAuthUser = verified.value;
     }
 
+    const done = (r) => __aeEdgeFinish(r, __reqId, __t0, url.pathname);
+
     if (request.method === "OPTIONS") {
-      return new Response(null, {
+      return done(new Response(null, {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Headers": "Content-Type, Authorization",
           "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         },
-      });
+      }));
     }
 
     if (url.pathname === "/_aether/health") {
-      return __aeEdgeJson(200, {
+      return done(__aeEdgeJson(200, {
         ok: true,
-        runtime: "aether-v1.0-edge",
+        runtime: "aether-v1.1-edge",
         db_driver: db.driver,
         services: Object.keys(__aetherServices),
         http_routes: __aetherHttpRoutes.length,
         openapi: "/_aether/openapi.json",
         docs: "/_aether/docs",
-      });
+        metrics: "/_aether/metrics",
+      }));
+    }
+
+    if (url.pathname === "/_aether/metrics" && request.method === "GET") {
+      const snap = {
+        runtime: "aether-v1.1-edge",
+        uptime_seconds: Number(((Date.now() - __aeEdgeMetrics.startedAt) / 1000).toFixed(2)),
+        http_requests_total: __aeEdgeMetrics.requests,
+        http_errors_total: __aeEdgeMetrics.errors,
+        rpc_calls_total: __aeEdgeMetrics.rpcCalls,
+        rest_calls_total: __aeEdgeMetrics.restCalls,
+        cache_hits_total: __aeEdgeMetrics.cacheHits,
+        cache_misses_total: __aeEdgeMetrics.cacheMisses,
+        rate_limited_total: __aeEdgeMetrics.rateLimited,
+      };
+      if (url.searchParams.get("format") === "json" || (headers["accept"] || "").includes("application/json")) {
+        return done(__aeEdgeJson(200, snap, { "Cache-Control": "no-store" }));
+      }
+      const prom = [
+        `aether_uptime_seconds ${snap.uptime_seconds}`,
+        `aether_http_requests_total ${snap.http_requests_total}`,
+        `aether_http_errors_total ${snap.http_errors_total}`,
+        `aether_rpc_calls_total ${snap.rpc_calls_total}`,
+        `aether_rest_calls_total ${snap.rest_calls_total}`,
+        `aether_cache_hits_total ${snap.cache_hits_total}`,
+        `aether_cache_misses_total ${snap.cache_misses_total}`,
+        `aether_rate_limited_total ${snap.rate_limited_total}`,
+        "",
+      ].join("\n");
+      return done(new Response(prom, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" },
+      }));
     }
 
     if (url.pathname === "/_aether/openapi.json") {
-      return new Response(__aetherOpenApiJson, {
+      return done(new Response(__aetherOpenApiJson, {
         status: 200,
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Access-Control-Allow-Origin": "*",
           "Cache-Control": "public, max-age=300",
         },
-      });
+      }));
     }
 
     if (url.pathname === "/_aether/docs") {
-      return new Response(__aetherDocsHtml, {
+      return done(new Response(__aetherDocsHtml, {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
+      }));
     }
 
     // Declarative HTTP REST / Webhook routes
@@ -457,7 +509,8 @@ export default {
         const key = `${ip}:${r.method}:${r.path}`;
         const bucket = (__aeEdgeRates.get(key) || []).filter((ts) => now - ts < 60000);
         if (bucket.length >= r.rateLimit) {
-          return __aeEdgeJson(429, { error: "Too Many Requests" }, { "Retry-After": "60" });
+          __aeEdgeMetrics.rateLimited += 1;
+          return done(__aeEdgeJson(429, { error: "Too Many Requests" }, { "Retry-After": "60" }));
         }
         bucket.push(now);
         __aeEdgeRates.set(key, bucket);
@@ -468,7 +521,9 @@ export default {
       if (r.method === "GET" && r.cacheTtl > 0) {
         const hit = __aeEdgeCache.get(cacheKey);
         if (hit && hit.exp > Date.now()) {
-          return __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" });
+          __aeEdgeMetrics.cacheHits += 1;
+          __aeEdgeMetrics.restCalls += 1;
+          return done(__aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" }));
         }
         extraHdrs["X-Aether-Cache"] = "MISS";
       }
@@ -480,47 +535,51 @@ export default {
         let parsedJson = null;
         if (rawBody && !r.rawBodyOnly) { try { parsedJson = JSON.parse(rawBody); } catch (_) {} }
         const callArgs = r.extract(pathParams, url, rawBody, parsedJson);
+        __aeEdgeMetrics.restCalls += 1;
         const out = await svc[r.fnName](...callArgs);
         if (out && typeof out === "object" && out._tag === "Ok") {
           if (r.method === "GET" && r.cacheTtl > 0) {
+            __aeEdgeMetrics.cacheMisses += 1;
             __aeEdgeCache.set(cacheKey, { status: 200, body: out.value, exp: Date.now() + r.cacheTtl * 1000 });
           }
-          return __aeEdgeJson(200, out.value, extraHdrs);
+          return done(__aeEdgeJson(200, out.value, extraHdrs));
         }
         if (out && typeof out === "object" && out._tag === "Err") {
           const msg = String(out.error || "Bad Request");
           const code = /not found|no encontrad/i.test(msg) ? 404 : 400;
-          return __aeEdgeJson(code, { error: msg }, extraHdrs);
+          return done(__aeEdgeJson(code, { error: msg }, extraHdrs));
         }
         if (r.method === "GET" && r.cacheTtl > 0) {
+          __aeEdgeMetrics.cacheMisses += 1;
           __aeEdgeCache.set(cacheKey, { status: 200, body: out, exp: Date.now() + r.cacheTtl * 1000 });
         }
-        return __aeEdgeJson(200, out, extraHdrs);
+        return done(__aeEdgeJson(200, out, extraHdrs));
       } catch (e) {
         const code = (e && e.__aeHttpStatus) || 500;
-        return __aeEdgeJson(code, { error: String(e && e.message ? e.message : e) }, extraHdrs);
+        return done(__aeEdgeJson(code, { error: String(e && e.message ? e.message : e) }, extraHdrs));
       }
     }
 
     // Typed RPC: POST /_aether/rpc/<Service>/<method>
     if (url.pathname.startsWith("/_aether/rpc/")) {
-      if (request.method !== "POST") return __aeEdgeJson(405, { error: "Method Not Allowed" });
+      if (request.method !== "POST") return done(__aeEdgeJson(405, { error: "Method Not Allowed" }));
       const parts = url.pathname.slice("/_aether/rpc/".length).split("/");
       const svc = __aetherServices[parts[0]];
       const fn = svc && svc[parts[1]];
-      if (typeof fn !== "function") return __aeEdgeJson(404, { error: "RPC method not found" });
+      if (typeof fn !== "function") return done(__aeEdgeJson(404, { error: "RPC method not found" }));
       try {
         const parsed = await request.json();
         const args = Array.isArray(parsed && parsed.args) ? parsed.args : [];
+        __aeEdgeMetrics.rpcCalls += 1;
         const result = await fn(...args);
-        return __aeEdgeJson(200, { result });
+        return done(__aeEdgeJson(200, { result }));
       } catch (e) {
         const code = (e && e.__aeHttpStatus) || 400;
-        return __aeEdgeJson(code, { error: String(e && e.message ? e.message : e) });
+        return done(__aeEdgeJson(code, { error: String(e && e.message ? e.message : e) }));
       }
     }
 
-    return __aeEdgeJson(404, { error: "Not Found" });
+    return done(__aeEdgeJson(404, { error: "Not Found" }));
   },
 };
 "##;

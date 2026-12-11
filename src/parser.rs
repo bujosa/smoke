@@ -77,6 +77,25 @@ impl Parser {
         }
     }
 
+    /// Accepts an identifier or contextual keyword when used as a `name: value` argument/prop label.
+    fn peek_named_label(&self) -> Option<String> {
+        match self.peek_kind() {
+            TokenKind::Ident(s) => Some(s.clone()),
+            TokenKind::Model => Some("model".to_string()),
+            TokenKind::State => Some("state".to_string()),
+            TokenKind::Route => Some("route".to_string()),
+            TokenKind::View => Some("view".to_string()),
+            TokenKind::Service => Some("service".to_string()),
+            TokenKind::Test => Some("test".to_string()),
+            TokenKind::Enum => Some("enum".to_string()),
+            TokenKind::Derived => Some("derived".to_string()),
+            TokenKind::Render => Some("render".to_string()),
+            TokenKind::Where => Some("where".to_string()),
+            TokenKind::Import => Some("import".to_string()),
+            _ => None,
+        }
+    }
+
     fn expect_ident(&mut self, label: &str) -> Option<(String, Span)> {
         match self.peek_kind().clone() {
             TokenKind::Ident(s) => {
@@ -1480,10 +1499,11 @@ impl Parser {
                 if self.eat(&TokenKind::LParen).is_some() {
                     while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
                         let pstart = self.peek().span;
-                        let is_named = matches!(self.peek_kind(), TokenKind::Ident(_))
+                        let is_named = self.peek_named_label().is_some()
                             && matches!(self.peek_nth(1).kind, TokenKind::Colon);
                         let (name, name_span) = if is_named {
-                            let (n, ns) = self.expect_ident("prop name")?;
+                            let n = self.peek_named_label().unwrap();
+                            let ns = self.advance().span;
                             self.expect(&TokenKind::Colon, "':'")?;
                             (Some(n), Some(ns))
                         } else {
@@ -1746,10 +1766,11 @@ impl Parser {
                 let mut args = Vec::new();
                 while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
                     let astart = self.peek().span;
-                    let is_named = matches!(self.peek_kind(), TokenKind::Ident(_))
+                    let is_named = self.peek_named_label().is_some()
                         && matches!(self.peek_nth(1).kind, TokenKind::Colon);
                     let (name, name_span) = if is_named {
-                        let (n, ns) = self.expect_ident("argument name")?;
+                        let n = self.peek_named_label().unwrap();
+                        let ns = self.advance().span;
                         self.expect(&TokenKind::Colon, "':'")?;
                         (Some(n), Some(ns))
                     } else {
