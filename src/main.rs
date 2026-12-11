@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process;
 use std::time::Instant;
 
-use aether::{analyze_file, codegen::{build_program_with_files, test_runner, BuildTarget}};
+use aether::{analyze_file, codegen::{build_program_with_options, test_runner, BuildOptions, BuildTarget}};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
@@ -44,7 +44,7 @@ fn main() {
         "lsp" => run_lsp_stdio(),
         "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.8.0");
+            println!("aether 0.8.1");
             0
         }
         other => {
@@ -58,7 +58,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.8.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.8.1 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -68,7 +68,7 @@ USAGE:
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
   aether openapi <file.ae> [--out openapi.json]               Generate OpenAPI 3.1.0 JSON schema for all REST & RPC routes
   aether doctor  [--json]                                     Check local Bun/Node/SQLite runtime readiness
-  aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--json]
+  aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--minify] [--json]
                                                               Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
   aether dev     <file.ae> [--port 3000]                      Live-reloading full-stack dev server (watch + SSE HMR)
@@ -229,6 +229,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     };
     let json_mode = has_flag(args, "--json");
+    let minify = has_flag(args, "--minify");
     let out_dir = PathBuf::from(get_opt(args, "--out").unwrap_or_else(|| "dist".to_string()));
     let target = match get_opt(args, "--target")
         .unwrap_or_else(|| "all".to_string())
@@ -263,7 +264,13 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     }
 
-    match build_program_with_files(&res.program, &res.files, target, &out_dir) {
+    match build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        target,
+        &out_dir,
+        BuildOptions { minify },
+    ) {
         Ok(artifacts) => {
             let ms = start.elapsed().as_millis();
             if json_mode {

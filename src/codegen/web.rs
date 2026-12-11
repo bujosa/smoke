@@ -42,6 +42,32 @@ pub fn emit_web(program: &Program) -> WebBundle {
     WebBundle { html, js, css }
 }
 
+fn collect_child_view_tags(nodes: &[UiNode], all_views: &HashSet<String>, out: &mut HashSet<String>) {
+    for node in nodes {
+        match node {
+            UiNode::Element { tag, children, .. } => {
+                if all_views.contains(tag) {
+                    out.insert(tag.clone());
+                }
+                collect_child_view_tags(children, all_views, out);
+            }
+            UiNode::If { then_nodes, else_nodes, .. }
+            | UiNode::IfLet { then_nodes, else_nodes, .. } => {
+                collect_child_view_tags(then_nodes, all_views, out);
+                collect_child_view_tags(else_nodes, all_views, out);
+            }
+            UiNode::Match { arms, .. } => {
+                for arm in arms {
+                    collect_child_view_tags(&arm.body, all_views, out);
+                }
+            }
+            UiNode::For { body, .. } => {
+                collect_child_view_tags(body, all_views, out);
+            }
+        }
+    }
+}
+
 fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
     let mut base_ctx = EmitCtx::from_program(program);
     base_ctx.async_service_calls = true;
@@ -87,11 +113,16 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         }
     }
 
-    // Emit reusable component views (stateless or stateful) before mounted route views
+    // Only emit __view_<V> for views actually rendered as child components (avoids duplicating mounted route views!)
+    let mut referenced_children = HashSet::new();
     for item in &program.items {
         if let Item::View(v) = item {
-            let is_single_root = !multi_route && root_view.map_or(false, |rv| rv.name == v.name);
-            if !is_single_root {
+            collect_child_view_tags(&v.render, &base_ctx.views, &mut referenced_children);
+        }
+    }
+    for item in &program.items {
+        if let Item::View(v) = item {
+            if referenced_children.contains(&v.name) {
                 out.push_str(&emit_component_web(v, &base_ctx));
                 out.push('\n');
             }

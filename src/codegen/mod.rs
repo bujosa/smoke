@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod js_expr;
+pub mod minify;
 pub mod mobile;
 pub mod test_runner;
 pub mod web;
@@ -54,12 +55,17 @@ pub struct BuildArtifact {
     pub path: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BuildOptions {
+    pub minify: bool,
+}
+
 pub fn build_program(
     program: &Program,
     target: BuildTarget,
     out_dir: &Path,
 ) -> Result<Vec<BuildArtifact>, String> {
-    build_program_inner(program, None, target, out_dir)
+    build_program_inner(program, None, target, out_dir, BuildOptions::default())
 }
 
 /// Same as [`build_program`], but also uses the project `FileMap` to locate `extern fn` host
@@ -71,7 +77,17 @@ pub fn build_program_with_files(
     target: BuildTarget,
     out_dir: &Path,
 ) -> Result<Vec<BuildArtifact>, String> {
-    build_program_inner(program, Some(files), target, out_dir)
+    build_program_inner(program, Some(files), target, out_dir, BuildOptions::default())
+}
+
+pub fn build_program_with_options(
+    program: &Program,
+    files: Option<&FileMap>,
+    target: BuildTarget,
+    out_dir: &Path,
+    options: BuildOptions,
+) -> Result<Vec<BuildArtifact>, String> {
+    build_program_inner(program, files, target, out_dir, options)
 }
 
 fn build_program_inner(
@@ -79,6 +95,7 @@ fn build_program_inner(
     files: Option<&FileMap>,
     target: BuildTarget,
     out_dir: &Path,
+    options: BuildOptions,
 ) -> Result<Vec<BuildArtifact>, String> {
     let mut artifacts = Vec::new();
 
@@ -86,7 +103,10 @@ fn build_program_inner(
         let server_dir = out_dir.join("server");
         fs::create_dir_all(&server_dir).map_err(|e| e.to_string())?;
         let server_path = server_dir.join("server.mjs");
-        let code = backend::emit_server(program);
+        let mut code = backend::emit_server(program);
+        if options.minify {
+            code = minify::minify_js(&code);
+        }
         fs::write(&server_path, code).map_err(|e| e.to_string())?;
         artifacts.push(BuildArtifact {
             target: "server".to_string(),
@@ -102,9 +122,19 @@ fn build_program_inner(
         let html_path = web_dir.join("index.html");
         let js_path = web_dir.join("app.js");
         let css_path = web_dir.join("styles.css");
+        let js_out = if options.minify {
+            minify::minify_js(&bundle.js)
+        } else {
+            bundle.js
+        };
+        let css_out = if options.minify {
+            minify::minify_css(&bundle.css)
+        } else {
+            bundle.css
+        };
         fs::write(&html_path, bundle.html).map_err(|e| e.to_string())?;
-        fs::write(&js_path, bundle.js).map_err(|e| e.to_string())?;
-        fs::write(&css_path, bundle.css).map_err(|e| e.to_string())?;
+        fs::write(&js_path, js_out).map_err(|e| e.to_string())?;
+        fs::write(&css_path, css_out).map_err(|e| e.to_string())?;
         artifacts.push(BuildArtifact {
             target: "web".to_string(),
             path: html_path,
@@ -124,7 +154,10 @@ fn build_program_inner(
         let mobile_dir = out_dir.join("mobile");
         fs::create_dir_all(&mobile_dir).map_err(|e| e.to_string())?;
         let app_path = mobile_dir.join("App.tsx");
-        let code = mobile::emit_mobile(program);
+        let mut code = mobile::emit_mobile(program);
+        if options.minify {
+            code = minify::minify_js(&code);
+        }
         fs::write(&app_path, code).map_err(|e| e.to_string())?;
         let pkg_path = mobile_dir.join("package.json");
         fs::write(&pkg_path, mobile::emit_mobile_package_json(program))

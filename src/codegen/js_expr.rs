@@ -738,6 +738,261 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
+fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::Ident(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Template(parts) => {
+            for p in parts {
+                if let TemplatePart::Expr(e) = p {
+                    collect_refs_in_expr(e, out);
+                }
+            }
+        }
+        ExprKind::List(items) => {
+            for e in items {
+                collect_refs_in_expr(e, out);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_refs_in_expr(k, out);
+                collect_refs_in_expr(v, out);
+            }
+        }
+        ExprKind::Unary { expr: e, .. } | ExprKind::Try(e) => collect_refs_in_expr(e, out),
+        ExprKind::Binary { left, right, .. } => {
+            collect_refs_in_expr(left, out);
+            collect_refs_in_expr(right, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_refs_in_expr(callee, out);
+            for a in args {
+                collect_refs_in_expr(&a.value, out);
+            }
+        }
+        ExprKind::Field { object, .. } => collect_refs_in_expr(object, out),
+        ExprKind::Index { object, index } => {
+            collect_refs_in_expr(object, out);
+            collect_refs_in_expr(index, out);
+        }
+        ExprKind::Lambda { body, .. } => collect_refs_in_expr(body, out),
+        ExprKind::Block(blk) => collect_refs_in_block(blk, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            collect_refs_in_expr(cond, out);
+            collect_refs_in_block(then_block, out);
+            if let Some(eb) = else_block {
+                collect_refs_in_block(eb, out);
+            }
+        }
+        ExprKind::Match { subject, arms } => {
+            collect_refs_in_expr(subject, out);
+            for arm in arms {
+                collect_refs_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bind(_) => {}
+    }
+}
+
+fn collect_refs_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
+    match stmt {
+        Stmt::Let { value, .. } => collect_refs_in_expr(value, out),
+        Stmt::Assign { target, value, .. } => {
+            collect_refs_in_expr(target, out);
+            collect_refs_in_expr(value, out);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_refs_in_expr(v, out);
+            }
+        }
+        Stmt::Assert { cond, .. } => collect_refs_in_expr(cond, out),
+        Stmt::For { iter, body, .. } => {
+            collect_refs_in_expr(iter, out);
+            collect_refs_in_block(body, out);
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_refs_in_expr(cond, out);
+            collect_refs_in_block(body, out);
+        }
+        Stmt::Expr(e) => collect_refs_in_expr(e, out),
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn collect_refs_in_block(blk: &Block, out: &mut HashSet<String>) {
+    for s in &blk.stmts {
+        collect_refs_in_stmt(s, out);
+    }
+}
+
+fn collect_refs_in_ui_node(node: &UiNode, out: &mut HashSet<String>) {
+    match node {
+        UiNode::Element { props, children, .. } => {
+            for p in props {
+                collect_refs_in_expr(&p.value, out);
+            }
+            for c in children {
+                collect_refs_in_ui_node(c, out);
+            }
+        }
+        UiNode::If {
+            cond,
+            then_nodes,
+            else_nodes,
+            ..
+        } => {
+            collect_refs_in_expr(cond, out);
+            for n in then_nodes {
+                collect_refs_in_ui_node(n, out);
+            }
+            for n in else_nodes {
+                collect_refs_in_ui_node(n, out);
+            }
+        }
+        UiNode::IfLet {
+            expr: e,
+            then_nodes,
+            else_nodes,
+            ..
+        } => {
+            collect_refs_in_expr(e, out);
+            for n in then_nodes {
+                collect_refs_in_ui_node(n, out);
+            }
+            for n in else_nodes {
+                collect_refs_in_ui_node(n, out);
+            }
+        }
+        UiNode::Match { subject, arms, .. } => {
+            collect_refs_in_expr(subject, out);
+            for arm in arms {
+                for n in &arm.body {
+                    collect_refs_in_ui_node(n, out);
+                }
+            }
+        }
+        UiNode::For { iter, body, .. } => {
+            collect_refs_in_expr(iter, out);
+            for n in body {
+                collect_refs_in_ui_node(n, out);
+            }
+        }
+    }
+}
+
+fn collect_fn_refs(f: &FnDecl, out: &mut HashSet<String>) {
+    for r in &f.requires {
+        collect_refs_in_expr(r, out);
+    }
+    for e in &f.ensures {
+        collect_refs_in_expr(e, out);
+    }
+    collect_refs_in_block(&f.body, out);
+}
+
+fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<String> {
+    let fn_map: HashMap<&str, &FnDecl> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Fn(f) => Some((f.name.as_str(), f)),
+            _ => None,
+        })
+        .collect();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = seeds.into_iter().collect();
+    while let Some(name) = queue.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if let Some(f) = fn_map.get(name.as_str()) {
+            let mut next = HashSet::new();
+            collect_fn_refs(f, &mut next);
+            for n in next {
+                if !visited.contains(&n) {
+                    queue.push(n);
+                }
+            }
+        }
+    }
+    visited
+}
+
+fn collect_model_refs(program: &Program, out: &mut HashSet<String>) {
+    for item in &program.items {
+        if let Item::Model(m) = item {
+            for f in &m.fields {
+                if let Some(d) = &f.default {
+                    collect_refs_in_expr(d, out);
+                }
+                if let Some(c) = &f.constraint {
+                    collect_refs_in_expr(c, out);
+                }
+            }
+        }
+    }
+}
+
+/// Tree-shaken server function emitter: omits client-only UI helpers unreachable from any service
+/// or model constraint/default.
+pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
+    use crate::checker::{effect_realm, EffectRealm};
+    let has_services = program.items.iter().any(|it| matches!(it, Item::Service(_)));
+    let reachable = if has_services {
+        let mut seeds = HashSet::new();
+        collect_model_refs(program, &mut seeds);
+        for item in &program.items {
+            if let Item::Service(s) = item {
+                for m in &s.methods {
+                    collect_fn_refs(m, &mut seeds);
+                }
+            }
+        }
+        Some(expand_reachable_fns(program, seeds))
+    } else {
+        None
+    };
+
+    let mut out = String::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let client_only = f.uses.iter().any(|e| {
+                matches!(
+                    effect_realm(&e.name),
+                    EffectRealm::ClientOnly | EffectRealm::MobileOnly
+                )
+            });
+            if client_only && !ctx.extern_file_urls {
+                continue;
+            }
+            if let Some(ref reach) = reachable {
+                let is_server_extern = f.extern_from.is_some() && !client_only;
+                if !is_server_extern && !reach.contains(&f.name) {
+                    continue;
+                }
+            }
+            if f.extern_from.is_some() {
+                out.push_str(&emit_extern_fn_js(f, ctx));
+            } else {
+                out.push_str(&emit_fn_js(f, ctx, ctx.fn_is_async(&f.name)));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     use crate::checker::{effect_realm, EffectRealm};
     let mut out = String::new();
@@ -764,21 +1019,60 @@ pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
+/// Tree-shaken client function emitter (Web & Mobile): strips server-only functions AND any pure
+/// server helpers (e.g. DB seeders) unreachable from client views or model defaults.
 pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
+    let has_views = program.items.iter().any(|it| matches!(it, Item::View(_)));
+    let reachable = if has_views {
+        let mut seeds = HashSet::new();
+        collect_model_refs(program, &mut seeds);
+        for item in &program.items {
+            if let Item::View(v) = item {
+                for s in &v.states {
+                    collect_refs_in_expr(&s.init, &mut seeds);
+                }
+                for d in &v.deriveds {
+                    collect_refs_in_expr(&d.expr, &mut seeds);
+                }
+                if let Some(om) = &v.on_mount {
+                    collect_refs_in_block(om, &mut seeds);
+                }
+                for ol in &v.on_live {
+                    collect_refs_in_block(&ol.body, &mut seeds);
+                }
+                for m in &v.methods {
+                    collect_fn_refs(m, &mut seeds);
+                }
+                for node in &v.render {
+                    collect_refs_in_ui_node(node, &mut seeds);
+                }
+            }
+        }
+        Some(expand_reachable_fns(program, seeds))
+    } else {
+        None
+    };
+
     let mut out = String::new();
     for item in &program.items {
         if let Item::Fn(f) = item {
             let is_server_only = f.uses.iter().any(|e| {
                 crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly
             });
-            if !is_server_only {
-                if f.extern_from.is_some() {
-                    out.push_str(&emit_extern_fn_js(f, ctx));
-                } else {
-                    out.push_str(&emit_fn_js(f, ctx, ctx.fn_is_async(&f.name)));
-                }
-                out.push('\n');
+            if is_server_only {
+                continue;
             }
+            if let Some(ref reach) = reachable {
+                if f.extern_from.is_none() && !reach.contains(&f.name) {
+                    continue;
+                }
+            }
+            if f.extern_from.is_some() {
+                out.push_str(&emit_extern_fn_js(f, ctx));
+            } else {
+                out.push_str(&emit_fn_js(f, ctx, ctx.fn_is_async(&f.name)));
+            }
+            out.push('\n');
         }
     }
     out

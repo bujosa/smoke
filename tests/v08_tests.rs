@@ -80,16 +80,26 @@ impl LiveServer {
         req.push_str("\r\n");
         req.push_str(body);
         stream.write_all(req.as_bytes()).unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).unwrap();
-        let (head, resp_body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let split_at = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(raw.len());
+        let head = String::from_utf8_lossy(&raw[..split_at]).to_string();
+        let body_bytes = if split_at + 4 <= raw.len() {
+            &raw[split_at + 4..]
+        } else {
+            &[]
+        };
+        let resp_body = String::from_utf8_lossy(body_bytes).to_string();
         let status: u16 = head
             .lines()
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        (status, head.to_string(), resp_body.to_string())
+        (status, head, resp_body)
     }
 }
 
@@ -260,4 +270,113 @@ service Notes {
 
     drop(srv);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v081_tree_shaking_dedup_views_minify_gzip_and_etag_304() {
+    // 1. Verify apps/shop.ae tree-shakes server-only helpers out of client bundles & deduplicates route views
+    let res = aether::analyze_file("apps/shop.ae").expect("analyze apps/shop.ae");
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let dir_raw = std::env::temp_dir().join(format!("aether_v081_raw_{}", std::process::id()));
+    let dir_min = std::env::temp_dir().join(format!("aether_v081_min_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir_raw);
+    let _ = fs::remove_dir_all(&dir_min);
+
+    aether::codegen::build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::All,
+        &dir_raw,
+        aether::codegen::BuildOptions { minify: false },
+    )
+    .unwrap();
+    aether::codegen::build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::All,
+        &dir_min,
+        aether::codegen::BuildOptions { minify: true },
+    )
+    .unwrap();
+
+    let web_raw = fs::read_to_string(dir_raw.join("web/app.js")).unwrap();
+    let mob_raw = fs::read_to_string(dir_raw.join("mobile/App.tsx")).unwrap();
+    let srv_raw = fs::read_to_string(dir_raw.join("server/server.mjs")).unwrap();
+    let css_raw = fs::read_to_string(dir_raw.join("web/styles.css")).unwrap();
+
+    // No duplicate __view_ShopApp / __view_ProductPage in Web bundle!
+    assert!(!web_raw.contains("function __view_ShopApp("));
+    assert!(!web_raw.contains("function __view_ProductPage("));
+    assert!(web_raw.contains("function mount_ShopApp("));
+    assert!(web_raw.contains("function mount_ProductPage("));
+    // Child component views ARE kept
+    assert!(web_raw.contains("function __view_ProductCard("));
+
+    // Server seed helpers (default_products, product_svg, default_reviews) tree-shaken from Web & Mobile!
+    assert!(!web_raw.contains("function default_products("));
+    assert!(!web_raw.contains("function product_svg("));
+    assert!(!mob_raw.contains("function default_products("));
+    assert!(!mob_raw.contains("function product_svg("));
+    assert!(srv_raw.contains("function default_products("));
+    // Client-only pure helpers (e.g. badge_tone) tree-shaken from Server!
+    assert!(!srv_raw.contains("function badge_tone("));
+    assert!(web_raw.contains("function badge_tone("));
+
+    // --minify shrinks JS & CSS and preserves valid JS syntax
+    let web_min = fs::read_to_string(dir_min.join("web/app.js")).unwrap();
+    let css_min = fs::read_to_string(dir_min.join("web/styles.css")).unwrap();
+    let srv_min = fs::read_to_string(dir_min.join("server/server.mjs")).unwrap();
+    assert!(web_min.len() < web_raw.len(), "minified web JS should be smaller");
+    assert!(css_min.len() < css_raw.len() * 9 / 10, "minified CSS should shrink >= 10% (raw={}, min={})", css_raw.len(), css_min.len());
+    assert!(srv_min.len() < srv_raw.len(), "minified server JS should be smaller");
+
+    for path in [dir_min.join("web/app.js"), dir_min.join("server/server.mjs")] {
+        let chk = Command::new("node").arg("--check").arg(&path).output().unwrap();
+        assert!(
+            chk.status.success(),
+            "node --check failed on minified {:?}: {}",
+            path,
+            String::from_utf8_lossy(&chk.stderr)
+        );
+    }
+
+    // 2. Live server ETag/304 & Gzip compression on /_aether/openapi.json and /app.js!
+    let srv = LiveServer::start(&dir_min.join("server/server.mjs"));
+    let (s_oa, h_oa, _) = srv.request(
+        "GET",
+        "/_aether/openapi.json",
+        "",
+        &[("Accept-Encoding", "gzip")],
+    );
+    assert_eq!(s_oa, 200);
+    assert!(h_oa.to_lowercase().contains("content-encoding: gzip"), "{}", h_oa);
+    let etag = h_oa
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("etag:"))
+        .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+        .expect("missing ETag on /_aether/openapi.json");
+    let (s_304, _, b_304) = srv.request(
+        "GET",
+        "/_aether/openapi.json",
+        "",
+        &[("If-None-Match", &etag)],
+    );
+    assert_eq!(s_304, 304);
+    assert!(b_304.is_empty());
+
+    let (s_js, h_js, _) = srv.request("GET", "/app.js", "", &[("Accept-Encoding", "gzip")]);
+    assert_eq!(s_js, 200);
+    assert!(h_js.to_lowercase().contains("content-encoding: gzip"), "{}", h_js);
+    let js_etag = h_js
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("etag:"))
+        .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+        .expect("missing ETag on /app.js");
+    let (s_js_304, _, _) = srv.request("GET", "/app.js", "", &[("If-None-Match", &js_etag)]);
+    assert_eq!(s_js_304, 304);
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&dir_raw);
+    let _ = fs::remove_dir_all(&dir_min);
 }
