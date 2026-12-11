@@ -132,10 +132,15 @@ pub fn apply_fixes_file(entry_path: impl AsRef<Path>) -> Result<ProjectFixReport
         let mut by_file: BTreeMap<String, (String, Vec<SuggestedFix>)> = BTreeMap::new();
         for d in &res.diagnostics {
             if let Some(fix) = d.suggested_fixes.first() {
-                let (sf, local_span) = res.files.resolve(fix.span);
+                let (entry_ref, local_span) = res.files.resolve_entry(fix.span);
+                let disk_path = entry_ref
+                    .abs_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| entry_ref.file.name.clone());
                 let entry_buf = by_file
-                    .entry(sf.name.clone())
-                    .or_insert_with(|| (sf.source.clone(), Vec::new()));
+                    .entry(disk_path)
+                    .or_insert_with(|| (entry_ref.file.source.clone(), Vec::new()));
                 entry_buf.1.push(SuggestedFix {
                     title: fix.title.clone(),
                     span: local_span,

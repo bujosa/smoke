@@ -1,18 +1,25 @@
 pub mod ast;
 pub mod checker;
 pub mod codegen;
+pub mod dev;
 pub mod diagnostic;
 pub mod fixer;
 pub mod json;
+pub mod json_parse;
 pub mod lexer;
 pub mod loader;
+pub mod lsp;
 pub mod outline;
 pub mod parser;
+pub mod resolve;
+pub mod scaffold;
 pub mod span;
 pub mod spec;
+pub mod symbols;
 pub mod typeck;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::ast::Program;
 use crate::diagnostic::{Diagnostic, Severity};
@@ -50,7 +57,15 @@ pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOut
 }
 
 pub fn analyze_file(path: impl AsRef<Path>) -> Result<CompileOutput, String> {
-    let (program, files, mut diagnostics) = loader::load_project(path.as_ref())?;
+    analyze_file_with_overlay(path, &HashMap::new())
+}
+
+pub fn analyze_file_with_overlay(
+    path: impl AsRef<Path>,
+    overlay: &HashMap<PathBuf, String>,
+) -> Result<CompileOutput, String> {
+    let (program, files, mut diagnostics) =
+        loader::load_project_with_overlay(path.as_ref(), overlay)?;
     let primary = files.primary().clone();
     let check_res = checker::check(&program, &primary);
     diagnostics.extend(check_res.diagnostics);

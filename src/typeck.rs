@@ -538,7 +538,7 @@ impl TypeChecker {
             // Positional arg on Heading/Subheading/Text/Badge/Banner/EmptyState/Button is always String
             if matches!(
                 tag,
-                "Heading" | "Subheading" | "Text" | "Badge" | "Banner" | "EmptyState" | "Button"
+                "Heading" | "Subheading" | "Text" | "Badge" | "Banner" | "EmptyState" | "Button" | "Link" | "Spinner"
             ) {
                 self.expect_type(
                     &Ty::Str,
@@ -551,7 +551,7 @@ impl TypeChecker {
         };
         let ctx_label = format!("prop '{}' of '{}'", pname, tag);
         match (tag, pname) {
-            ("Input", "value") => {
+            ("Input" | "Textarea", "value") => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
             ("Select", "value") => {
@@ -570,7 +570,7 @@ impl TypeChecker {
             ("Button", "on_click")
             | ("Image", "on_click")
             | ("Modal", "on_close")
-            | ("Input", "on_submit" | "on_cancel")
+            | ("Input" | "Textarea", "on_submit" | "on_cancel")
             | ("Select", "on_cancel")
             | ("Button", "on_cancel") => {
                 self.expect_type(&Ty::Action(Some(0)), actual, prop.value.span, &ctx_label);
@@ -578,7 +578,7 @@ impl TypeChecker {
             ("Checkbox", "on_change") => {
                 self.expect_type(&Ty::Action(Some(1)), actual, prop.value.span, &ctx_label);
             }
-            (_, "gap" | "padding" | "columns" | "height" | "cents")
+            (_, "gap" | "padding" | "columns" | "height" | "cents" | "rows" | "max_length")
             | ("ProgressBar", "value" | "max") => {
                 self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
             }
@@ -589,9 +589,57 @@ impl TypeChecker {
                 _,
                 "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
                 | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
-                | "control_id" | "badge",
+                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on",
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
+                if let ExprKind::Str(lit) = &prop.value.kind {
+                    let allowed: Option<&[&str]> = match (tag, pname) {
+                        (_, "width") => Some(&["auto", "full", "sm", "md", "lg"]),
+                        (_, "radius") => Some(&["none", "sm", "md", "lg", "full"]),
+                        (_, "hide_on") => Some(&["mobile", "desktop"]),
+                        ("Column" | "Row" | "Card", "tone") => {
+                            Some(&["default", "muted", "accent", "success", "warning", "danger"])
+                        }
+                        ("Link", "variant") => Some(&["default", "muted", "button"]),
+                        ("Spinner", "size") => Some(&["sm", "md", "lg"]),
+                        _ => None,
+                    };
+                    if let Some(opts) = allowed {
+                        if !opts.contains(&lit.as_str()) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0137",
+                                    "ui",
+                                    format!(
+                                        "Invalid token '{}' for prop '{}' on '{}'",
+                                        lit, pname, tag
+                                    ),
+                                    prop.value.span,
+                                )
+                                .with_hint(format!(
+                                    "Allowed values for '{}.{}': {}.",
+                                    tag,
+                                    pname,
+                                    opts.join(", ")
+                                )),
+                            );
+                        }
+                    }
+                    if tag == "Link" && pname == "to" {
+                        let lower = lit.trim().to_lowercase();
+                        if lower.starts_with("javascript:") || lower.starts_with("data:") {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0137",
+                                    "ui",
+                                    format!("Unsafe URL scheme in Link.to: '{}'", lit),
+                                    prop.value.span,
+                                )
+                                .with_hint("Use an internal route ('/path') or an 'https://' URL."),
+                            );
+                        }
+                    }
+                }
             }
             ("SpecRow", "value") => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);

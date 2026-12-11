@@ -95,7 +95,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
   const conn = new SqliteCtor(dbPath);
   if (dbPath !== ":memory:") {
     try {
-      conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+      conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     } catch (_) {}
   }
   conn.exec(`
@@ -355,10 +355,26 @@ const PORT = Number(process.env.PORT || 3000);
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
 };
+
+let __aeDevHook = null;
+if (process.env.AETHER_DEV_HOOK) {
+  try {
+    const mod = await import(process.env.AETHER_DEV_HOOK);
+    __aeDevHook = mod && (mod.default || mod);
+  } catch (e) {
+    console.error("[aether] Failed to load AETHER_DEV_HOOK:", e);
+  }
+}
 
 function sendJson(res, status, payload) {
   res.writeHead(status, {
@@ -415,6 +431,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (__aeDevHook && typeof __aeDevHook.handleRequest === "function") {
+    const handled = await __aeDevHook.handleRequest(req, res, url);
+    if (handled) return;
+  }
+
   if (url.pathname === "/_aether/health") {
     sendJson(res, 200, {
       ok: true,
@@ -425,7 +446,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && url.pathname.startsWith("/_aether/rpc/")) {
+  if (url.pathname.startsWith("/_aether/rpc/")) {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "Method Not Allowed: RPC endpoints require POST" });
+      return;
+    }
     const contentType = String(req.headers["content-type"] || "").toLowerCase();
     if (!contentType.includes("application/json")) {
       sendJson(res, 415, { error: "Content-Type must be application/json" });
@@ -473,6 +498,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
         return;
       }
+      console.error("[aether] RPC error:", e);
       sendJson(res, 500, { error: "Internal RPC error" });
     }
     return;
@@ -487,6 +513,12 @@ const server = http.createServer(async (req, res) => {
   }
   if (fs.existsSync(filePath)) {
     const ext = path.extname(filePath);
+    if (ext === ".html" && __aeDevHook && typeof __aeDevHook.transformHtml === "function") {
+      const html = __aeDevHook.transformHtml(fs.readFileSync(filePath, "utf8"));
+      res.writeHead(200, { "Content-Type": MIME[ext] || "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    }
     res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
     fs.createReadStream(filePath).pipe(res);
   } else {
@@ -494,6 +526,17 @@ const server = http.createServer(async (req, res) => {
     res.end("Not found");
   }
 });
+
+if (__aeDevHook && typeof __aeDevHook.attachServer === "function") {
+  __aeDevHook.attachServer(server, db);
+}
+
+const __aeShutdown = () => {
+  try { if (typeof server.closeAllConnections === "function") server.closeAllConnections(); } catch (_) {}
+  try { server.close(() => { try { if (db && typeof db.close === "function") db.close(); } catch (_) {} process.exit(0); }); } catch (_) { process.exit(0); }
+};
+process.on("SIGTERM", __aeShutdown);
+process.on("SIGINT", __aeShutdown);
 
 server.listen(PORT, () => {
   console.log(`[aether] Full-stack server running at http://localhost:${PORT} (db=${db.driver})`);

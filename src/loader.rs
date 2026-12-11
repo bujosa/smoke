@@ -5,7 +5,7 @@
 //! non-overlapping virtual byte offsets (`FileMap`) so every diagnostic maps
 //! back to its exact file, line, column, and local span.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,12 +15,20 @@ use crate::parser;
 use crate::span::{FileEntry, FileMap, SourceFile};
 
 pub fn load_project(entry_path: &Path) -> Result<(Program, FileMap, Vec<Diagnostic>), String> {
+    load_project_with_overlay(entry_path, &HashMap::new())
+}
+
+pub fn load_project_with_overlay(
+    entry_path: &Path,
+    overlay: &HashMap<PathBuf, String>,
+) -> Result<(Program, FileMap, Vec<Diagnostic>), String> {
     let mut loader = Loader {
         entries: Vec::new(),
         items: Vec::new(),
         diagnostics: Vec::new(),
         visited: HashSet::new(),
         visiting: HashSet::new(),
+        overlay,
         next_offset: 0,
     };
     loader.load_entry(entry_path)?;
@@ -35,21 +43,29 @@ pub fn load_project(entry_path: &Path) -> Result<(Program, FileMap, Vec<Diagnost
     ))
 }
 
-struct Loader {
+struct Loader<'a> {
     entries: Vec<FileEntry>,
     items: Vec<Item>,
     diagnostics: Vec<Diagnostic>,
     visited: HashSet<PathBuf>,
     visiting: HashSet<PathBuf>,
+    overlay: &'a HashMap<PathBuf, String>,
     next_offset: usize,
 }
 
-impl Loader {
+impl<'a> Loader<'a> {
+    fn read_file_source(&self, canonical: &Path, raw: &Path) -> Result<String, String> {
+        if let Some(s) = self.overlay.get(canonical).or_else(|| self.overlay.get(raw)) {
+            return Ok(s.clone());
+        }
+        fs::read_to_string(canonical)
+            .map_err(|e| format!("Could not read '{}': {}", raw.display(), e))
+    }
+
     fn load_entry(&mut self, path: &Path) -> Result<(), String> {
         let display = path.display().to_string();
-        let source = fs::read_to_string(path)
-            .map_err(|e| format!("Could not read '{}': {}", display, e))?;
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let source = self.read_file_source(&canonical, path)?;
         self.process_file(canonical, display, source);
         Ok(())
     }
@@ -64,6 +80,7 @@ impl Loader {
         self.next_offset += source.len() + 2;
         self.entries.push(FileEntry {
             base_offset,
+            abs_path: Some(canonical.clone()),
             file: SourceFile::new(display.clone(), source.clone()),
         });
 
@@ -85,7 +102,12 @@ impl Loader {
                         format!("{}.ae", imp.path)
                     };
                     let target_path = parent_dir.join(&rel);
-                    if !target_path.exists() {
+                    let target_canon =
+                        fs::canonicalize(&target_path).unwrap_or_else(|_| target_path.clone());
+                    let exists = target_path.exists()
+                        || self.overlay.contains_key(&target_canon)
+                        || self.overlay.contains_key(&target_path);
+                    if !exists {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0041",
@@ -100,8 +122,6 @@ impl Loader {
                         );
                         continue;
                     }
-                    let target_canon =
-                        fs::canonicalize(&target_path).unwrap_or_else(|_| target_path.clone());
                     if self.visiting.contains(&target_canon) {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -119,7 +139,7 @@ impl Loader {
                     if self.visited.contains(&target_canon) {
                         continue;
                     }
-                    match fs::read_to_string(&target_canon) {
+                    match self.read_file_source(&target_canon, &target_path) {
                         Ok(child_src) => {
                             let child_display = std::env::current_dir()
                                 .ok()
