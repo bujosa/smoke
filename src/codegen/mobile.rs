@@ -31,6 +31,8 @@ pub fn emit_mobile(program: &Program) -> String {
     out.push_str("const AETHER_API_URL = (typeof process !== \"undefined\" && process.env && process.env.EXPO_PUBLIC_AETHER_API_URL) || \"http://localhost:3123\";\n");
     out.push_str("const __AE_NET_ERR = \"No se pudo conectar. Inténtalo de nuevo.\";\n");
     out.push_str("let __aeAuthToken = \"\";\n");
+    out.push_str("const __aeMemStorage = new Map<string, string>();\n");
+    out.push_str("const storage = { get(k: string) { return __aeMemStorage.get(String(k)) || \"\"; }, set(k: string, v: string) { __aeMemStorage.set(String(k), String(v ?? \"\")); }, remove(k: string) { __aeMemStorage.delete(String(k)); } };\n");
     out.push_str(CORE_RUNTIME_JS);
     out.push_str(
         r#"
@@ -273,15 +275,15 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         ));
         out.push_str("  const stateRef = useRef<any>(null);\n");
         out.push_str("  if (stateRef.current === null) {\n");
-        out.push_str("    stateRef.current = {\n");
+        out.push_str("    const state: any = {};\n");
         for s in &view.states {
             out.push_str(&format!(
-                "      {}: {},\n",
+                "    state.{} = {};\n",
                 s.name,
                 emit_expr(&s.init, &ctx)
             ));
         }
-        out.push_str("    };\n");
+        out.push_str("    stateRef.current = state;\n");
         out.push_str("  }\n");
         out.push_str("  const state = stateRef.current;\n");
         out.push_str("  const [snap, __ae_setSnap] = useState<any>(() => ({ ...stateRef.current }));\n");
@@ -388,15 +390,15 @@ fn emit_rn_component(comp: &ViewDecl, base_ctx: &EmitCtx) -> String {
     if has_lifecycle {
         out.push_str("  const stateRef = useRef<any>(null);\n");
         out.push_str("  if (stateRef.current === null) {\n");
-        out.push_str("    stateRef.current = {\n");
+        out.push_str("    const state: any = {};\n");
         for s in &comp.states {
             out.push_str(&format!(
-                "      {}: {},\n",
+                "    state.{} = {};\n",
                 s.name,
                 emit_expr(&s.init, &ctx)
             ));
         }
-        out.push_str("    };\n");
+        out.push_str("    stateRef.current = state;\n");
         out.push_str("  }\n");
         out.push_str("  const state = stateRef.current;\n");
         out.push_str("  const [snap, __ae_setSnap] = useState<any>(() => ({ ...stateRef.current }));\n");

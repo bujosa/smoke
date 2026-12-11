@@ -50,6 +50,7 @@ Aether validates types (`E0111`), model fields + `.with()` (`E0110`), mutability
 - List methods: `.len()`, `.push(item)`, `.filter((x) => ...)`, `.map((x) => ...)`, `.sorted((a, b) => Int)`, `.some((x) => ...)`, `.find((x) => ...)`, `.includes(x)`, `.join(sep)`, `list[0]`
 - Record update: `record.with(field1: val1, field2: val2)`
 - Client UI helpers (`uses [ui]`): `ui.navigate(path)`, `ui.back()`, `ui.set_token(tok)`, `ui.clear_token()`, `ui.get_token()`, `ui.focus(control_id)`, `ui.toast(msg)`, `ui.celebrate()`, `ui.pulse(control_id)`, `ui.burst(control_id, "+1")`
+- Client storage (`uses [storage.local]`): `storage.get(key) -> String`, `storage.set(key, val)`, `storage.remove(key)`
 - Auth (`uses [secrets]` / `uses [auth.user]` / `uses [auth.admin]`): `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.user`, `auth.admin`, `auth.act_as(id, role)`, `auth.clear()`
 - Async timer (`uses [time]`): `time.wait(ms)`
 

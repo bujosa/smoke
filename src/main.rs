@@ -1,14 +1,13 @@
 use std::env;
-use std::fs;
 use std::path::PathBuf;
 use std::process::{self, Command};
 use std::time::Instant;
 
 use aether::{analyze_file, codegen::{build_program, test_runner, BuildTarget}};
 use aether::diagnostic::diagnostics_to_json_with_map;
-use aether::fixer::apply_fixes;
+use aether::fixer::apply_fixes_file;
 use aether::json::Json;
-use aether::outline::{build_outline_json, render_outline_human};
+use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
 use aether::spec::AETHER_AGENT_SPEC;
 
 fn main() {
@@ -59,10 +58,6 @@ USAGE:
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
   aether dev     <file.ae> [--port 3000]                      Compile and start live full-stack Backend + Web server"#
     );
-}
-
-fn load_source(file_arg: &str) -> Result<String, String> {
-    fs::read_to_string(file_arg).map_err(|e| format!("Could not read '{}': {}", file_arg, e))
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -136,21 +131,13 @@ fn cmd_fix(args: &[String]) -> i32 {
         return 1;
     };
     let json_mode = has_flag(args, "--json");
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+    let report = match apply_fixes_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let report = apply_fixes(&file_path, &source);
-    if !report.applied.is_empty() {
-        if let Err(e) = fs::write(&file_path, &report.source) {
-            eprintln!("Failed writing '{}': {}", file_path, e);
-            return 1;
-        }
-    }
 
     if json_mode {
         let applied_json = report
@@ -158,16 +145,23 @@ fn cmd_fix(args: &[String]) -> i32 {
             .iter()
             .map(|f| {
                 Json::obj(vec![
+                    ("file", Json::s(&f.file)),
                     ("title", Json::s(&f.title)),
                     ("replacement", Json::s(&f.replacement)),
                 ])
             })
+            .collect();
+        let files_json = report
+            .files_modified
+            .iter()
+            .map(|f| Json::s(f))
             .collect();
         println!(
             "{}",
             Json::obj(vec![
                 ("ok", Json::Bool(report.remaining_errors == 0)),
                 ("file", Json::s(&file_path)),
+                ("files_modified", Json::Arr(files_json)),
                 ("fixes_applied", Json::n(report.applied.len())),
                 ("remaining_errors", Json::n(report.remaining_errors)),
                 ("applied", Json::Arr(applied_json)),
@@ -176,13 +170,13 @@ fn cmd_fix(args: &[String]) -> i32 {
         );
     } else {
         println!(
-            "Applied {} fix(es) to '{}'. Remaining errors: {}.",
+            "Applied {} fix(es) across {} file(s). Remaining errors: {}.",
             report.applied.len(),
-            file_path,
+            report.files_modified.len(),
             report.remaining_errors
         );
         for f in &report.applied {
-            println!("  - {}", f.title);
+            println!("  - [{}] {}", f.file, f.title);
         }
     }
 
@@ -204,9 +198,9 @@ fn cmd_outline(args: &[String]) -> i32 {
         }
     };
     if json_mode {
-        println!("{}", build_outline_json(&res.program, &res.file));
+        println!("{}", build_outline_json_with_map(&res.program, &res.files));
     } else {
-        print!("{}", render_outline_human(&res.program, &res.file));
+        print!("{}", render_outline_human_with_map(&res.program, &res.files));
     }
     0
 }

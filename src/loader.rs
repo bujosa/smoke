@@ -121,7 +121,16 @@ impl Loader {
                     }
                     match fs::read_to_string(&target_canon) {
                         Ok(child_src) => {
-                            let child_display = target_path.display().to_string();
+                            let child_display = std::env::current_dir()
+                                .ok()
+                                .and_then(|cwd| fs::canonicalize(cwd).ok())
+                                .and_then(|cwd| {
+                                    target_canon
+                                        .strip_prefix(&cwd)
+                                        .ok()
+                                        .map(|p| p.display().to_string())
+                                })
+                                .unwrap_or_else(|| target_canon.display().to_string());
                             self.process_file(target_canon, child_display, child_src);
                         }
                         Err(e) => {

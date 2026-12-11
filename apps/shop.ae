@@ -9,8 +9,8 @@ import "./shop/components.ae"
 
 // ---- Main Storefront View (route "/") ----
 
-view ShopApp() uses [ui, net, time] {
-  state splash_visible: Bool = true
+view ShopApp() uses [ui, net, time, storage.local] {
+  state splash_visible: Bool = storage.get("shop_splash_seen") == ""
   state products: List<Product> = []
   state orders: List<Order> = []
   state cart: List<CartItem> = []
@@ -42,11 +42,15 @@ view ShopApp() uses [ui, net, time] {
   on_mount {
     admin_active = ui.get_token() != ""
     load_store()
-    time.wait(1100)
-    splash_visible = false
+    if splash_visible {
+      time.wait(1100)
+      storage.set("shop_splash_seen", "1")
+      splash_visible = false
+    }
   }
 
-  fn dismiss_splash() {
+  fn dismiss_splash() uses [storage.local] {
+    storage.set("shop_splash_seen", "1")
     splash_visible = false
   }
 
@@ -251,6 +255,10 @@ view ShopApp() uses [ui, net, time] {
         ui.toast("Inventario repuesto al 100% (SQLite)")
       }
       Err(msg) => {
+        if msg.includes("No autorizado") || msg.includes("Acceso denegado") {
+          ui.clear_token()
+          admin_active = false
+        }
         checkout_state = CheckoutState.Failed(msg)
         ui.toast("Requiere modo Admin: activa el token primero")
       }

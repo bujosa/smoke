@@ -1,8 +1,8 @@
 use aether::{analyze, analyze_file};
 use aether::codegen::{build_program, test_runner, BuildTarget};
 use aether::diagnostic::{diagnostics_to_json, diagnostics_to_json_with_map};
-use aether::fixer::apply_fixes;
-use aether::outline::build_outline_json;
+use aether::fixer::{apply_fixes, apply_fixes_file};
+use aether::outline::{build_outline_json, build_outline_json_with_map};
 
 #[test]
 fn tasks_example_passes_all_checks_and_tests() {
@@ -1527,6 +1527,117 @@ test "auth.user, auth.admin, and HMAC token issue/verify work on SQLite" {
         .output()
         .unwrap();
     assert!(check.status.success(), "server.mjs syntax error");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn multi_file_outline_and_autofix_resolve_exact_files_and_lines() {
+    let dir = std::env::temp_dir().join(format!("aether_v04_fix_outline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Child module has 2 auto-fixable issues (const + ===)
+    std::fs::write(
+        dir.join("child.ae"),
+        "model Item {\n  id: String\n  name: String\n}\n\nfn is_same(a: Item, b: Item) -> Bool {\n  const ok_eq = a.id === b.id\n  ok_eq\n}\n",
+    )
+    .unwrap();
+    // Main module imports child and has a UI typo
+    std::fs::write(
+        dir.join("main.ae"),
+        "import \"./child.ae\"\n\nview App uses [ui] {\n  render {\n    Page(title: \"Demo\") {\n      Buton(label: \"Go\")\n    }\n  }\n}\n",
+    )
+    .unwrap();
+
+    let report = apply_fixes_file(dir.join("main.ae")).expect("apply_fixes_file failed");
+    assert_eq!(
+        report.remaining_errors, 0,
+        "Expected 0 remaining errors after multi-file fix, applied: {:?}",
+        report.applied
+    );
+    assert_eq!(report.files_modified.len(), 2);
+
+    let child_fixed = std::fs::read_to_string(dir.join("child.ae")).unwrap();
+    assert!(child_fixed.contains("let ok_eq = a.id == b.id"));
+    let main_fixed = std::fs::read_to_string(dir.join("main.ae")).unwrap();
+    assert!(main_fixed.contains("Button(label: \"Go\")"));
+
+    // Multi-file outline must report exact local file + line numbers (Item is lines 1..4 in child.ae)
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+    let outline = build_outline_json_with_map(&res.program, &res.files);
+    assert!(outline.contains("child.ae"), "Outline missing child.ae:\n{}", outline);
+    assert!(
+        outline.contains("\"lines\": [\n        1,\n        4\n      ]"),
+        "Expected Item to report lines [1, 4] in child.ae, got:\n{}",
+        outline
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sequential_state_init_routed_child_view_and_storage_compile_cleanly() {
+    let src = r#"
+view SharedCard() uses [ui, storage.local] {
+  state a: Int = 10
+  state b: Int = a * 2
+  state flag: String = storage.get("demo_flag")
+
+  fn save() uses [storage.local] {
+    storage.set("demo_flag", "{b}")
+    flag = storage.get("demo_flag")
+  }
+
+  render {
+    Card {
+      Text("{a} -> {b} ({flag})")
+      Button(label: "Save", on_click: save)
+    }
+  }
+}
+
+view Home() uses [ui, storage.local] {
+  state x: Int = 3
+  state y: Int = x + 4
+  render {
+    Page(title: "Home") {
+      Text("{y}")
+      SharedCard()
+    }
+  }
+}
+
+route "/" -> Home
+route "/card" -> SharedCard
+"#;
+    let res = analyze("seq_state.ae", src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_v04_seq_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+
+    let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web_js.contains("state.a = 10;"));
+    assert!(web_js.contains("state.b = (state.a * 2);"));
+    assert!(web_js.contains("function __view_SharedCard("));
+    assert!(web_js.contains("function mount_SharedCard("));
+
+    let server_js = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server_js.contains("WEB_DIR + path.sep"));
+
+    let mobile_tsx = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(mobile_tsx.contains("state.a = 10;"));
+    assert!(mobile_tsx.contains("state.b = (state.a * 2);"));
+
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "web/app.js syntax error");
+
     let _ = std::fs::remove_dir_all(&out);
 }
 

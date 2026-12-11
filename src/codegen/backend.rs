@@ -481,7 +481,8 @@ const server = http.createServer(async (req, res) => {
   // Static Web Frontend serving with SPA history fallback
   let relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
   let filePath = path.resolve(WEB_DIR, relPath);
-  if (!filePath.startsWith(WEB_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  const insideWeb = filePath === WEB_DIR || filePath.startsWith(WEB_DIR + path.sep);
+  if (!insideWeb || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     filePath = path.join(WEB_DIR, "index.html");
   }
   if (fs.existsSync(filePath)) {

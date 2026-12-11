@@ -1258,6 +1258,16 @@ impl TypeChecker {
                             }
                         }
                     }
+                    if root == "storage" {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return match field.as_str() {
+                            "get" => Ty::Str,
+                            "set" | "remove" => Ty::Void,
+                            _ => Ty::Unknown,
+                        };
+                    }
                     if root == "auth" {
                         for a in args {
                             self.infer_expr(&a.value, env);

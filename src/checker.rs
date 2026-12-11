@@ -2306,6 +2306,10 @@ impl<'a> Checker<'a> {
                         effects.entry("ui".to_string()).or_insert(call_span);
                         return;
                     }
+                    if root == "storage" {
+                        effects.entry("storage.local".to_string()).or_insert(call_span);
+                        return;
+                    }
                     if root == "net" {
                         effects.entry("net".to_string()).or_insert(call_span);
                         return;

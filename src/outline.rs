@@ -6,9 +6,21 @@
 use crate::ast::*;
 use crate::checker::{effect_realm, EffectRealm};
 use crate::json::Json;
-use crate::span::SourceFile;
+use crate::span::{FileMap, SourceFile, Span};
 
 pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
+    let files = FileMap::single(file.clone());
+    build_outline_json_with_map(program, &files)
+}
+
+fn resolve_loc(files: &FileMap, span: Span) -> (String, usize, usize) {
+    let (sf, local) = files.resolve(span);
+    let start = sf.line_col(local.start).line;
+    let end = sf.line_col(local.end).line;
+    (sf.name.clone(), start, end)
+}
+
+pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String {
     let mut models = Vec::new();
     let mut enums = Vec::new();
     let mut services = Vec::new();
@@ -21,8 +33,7 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
         match item {
             Item::Import(_) => {}
             Item::Model(m) => {
-                let start = file.line_col(m.span.start).line;
-                let end = file.line_col(m.span.end).line;
+                let (fname, start, end) = resolve_loc(files, m.span);
                 let fields = m
                     .fields
                     .iter()
@@ -37,14 +48,14 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                     .collect();
                 models.push(Json::obj(vec![
                     ("name", Json::s(&m.name)),
+                    ("file", Json::s(&fname)),
                     ("target", Json::s("shared")),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
                     ("fields", Json::Arr(fields)),
                 ]));
             }
             Item::Enum(e) => {
-                let start = file.line_col(e.span.start).line;
-                let end = file.line_col(e.span.end).line;
+                let (fname, start, end) = resolve_loc(files, e.span);
                 let variants = e
                     .variants
                     .iter()
@@ -63,29 +74,29 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                     .collect();
                 enums.push(Json::obj(vec![
                     ("name", Json::s(&e.name)),
+                    ("file", Json::s(&fname)),
                     ("target", Json::s("shared")),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
                     ("variants", Json::Arr(variants)),
                 ]));
             }
             Item::Service(s) => {
-                let start = file.line_col(s.span.start).line;
-                let end = file.line_col(s.span.end).line;
+                let (fname, start, end) = resolve_loc(files, s.span);
                 let methods = s
                     .methods
                     .iter()
-                    .map(|m| fn_outline_json(m, file, "server", Some(&s.name)))
+                    .map(|m| fn_outline_json(m, files, "server", Some(&s.name)))
                     .collect();
                 services.push(Json::obj(vec![
                     ("name", Json::s(&s.name)),
+                    ("file", Json::s(&fname)),
                     ("target", Json::s("server")),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
                     ("endpoints", Json::Arr(methods)),
                 ]));
             }
             Item::View(v) => {
-                let start = file.line_col(v.span.start).line;
-                let end = file.line_col(v.span.end).line;
+                let (fname, start, end) = resolve_loc(files, v.span);
                 let has_mobile = v
                     .uses
                     .iter()
@@ -121,10 +132,11 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
                 let methods = v
                     .methods
                     .iter()
-                    .map(|m| fn_outline_json(m, file, target, None))
+                    .map(|m| fn_outline_json(m, files, target, None))
                     .collect();
                 views.push(Json::obj(vec![
                     ("name", Json::s(&v.name)),
+                    ("file", Json::s(&fname)),
                     ("target", Json::s(target)),
                     ("is_component", Json::Bool(!v.params.is_empty())),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
@@ -140,28 +152,36 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
             }
             Item::Fn(f) => {
                 let target = infer_fn_target(f);
-                functions.push(fn_outline_json(f, file, target, None));
+                functions.push(fn_outline_json(f, files, target, None));
             }
             Item::Route(r) => {
+                let (fname, start, _) = resolve_loc(files, r.span);
                 routes.push(Json::obj(vec![
                     ("path", Json::s(&r.path)),
                     ("view", Json::s(&r.view_name)),
-                    ("line", Json::n(file.line_col(r.span.start).line)),
+                    ("file", Json::s(&fname)),
+                    ("line", Json::n(start)),
                 ]));
             }
             Item::Test(t) => {
-                let start = file.line_col(t.span.start).line;
-                let end = file.line_col(t.span.end).line;
+                let (fname, start, end) = resolve_loc(files, t.span);
                 tests.push(Json::obj(vec![
                     ("name", Json::s(&t.name)),
+                    ("file", Json::s(&fname)),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
                 ]));
             }
         }
     }
 
+    let file_names = files
+        .entries
+        .iter()
+        .map(|e| Json::s(&e.file.name))
+        .collect();
     Json::obj(vec![
-        ("file", Json::s(&file.name)),
+        ("file", Json::s(&files.primary().name)),
+        ("files", Json::Arr(file_names)),
         ("models", Json::Arr(models)),
         ("enums", Json::Arr(enums)),
         ("services", Json::Arr(services)),
@@ -198,12 +218,11 @@ fn infer_fn_target(f: &FnDecl) -> &'static str {
 
 fn fn_outline_json(
     f: &FnDecl,
-    file: &SourceFile,
+    files: &FileMap,
     target: &str,
     service_name: Option<&str>,
 ) -> Json {
-    let start = file.line_col(f.span.start).line;
-    let end = file.line_col(f.span.end).line;
+    let (fname, start, end) = resolve_loc(files, f.span);
     let params = f
         .params
         .iter()
@@ -217,6 +236,7 @@ fn fn_outline_json(
         .unwrap_or_else(|| "Void".to_string());
     let mut fields = vec![
         ("name", Json::s(&f.name)),
+        ("file", Json::s(&fname)),
         ("target", Json::s(target)),
         ("params", Json::Arr(params)),
         ("returns", Json::s(ret)),
@@ -235,8 +255,29 @@ fn fn_outline_json(
 }
 
 pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
+    let files = FileMap::single(file.clone());
+    render_outline_human_with_map(program, &files)
+}
+
+pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Aether Outline: {}\n", file.name));
+    let multi = files.entries.len() > 1;
+    out.push_str(&format!(
+        "Aether Outline: {}{}\n",
+        files.primary().name,
+        if multi {
+            format!(" ({} files)", files.entries.len())
+        } else {
+            String::new()
+        }
+    ));
+    let fmt_loc = |span: Span| -> String {
+        if !multi {
+            return String::new();
+        }
+        let (fname, start, end) = resolve_loc(files, span);
+        format!("  [{}:{}-{}]", fname, start, end)
+    };
     for item in &program.items {
         match item {
             Item::Import(_) => {}
@@ -247,9 +288,10 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
                     .map(|f| format!("{}: {}", f.name, f.ty.display()))
                     .collect();
                 out.push_str(&format!(
-                    "  [shared] model {} {{ {} }}\n",
+                    "  [shared] model {} {{ {} }}{}\n",
                     m.name,
-                    fields.join(", ")
+                    fields.join(", "),
+                    fmt_loc(m.span)
                 ));
             }
             Item::Enum(e) => {
@@ -262,13 +304,14 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
                     })
                     .collect();
                 out.push_str(&format!(
-                    "  [shared] enum {} {{ {} }}\n",
+                    "  [shared] enum {} {{ {} }}{}\n",
                     e.name,
-                    variants.join(", ")
+                    variants.join(", "),
+                    fmt_loc(e.span)
                 ));
             }
             Item::Service(s) => {
-                out.push_str(&format!("  [server] service {}\n", s.name));
+                out.push_str(&format!("  [server] service {}{}\n", s.name, fmt_loc(s.span)));
                 for m in &s.methods {
                     let params: Vec<String> = m
                         .params
@@ -300,23 +343,30 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
                         .map(|p| format!("{}: {}", p.name, p.ty.display()))
                         .collect();
                     out.push_str(&format!(
-                        "  [web+mobile] component view {}({}) uses [{}]\n",
+                        "  [web+mobile] component view {}({}) uses [{}]{}\n",
                         v.name,
                         params.join(", "),
-                        uses.join(", ")
+                        uses.join(", "),
+                        fmt_loc(v.span)
                     ));
                 } else {
                     let states: Vec<String> = v.states.iter().map(|s| s.name.clone()).collect();
                     out.push_str(&format!(
-                        "  [web+mobile] view {} uses [{}] state [{}]\n",
+                        "  [web+mobile] view {} uses [{}] state [{}]{}\n",
                         v.name,
                         uses.join(", "),
-                        states.join(", ")
+                        states.join(", "),
+                        fmt_loc(v.span)
                     ));
                 }
             }
             Item::Route(r) => {
-                out.push_str(&format!("  [route] \"{}\" -> {}\n", r.path, r.view_name));
+                out.push_str(&format!(
+                    "  [route] \"{}\" -> {}{}\n",
+                    r.path,
+                    r.view_name,
+                    fmt_loc(r.span)
+                ));
             }
             Item::Fn(f) => {
                 let target = infer_fn_target(f);
@@ -325,10 +375,16 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
                     .as_ref()
                     .map(|t| t.display())
                     .unwrap_or_else(|| "Void".to_string());
-                out.push_str(&format!("  [{}] fn {}() -> {}\n", target, f.name, ret));
+                out.push_str(&format!(
+                    "  [{}] fn {}() -> {}{}\n",
+                    target,
+                    f.name,
+                    ret,
+                    fmt_loc(f.span)
+                ));
             }
             Item::Test(t) => {
-                out.push_str(&format!("  [test] \"{}\"\n", t.name));
+                out.push_str(&format!("  [test] \"{}\"{}\n", t.name, fmt_loc(t.span)));
             }
         }
     }
