@@ -1,0 +1,421 @@
+// Aether Store v0.4 — Domain Models, Typed Enums & Pure Helpers
+
+enum Tab {
+  Shop
+  Orders
+}
+
+enum SortOrder {
+  Featured
+  PriceAsc
+  PriceDesc
+}
+
+enum OrderStatus {
+  Confirmed
+  Shipped
+  Cancelled(String)
+}
+
+enum CheckoutState {
+  Idle
+  Submitting
+  Failed(String)
+  Done(String)
+}
+
+model Product {
+  id: String
+  name: String where len(name) >= 1
+  description: String = ""
+  tagline: String = ""
+  long_description: String = ""
+  category: String = "Escritorio"
+  price_cents: Int = 0
+  stock: Int = 0
+  badge: String = ""
+  image_url: String = ""
+  material: String = ""
+  dimensions: String = ""
+  warranty: String = "24 meses"
+  shipping_eta: String = "24–48 h"
+  rating_tenths: Int = 48
+  review_count: Int = 24
+  highlights: List<String> = []
+}
+
+model Review {
+  id: String
+  product_id: String
+  author: String
+  rating: Int
+  comment: String
+  created_at: Int = 0
+}
+
+model CartItem {
+  product_id: String
+  name: String
+  unit_price_cents: Int
+  qty: Int
+}
+
+model CartTotals {
+  item_count: Int
+  subtotal_cents: Int
+  discount_cents: Int
+  shipping_cents: Int
+  total_cents: Int
+  coupon_label: String
+}
+
+model Order {
+  id: String
+  customer_name: String
+  customer_email: String
+  items_summary: String
+  subtotal_cents: Int
+  discount_cents: Int
+  shipping_cents: Int
+  total_cents: Int
+  coupon_code: String = ""
+  status: OrderStatus = OrderStatus.Confirmed
+  created_at: Int = 0
+}
+
+fn product_svg(kind: String) -> String {
+  if kind == "headphones" {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F4F8F5'/><stop offset='100%25' stop-color='%23DCE7E0'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='168' rx='72' ry='10' fill='%23172721' fill-opacity='0.10'/><path d='M110 116 A70 70 0 0 1 250 116' fill='none' stroke='%23172721' stroke-width='12' stroke-linecap='round'/><path d='M122 114 A58 58 0 0 1 238 114' fill='none' stroke='%2314634C' stroke-opacity='0.28' stroke-width='3'/><rect x='94' y='100' width='30' height='54' rx='14' fill='%2314634C'/><rect x='101' y='108' width='8' height='38' rx='4' fill='%2334D399' fill-opacity='0.35'/><rect x='236' y='100' width='30' height='54' rx='14' fill='%2314634C'/><rect x='251' y='108' width='8' height='38' rx='4' fill='%2334D399' fill-opacity='0.35'/><circle cx='180' cy='96' r='56' fill='none' stroke='%2314634C' stroke-opacity='0.14' stroke-dasharray='4 6' stroke-width='2'/></svg>"
+  } else if kind == "keyboard" {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F7F4EE'/><stop offset='100%25' stop-color='%23E5DFD3'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='158' rx='112' ry='10' fill='%23172721' fill-opacity='0.10'/><rect x='62' y='56' width='236' height='88' rx='14' fill='%23172721'/><rect x='76' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='106' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='136' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='166' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='196' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='226' y='70' width='58' height='18' rx='4' fill='%2314634C'/><rect x='76' y='94' width='36' height='18' rx='4' fill='%23DDE3DB'/><rect x='118' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='148' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='178' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='208' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='238' y='94' width='46' height='18' rx='4' fill='%23D97706'/><rect x='76' y='118' width='40' height='14' rx='4' fill='%23DDE3DB'/><rect x='122' y='118' width='112' height='14' rx='4' fill='%23F5F6F1'/><rect x='240' y='118' width='44' height='14' rx='4' fill='%23DDE3DB'/></svg>"
+  } else if kind == "lamp" {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='55%25'><stop offset='0%25' stop-color='%23FFF8E7'/><stop offset='100%25' stop-color='%23EBE2CE'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><polygon points='110,104 250,104 290,174 70,174' fill='%23FDE68A' fill-opacity='0.26'/><polygon points='136,52 224,52 246,104 114,104' fill='%2314634C'/><ellipse cx='180' cy='104' rx='66' ry='11' fill='%23FEF3C7'/><rect x='175' y='104' width='10' height='52' fill='%23172721'/><rect x='142' y='152' width='76' height='12' rx='6' fill='%23172721'/></svg>"
+  } else if kind == "hub" {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F1F5F8'/><stop offset='100%25' stop-color='%23DCE4EA'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='144' rx='98' ry='10' fill='%23172721' fill-opacity='0.10'/><path d='M36 100 L82 100' stroke='%23172721' stroke-width='6' stroke-linecap='round'/><rect x='82' y='74' width='196' height='52' rx='13' fill='%23172721'/><rect x='102' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='136' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='170' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='204' y='93' width='24' height='14' rx='4' fill='%23334155'/><circle cx='252' cy='100' r='7' fill='%2310B981'/><circle cx='252' cy='100' r='12' fill='%2310B981' fill-opacity='0.22'/></svg>"
+  } else if kind == "mug" {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='60%25'><stop offset='0%25' stop-color='%23F8F2EE'/><stop offset='100%25' stop-color='%23E8DDD6'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='176' cy='162' rx='56' ry='9' fill='%23172721' fill-opacity='0.10'/><path d='M154 48 C154 36 164 36 164 26' fill='none' stroke='%2314634C' stroke-opacity='0.35' stroke-width='3' stroke-linecap='round'/><path d='M178 46 C178 34 188 34 188 24' fill='none' stroke='%2314634C' stroke-opacity='0.35' stroke-width='3' stroke-linecap='round'/><rect x='128' y='66' width='88' height='88' rx='16' fill='%23FFFFFF' stroke='%23172721' stroke-width='6'/><path d='M216 84 C250 84 250 132 216 132' fill='none' stroke='%23172721' stroke-width='6'/><rect x='139' y='78' width='66' height='14' rx='7' fill='%2314634C'/></svg>"
+  } else {
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='60%25'><stop offset='0%25' stop-color='%23F3F5F0'/><stop offset='100%25' stop-color='%23DFE5DC'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='158' rx='124' ry='10' fill='%23172721' fill-opacity='0.10'/><rect x='50' y='54' width='260' height='92' rx='16' fill='%23475950'/><rect x='66' y='70' width='228' height='60' rx='10' fill='none' stroke='%23F5F6F1' stroke-opacity='0.75' stroke-dasharray='6 6' stroke-width='2'/><rect x='258' y='118' width='30' height='12' rx='4' fill='%2314634C'/></svg>"
+  }
+}
+
+fn default_products() -> List<Product> {
+  [
+    Product(
+      id: "p-audio-1",
+      name: "Audífonos Studio ANC",
+      description: "Cancelación activa y 40 h de batería con perfil cálido.",
+      tagline: "Acústica de referencia en aluminio cepillado",
+      long_description: "Diseñados para sesiones profundas de programación y mezcla. Incorporan drivers de neodimio de 40 mm, cancelación híbrida de hasta -42 dB con modo transparencia natural y almohadillas de espuma viscoelástica reemplazables.",
+      category: "Audio",
+      price_cents: 18900,
+      stock: 5,
+      badge: "Top ventas",
+      image_url: product_svg("headphones"),
+      material: "Aluminio anodizado · Espuma viscoelástica",
+      dimensions: "192 × 168 × 78 mm · 245 g",
+      warranty: "24 meses",
+      shipping_eta: "Envío express 24–48 h",
+      rating_tenths: 49,
+      review_count: 128,
+      highlights: ["ANC híbrida -42 dB", "40 h de batería + USB-C", "Bluetooth 5.4 multipunto"]
+    ),
+    Product(
+      id: "p-desk-1",
+      name: "Teclado Mecánico 65%",
+      description: "Chasis de aluminio anodizado con switches táctiles silenciosos.",
+      tagline: "Precisión táctil CNC con gasket mount",
+      long_description: "Cuerpo mecanizado en bloque sólido de aluminio 6063 con montaje gasket de silicona que absorbe vibraciones. Hot-swap compatible con switches de 5 pines, firmware QMK/VIA y triple conectividad inalámbrica.",
+      category: "Escritorio",
+      price_cents: 14500,
+      stock: 4,
+      badge: "Nuevo",
+      image_url: product_svg("keyboard"),
+      material: "Aluminio CNC 6063 · Keycaps PBT doble inyección",
+      dimensions: "315 × 114 × 31 mm · 1.18 kg",
+      warranty: "36 meses",
+      shipping_eta: "Envío express 24–48 h",
+      rating_tenths: 48,
+      review_count: 94,
+      highlights: ["Hot-swap 5 pines + QMK/VIA", "Gasket mount silencioso", "USB-C + 2.4 GHz + BT"]
+    ),
+    Product(
+      id: "p-desk-2",
+      name: "Lámpara Nórdica LED",
+      description: "Luz regulable sin reflejos para sesiones largas de código.",
+      tagline: "Iluminación circadiana CRI 97+ sin parpadeo",
+      long_description: "Óptica asimétrica pensada para iluminar únicamente el escritorio sin generar reflejos en monitores mate o brillantes. Control táctil continuo de 2700K cálido a 5500K luz día con memoria automática.",
+      category: "Escritorio",
+      price_cents: 8900,
+      stock: 6,
+      badge: "",
+      image_url: product_svg("lamp"),
+      material: "Acero lacado mate · Difusor óptico PMMA",
+      dimensions: "420 × 180 × 150 mm · 1.4 kg",
+      warranty: "24 meses",
+      shipping_eta: "24–48 h",
+      rating_tenths: 47,
+      review_count: 61,
+      highlights: ["CRI 97+ sin flicker", "2700K–5500K regulable", "Cero reflejos en pantalla"]
+    ),
+    Product(
+      id: "p-acc-1",
+      name: "Hub USB-C 8 en 1",
+      description: "HDMI 4K, 100W Power Delivery y lector SD ultrarrápido.",
+      tagline: "Un solo cable para todo tu setup de escritorio",
+      long_description: "Disipador pasivo de aluminio estriado para transferencias sostenidas a 10 Gbps sin estrangulamiento térmico. Incluye HDMI 4K@60Hz, Ethernet Gigabit, 100W PD pass-through y doble lector SD/microSD UHS-II.",
+      category: "Accesorios",
+      price_cents: 6400,
+      stock: 8,
+      badge: "",
+      image_url: product_svg("hub"),
+      material: "Aluminio disipador · Cable trenzado Kevlar",
+      dimensions: "118 × 46 × 14 mm · 96 g",
+      warranty: "24 meses",
+      shipping_eta: "24–48 h",
+      rating_tenths: 48,
+      review_count: 73,
+      highlights: ["HDMI 4K 60Hz HDR", "100W Power Delivery", "Lector SD UHS-II 312 MB/s"]
+    ),
+    Product(
+      id: "p-acc-2",
+      name: "Taza Térmica Cerámica",
+      description: "Doble pared mate que mantiene el café caliente 3 horas.",
+      tagline: "Sensación cerámica con aislamiento al vacío",
+      long_description: "Interior recubierto en cerámica pura para cero sabor metálico, combinada con acero inoxidable de doble pared al vacío. Base de silicona silenciosa para apoyar sin golpes junto al micrófono.",
+      category: "Accesorios",
+      price_cents: 3200,
+      stock: 10,
+      badge: "",
+      image_url: product_svg("mug"),
+      material: "Acero 18/8 · Recubrimiento interior cerámico",
+      dimensions: "350 ml · Ø 84 × 112 mm · 280 g",
+      warranty: "12 meses",
+      shipping_eta: "24–48 h",
+      rating_tenths: 49,
+      review_count: 152,
+      highlights: ["Interior 100% cerámico", "3 h caliente / 6 h frío", "Base de silicona silenciosa"]
+    ),
+    Product(
+      id: "p-desk-3",
+      name: "Desk Mat de Fieltro Merino",
+      description: "Superficie suave de lana natural para teclado y ratón.",
+      tagline: "Textura orgánica que enmarca tu espacio de trabajo",
+      long_description: "Fieltro de lana merino alemana de 3.5 mm con reverso de corcho natural antideslizante. Amortigua el sonido acústico del teclado mecánico y protege escritorios de madera maciza contra rayaduras.",
+      category: "Escritorio",
+      price_cents: 4800,
+      stock: 3,
+      badge: "Últimas unidades",
+      image_url: product_svg("mat"),
+      material: "Lana merino 100% · Base de corcho natural",
+      dimensions: "900 × 400 × 3.5 mm · 410 g",
+      warranty: "24 meses",
+      shipping_eta: "24–48 h",
+      rating_tenths: 48,
+      review_count: 47,
+      highlights: ["Lana merino 3.5 mm", "Reverso de corcho antideslizante", "Amortiguación acústica"]
+    )
+  ]
+}
+
+fn default_reviews() -> List<Review> {
+  [
+    Review(id: "rev-1", product_id: "p-audio-1", author: "Camila R.", rating: 5, comment: "La cancelación de ruido en oficina abierta es impecable y no aprietan nada tras 6 horas.", created_at: 100),
+    Review(id: "rev-2", product_id: "p-audio-1", author: "Mateo V.", rating: 5, comment: "Sonido limpio y cálido; el cambio multipunto entre Mac y móvil funciona al instante.", created_at: 90),
+    Review(id: "rev-3", product_id: "p-desk-1", author: "Sofía D.", rating: 5, comment: "El sonido thocky de fábrica sorprende. El chasis de aluminio se siente como un tanque.", created_at: 85),
+    Review(id: "rev-4", product_id: "p-desk-2", author: "Diego M.", rating: 5, comment: "Cero reflejo en mi monitor OLED. La luz cálida de noche descansa muchísimo la vista.", created_at: 80),
+    Review(id: "rev-5", product_id: "p-acc-1", author: "Elena P.", rating: 5, comment: "Maneja 4K@60Hz y carga mi portátil a 100W sin calentarse casi nada.", created_at: 75),
+    Review(id: "rev-6", product_id: "p-acc-2", author: "Lucas T.", rating: 5, comment: "Por fin una taza térmica que no altera el sabor del espresso.", created_at: 70),
+    Review(id: "rev-7", product_id: "p-desk-3", author: "Valeria G.", rating: 5, comment: "Le dio un acabado editorial increíble a mi escritorio y redujo el eco del teclado.", created_at: 65)
+  ]
+}
+
+fn format_rating(tenths: Int) -> String {
+  let whole = floor(tenths / 10)
+  let dec = tenths % 10
+  "{whole}.{dec}"
+}
+
+fn stars_text(rating: Int) -> String {
+  if rating >= 5 {
+    return "★★★★★"
+  } else if rating == 4 {
+    return "★★★★☆"
+  } else if rating == 3 {
+    return "★★★☆☆"
+  } else if rating == 2 {
+    return "★★☆☆☆"
+  }
+  "★☆☆☆☆"
+}
+
+fn parse_rating_str(raw: String) -> Int {
+  match raw.trim() {
+    "5" => 5
+    "4" => 4
+    "3" => 3
+    "2" => 2
+    "1" => 1
+    _ => 5
+  }
+}
+
+fn status_label(s: OrderStatus) -> String {
+  match s {
+    OrderStatus.Confirmed => "Confirmado"
+    OrderStatus.Shipped => "Enviado"
+    OrderStatus.Cancelled(reason) => "Cancelado: {reason}"
+  }
+}
+
+fn status_tone(s: OrderStatus) -> String {
+  match s {
+    OrderStatus.Confirmed => "success"
+    OrderStatus.Shipped => "accent"
+    OrderStatus.Cancelled(_) => "danger"
+  }
+}
+
+fn is_submitting(cs: CheckoutState) -> Bool {
+  match cs {
+    CheckoutState.Submitting => true
+    CheckoutState.Idle => false
+    CheckoutState.Failed(_) => false
+    CheckoutState.Done(_) => false
+  }
+}
+
+fn find_product_by_id(products: List<Product>, target_id: String) -> Option<Product> {
+  for p in products {
+    if p.id == target_id {
+      return some(p)
+    }
+  }
+  None
+}
+
+fn calc_totals(items: List<CartItem>, coupon_raw: String) -> CartTotals {
+  let mut item_count = 0
+  let mut subtotal = 0
+  for item in items {
+    item_count += item.qty
+    subtotal += item.unit_price_cents * item.qty
+  }
+
+  let code = coupon_raw.trim().toUpperCase()
+  let mut discount = 0
+  let mut coupon_label = ""
+  let mut free_shipping = subtotal >= 15000
+
+  if code == "AETHER10" {
+    discount = floor((subtotal * 10) / 100)
+    coupon_label = "AETHER10 (-10%)"
+  } else if code == "AETHER20" {
+    discount = floor((subtotal * 20) / 100)
+    coupon_label = "AETHER20 (-20%)"
+  } else if code == "ENVIOGRATIS" {
+    free_shipping = true
+    coupon_label = "ENVIOGRATIS"
+  }
+
+  let after_discount = subtotal - discount
+  let shipping = if subtotal == 0 || free_shipping { 0 } else { 900 }
+  let total = after_discount + shipping
+
+  CartTotals(
+    item_count: item_count,
+    subtotal_cents: subtotal,
+    discount_cents: discount,
+    shipping_cents: shipping,
+    total_cents: total,
+    coupon_label: coupon_label
+  )
+}
+
+fn is_valid_coupon(coupon_raw: String) -> Bool {
+  let code = coupon_raw.trim().toUpperCase()
+  code == "" || code == "AETHER10" || code == "AETHER20" || code == "ENVIOGRATIS"
+}
+
+fn filter_products(products: List<Product>, category: String, query: String, sort: SortOrder) -> List<Product> {
+  let q = query.trim().toLowerCase()
+  let filtered = products.filter((p) => {
+    let cat_ok = category == "Todo" || p.category == category
+    let q_ok = len(q) == 0 || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.tagline.toLowerCase().includes(q)
+    cat_ok && q_ok
+  })
+  match sort {
+    SortOrder.Featured => filtered
+    SortOrder.PriceAsc => filtered.sorted((a, b) => a.price_cents - b.price_cents)
+    SortOrder.PriceDesc => filtered.sorted((a, b) => b.price_cents - a.price_cents)
+  }
+}
+
+fn badge_tone(badge: String) -> String {
+  if badge == "Últimas unidades" {
+    return "warning"
+  } else if badge == "Nuevo" {
+    return "accent"
+  } else {
+    return "success"
+  }
+}
+
+fn cart_qty_for(items: List<CartItem>, product_id: String) -> Int {
+  let mut qty = 0
+  for item in items {
+    if item.product_id == product_id {
+      qty = item.qty
+    }
+  }
+  qty
+}
+
+fn add_qty_to_cart(items: List<CartItem>, product: Product, qty: Int) -> List<CartItem> {
+  let exists = items.some((i) => i.product_id == product.id)
+  if exists {
+    return items.map((i) => if i.product_id == product.id { i.with(qty: i.qty + qty) } else { i })
+  }
+  let mut next = items.map((i) => i)
+  next.push(CartItem(
+    product_id: product.id,
+    name: product.name,
+    unit_price_cents: product.price_cents,
+    qty: qty
+  ))
+  next
+}
+
+fn update_cart_qty(items: List<CartItem>, product_id: String, delta: Int) -> List<CartItem> {
+  items
+    .map((i) => if i.product_id == product_id { i.with(qty: i.qty + delta) } else { i })
+    .filter((i) => i.qty > 0)
+}
+
+fn validate_customer(name: String, email: String) -> Result<Bool, String> {
+  let clean_name = name.trim()
+  let clean_email = email.trim().toLowerCase()
+  if len(clean_name) < 2 {
+    return err("Escribe tu nombre completo para confirmar el pedido.")
+  }
+  if !clean_email.includes("@") || !clean_email.includes(".") {
+    return err("Ingresa un correo electrónico válido.")
+  }
+  ok(true)
+}
+
+fn merge_cart_items(items: List<CartItem>) -> Result<List<CartItem>, String> {
+  let mut merged: List<CartItem> = []
+  for req in items {
+    if req.qty < 1 {
+      return err("Cantidad inválida en el carrito.")
+    }
+    let already = merged.some((m) => m.product_id == req.product_id)
+    if already {
+      merged = merged.map((m) => if m.product_id == req.product_id { m.with(qty: m.qty + req.qty) } else { m })
+    } else {
+      merged.push(req)
+    }
+  }
+  ok(merged)
+}

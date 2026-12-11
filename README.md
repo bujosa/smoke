@@ -4,9 +4,9 @@
 
 **An AI-Agent-First, Full-Stack Programming Language for Backend, Web, and Mobile.**
 
-*One `.ae` file → Backend HTTP + RPC Server (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
+*`.ae` modules → Backend HTTP + RPC + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.3.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.4.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,10 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Multi-File Modules (`v0.4`)** | Split apps cleanly with `import "./models.ae"`, diamond deduplication, cycle (`E0040`) & missing-file (`E0041`) checks, and exact per-file diagnostics. |
+| **Native SQLite + HMAC Auth (`v0.4`)** | Zero-dependency SQLite WAL storage (`node:sqlite`/`bun:sqlite` + JSON fallback) and real HMAC-SHA256 Bearer auth (`uses [secrets]`, `uses [auth.user]`, `uses [auth.admin]`) isolated per request via `AsyncLocalStorage`. |
+| **Stateful Components, `Slot()` & Router (`v0.4`)** | Any `view` can hold local `state`, `on_mount`, `fn` methods, and `Slot()` children; `route "/product/:id" -> View` + `ui.navigate`/`ui.back` compile to SPA History (Web) and stack navigation (Mobile). |
+| **`match` & `if let` in `render {}` (`v0.4`)** | Exhaustive `match` (`E0120`) and `if let Some(x) = opt` directly inside UI render trees, plus `if let` expressions and math builtins (`floor`, `ceil`, `round`, `min`, `max`, `abs`). |
 | **Gradual Type Checker (`v0.3`)** | Infers literals, models, `.with()`, lambdas, `db.*` tables, and catches mismatches, unknown fields/methods/tables, and immutable reassignment (`E0110`–`E0115`) with autofixes. |
 | **Typed `enum` + Exhaustive `match`** | Unit & single-payload enums (`Enum.Variant`, `Enum.values()`), qualified patterns, and hard-error exhaustiveness (`E0120`) for enums, `Result`, `Option`, `Bool`, and literals. |
 | **Composable Views & UI Validation** | Stateless parameterized `view` components (`Action` props) compiled to Web & Mobile, plus static tag/prop checking with did-you-mean autofixes (`E0130`–`E0136`). |
@@ -123,7 +127,7 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite (29 Rust tests)
+# 2. Run the compiler test suite (35 Rust tests)
 cargo test
 
 # 3. Check, test, and run the included full-stack apps (Todo + Store)

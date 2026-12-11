@@ -1,0 +1,252 @@
+// Aether Store v0.4 — Composable Components (Stateful Views + Slot() Children)
+
+import "./models.ae"
+import "./store.ae"
+
+// Wrapper component using Slot() children composition
+view Panel(title: String, badge_text: String) uses [ui] {
+  render {
+    Card(padding: 16, variant: "default") {
+      Column(gap: 12, padding: 0) {
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Text(title)
+          if badge_text != "" {
+            Badge(text: badge_text, tone: "accent")
+          }
+        }
+        Slot()
+      }
+    }
+  }
+}
+
+// Stateful child component: manages its own form state, validation & RPC call
+view ReviewComposer(product_id: String, on_posted: Action) uses [ui, net] {
+  state author: String = ""
+  state rating: String = "5"
+  state comment: String = ""
+  state error_msg: String = ""
+  state saving: Bool = false
+
+  fn submit() uses [ui, net] {
+    if saving {
+      return
+    }
+    error_msg = ""
+    saving = true
+    let rating_num = parse_rating_str(rating)
+    match Store.add_review(product_id, author, rating_num, comment) {
+      Ok(_) => {
+        author = ""
+        comment = ""
+        rating = "5"
+        saving = false
+        ui.toast("✦ Reseña publicada — ¡gracias!")
+        on_posted()
+      }
+      Err(msg) => {
+        saving = false
+        error_msg = msg
+      }
+    }
+  }
+
+  render {
+    Panel(title: "Escribe una reseña", badge_text: "Verificada") {
+      Column(gap: 8, padding: 0) {
+        Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
+          Input(value: bind author, placeholder: "Tu nombre", label: "Autor de la reseña", control_id: "review-author", grow: true)
+          Select(value: bind rating, options: ["5", "4", "3", "2", "1"], label: "Estrellas", control_id: "review-rating")
+        }
+        Input(value: bind comment, placeholder: "¿Qué te pareció el producto?", label: "Comentario", control_id: "review-comment", grow: true, on_submit: submit)
+        if error_msg != "" {
+          Banner(tone: "error", text: error_msg)
+        }
+        Button(
+          label: if saving { "Publicando…" } else { "Publicar reseña" },
+          variant: "secondary",
+          size: "sm",
+          disabled: saving,
+          control_id: "submit-review-btn",
+          on_click: submit
+        )
+      }
+    }
+  }
+}
+
+view ProductCard(product: Product, disabled: Bool, on_detail: Action, on_page: Action, on_add: Action) uses [ui] {
+  render {
+    Card(padding: 14, variant: "product") {
+      Column(gap: 10, padding: 0) {
+        Image(src: product.image_url, alt: product.name, height: 142, on_click: on_detail)
+        Row(gap: 6, align: "center", justify: "between", compact: "wrap") {
+          Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
+            Badge(text: product.category, tone: "neutral")
+            if product.badge != "" {
+              Badge(text: product.badge, tone: badge_tone(product.badge))
+            }
+          }
+          Badge(text: "★ {format_rating(product.rating_tenths)} ({product.review_count})", tone: "accent")
+        }
+        Column(gap: 4, padding: 0) {
+          Text(product.name)
+          Subheading(product.description)
+        }
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Column(gap: 2, padding: 0) {
+            Price(cents: product.price_cents, size: "lg")
+            if product.stock > 0 {
+              Subheading("Stock: {product.stock}")
+            } else {
+              Badge(text: "Agotado", tone: "danger")
+            }
+          }
+          Row(gap: 6, align: "center", justify: "end", compact: "keep") {
+            Button(
+              label: "Vista rápida",
+              variant: "secondary",
+              size: "sm",
+              control_id: "detail-{product.id}",
+              on_click: on_detail
+            )
+            Button(
+              label: "↗",
+              variant: "ghost",
+              size: "sm",
+              control_id: "page-{product.id}",
+              on_click: on_page
+            )
+            Button(
+              label: if product.stock == 0 { "Agotado" } else { "+ Agregar" },
+              variant: "primary",
+              size: "sm",
+              disabled: product.stock == 0 || disabled,
+              control_id: "add-{product.id}",
+              on_click: on_add
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+view ProductDetailSpecs(product: Product) uses [ui] {
+  render {
+    Column(gap: 14, padding: 0) {
+      Image(src: product.image_url, alt: product.name, height: 220)
+      Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
+        Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
+          Badge(text: product.category, tone: "neutral")
+          if product.badge != "" {
+            Badge(text: product.badge, tone: badge_tone(product.badge))
+          }
+          Badge(text: "★ {format_rating(product.rating_tenths)} · {product.review_count} reseñas", tone: "accent")
+        }
+        if product.stock > 0 {
+          Badge(text: "En stock ({product.stock} uds.)", tone: "success")
+        } else {
+          Badge(text: "Agotado", tone: "danger")
+        }
+      }
+      Text(product.long_description)
+      if len(product.highlights) > 0 {
+        Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
+          for feat in product.highlights {
+            Badge(text: "✦ {feat}", tone: "neutral")
+          }
+        }
+      }
+      Panel(title: "Ficha técnica", badge_text: product.warranty) {
+        Column(gap: 2, padding: 0) {
+          SpecRow(label: "Materiales", value: product.material)
+          SpecRow(label: "Dimensiones", value: product.dimensions)
+          SpecRow(label: "Garantía", value: product.warranty)
+          SpecRow(label: "Entrega", value: product.shipping_eta)
+        }
+      }
+    }
+  }
+}
+
+view ReviewCard(review: Review) uses [ui] {
+  render {
+    Card(padding: 12, variant: "item") {
+      Column(gap: 4, padding: 0) {
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Text(review.author)
+          Badge(text: "{stars_text(review.rating)} {review.rating}/5", tone: "accent")
+        }
+        Subheading(review.comment)
+      }
+    }
+  }
+}
+
+view CartLine(item: CartItem, disabled: Bool, on_dec: Action, on_inc: Action) uses [ui] {
+  render {
+    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+      Column(gap: 2, padding: 0) {
+        Text(item.name)
+        Price(cents: item.unit_price_cents * item.qty, size: "sm")
+      }
+      Row(gap: 4, align: "center", justify: "end", compact: "keep") {
+        Button(label: "−", variant: "secondary", size: "sm", disabled: disabled, on_click: on_dec)
+        Text("{item.qty}")
+        Button(label: "+", variant: "secondary", size: "sm", disabled: disabled, on_click: on_inc)
+      }
+    }
+  }
+}
+
+view OrderRow(order: Order) uses [ui] {
+  render {
+    Card(padding: 16, variant: "item") {
+      Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
+        Column(gap: 4, padding: 0) {
+          Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
+            Text(order.id)
+            Badge(text: status_label(order.status), tone: status_tone(order.status))
+            if order.coupon_code != "" {
+              Badge(text: order.coupon_code, tone: "accent")
+            }
+          }
+          Text(order.items_summary, muted: true)
+          Subheading("{order.customer_name} · {order.customer_email}")
+        }
+        Price(cents: order.total_cents, size: "lg")
+      }
+    }
+  }
+}
+
+view TotalsPanel(totals: CartTotals) uses [ui] {
+  render {
+    Column(gap: 6, padding: 0) {
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Subheading("Subtotal")
+        Price(cents: totals.subtotal_cents, size: "sm")
+      }
+      if totals.discount_cents > 0 {
+        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+          Subheading("Descuento")
+          Badge(text: "-${(totals.discount_cents / 100).toFixed(2)}", tone: "success")
+        }
+      }
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Subheading("Envío")
+        if totals.shipping_cents == 0 {
+          Badge(text: "Gratis", tone: "success")
+        } else {
+          Price(cents: totals.shipping_cents, size: "sm")
+        }
+      }
+      Divider()
+      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+        Text("Total")
+        Price(cents: totals.total_cents, size: "lg")
+      }
+    }
+  }
+}

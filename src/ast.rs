@@ -7,6 +7,7 @@ pub struct Program {
 
 #[derive(Debug, Clone)]
 pub enum Item {
+    Import(ImportDecl),
     Model(ModelDecl),
     Enum(EnumDecl),
     Service(ServiceDecl),
@@ -14,6 +15,13 @@ pub enum Item {
     Route(RouteDecl),
     Fn(FnDecl),
     Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: String,
+    pub path_span: Span,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -314,6 +322,13 @@ pub enum ExprKind {
 }
 
 #[derive(Debug, Clone)]
+pub struct UiMatchArm {
+    pub pattern: Pattern,
+    pub body: Vec<UiNode>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiNode {
     Element {
         tag: String,
@@ -326,6 +341,18 @@ pub enum UiNode {
         cond: Expr,
         then_nodes: Vec<UiNode>,
         else_nodes: Vec<UiNode>,
+        span: Span,
+    },
+    IfLet {
+        pattern: Pattern,
+        expr: Expr,
+        then_nodes: Vec<UiNode>,
+        else_nodes: Vec<UiNode>,
+        span: Span,
+    },
+    Match {
+        subject: Expr,
+        arms: Vec<UiMatchArm>,
         span: Span,
     },
     For {

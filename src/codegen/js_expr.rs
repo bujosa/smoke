@@ -65,6 +65,12 @@ function uid() {
 }
 function now() { return Date.now(); }
 function print(...args) { console.log(...args); }
+function floor(n) { return Math.floor(Number(n)); }
+function ceil(n) { return Math.ceil(Number(n)); }
+function round(n) { return Math.round(Number(n)); }
+function min(...a) { return Math.min(...a); }
+function max(...a) { return Math.max(...a); }
+function abs(n) { return Math.abs(Number(n)); }
 const time = {
   wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); }
 };
@@ -412,7 +418,7 @@ fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, dest: &Dest, indent: &str) -> Str
     out
 }
 
-fn pattern_match_parts(
+pub(crate) fn pattern_match_parts(
     pattern: &Pattern,
     mvar: &str,
     ctx: &EmitCtx,

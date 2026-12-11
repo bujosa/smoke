@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use std::process::{self, Command};
 use std::time::Instant;
 
-use aether::analyze;
-use aether::codegen::{build_program, test_runner, BuildTarget};
-use aether::diagnostic::diagnostics_to_json;
+use aether::{analyze_file, codegen::{build_program, test_runner, BuildTarget}};
+use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes;
 use aether::json::Json;
 use aether::outline::{build_outline_json, render_outline_human};
@@ -34,7 +33,7 @@ fn main() {
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
         "--version" | "-v" => {
-            println!("aether 0.3.0");
+            println!("aether 0.4.0");
             0
         }
         other => {
@@ -48,7 +47,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.3.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.4.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
@@ -104,20 +103,19 @@ fn cmd_check(args: &[String]) -> i32 {
         return 1;
     };
     let json_mode = has_flag(args, "--json");
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+
+    let start = Instant::now();
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let start = Instant::now();
-    let res = analyze(&file_path, source);
     let elapsed_ms = start.elapsed().as_millis();
 
     if json_mode {
-        println!("{}", diagnostics_to_json(&res.file, &res.diagnostics));
+        println!("{}", diagnostics_to_json_with_map(&res.files, &res.diagnostics));
     } else if res.diagnostics.is_empty() {
         println!(
             "OK: '{}' passed type, effect, and boundary checks in {}ms.",
@@ -125,7 +123,7 @@ fn cmd_check(args: &[String]) -> i32 {
         );
     } else {
         for d in &res.diagnostics {
-            eprint!("{}", d.render_human(&res.file));
+            eprint!("{}", d.render_human_with_map(&res.files));
         }
     }
 
@@ -197,15 +195,14 @@ fn cmd_outline(args: &[String]) -> i32 {
         return 1;
     };
     let json_mode = has_flag(args, "--json");
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let res = analyze(&file_path, source);
     if json_mode {
         println!("{}", build_outline_json(&res.program, &res.file));
     } else {
@@ -235,22 +232,20 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     };
 
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+    let start = Instant::now();
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let start = Instant::now();
-    let res = analyze(&file_path, source);
     if res.has_errors() {
         if json_mode {
-            println!("{}", diagnostics_to_json(&res.file, &res.diagnostics));
+            println!("{}", diagnostics_to_json_with_map(&res.files, &res.diagnostics));
         } else {
             for d in &res.diagnostics {
-                eprint!("{}", d.render_human(&res.file));
+                eprint!("{}", d.render_human_with_map(&res.files));
             }
         }
         return 1;
@@ -299,21 +294,20 @@ fn cmd_test(args: &[String]) -> i32 {
         return 1;
     };
     let json_mode = has_flag(args, "--json");
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let res = analyze(&file_path, source);
     if res.has_errors() {
         if json_mode {
-            println!("{}", diagnostics_to_json(&res.file, &res.diagnostics));
+            println!("{}", diagnostics_to_json_with_map(&res.files, &res.diagnostics));
         } else {
             for d in &res.diagnostics {
-                eprint!("{}", d.render_human(&res.file));
+                eprint!("{}", d.render_human_with_map(&res.files));
             }
         }
         return 1;
@@ -343,19 +337,17 @@ fn cmd_dev(args: &[String]) -> i32 {
     let port = get_opt(args, "--port").unwrap_or_else(|| "3000".to_string());
     let out_dir = PathBuf::from(".aether-dev");
 
-    let source = match load_source(&file_path) {
-        Ok(s) => s,
+    let start = Instant::now();
+    let res = match analyze_file(&file_path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{}", e);
             return 1;
         }
     };
-
-    let start = Instant::now();
-    let res = analyze(&file_path, source);
     if res.has_errors() {
         for d in &res.diagnostics {
-            eprint!("{}", d.render_human(&res.file));
+            eprint!("{}", d.render_human_with_map(&res.files));
         }
         return 1;
     }

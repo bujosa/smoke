@@ -4,7 +4,11 @@ use crate::lexer::{Lexer, Token, TokenKind};
 use crate::span::Span;
 
 pub fn parse(source: &str) -> (Program, Vec<Diagnostic>) {
-    let (tokens, mut diagnostics) = Lexer::new(source).tokenize();
+    parse_with_offset(source, 0)
+}
+
+pub fn parse_with_offset(source: &str, base_offset: usize) -> (Program, Vec<Diagnostic>) {
+    let (tokens, mut diagnostics) = Lexer::new_with_offset(source, base_offset).tokenize();
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -96,6 +100,11 @@ impl Parser {
         let mut items = Vec::new();
         while !self.check(&TokenKind::Eof) {
             match self.peek_kind() {
+                TokenKind::Import => {
+                    if let Some(imp) = self.parse_import() {
+                        items.push(Item::Import(imp));
+                    }
+                }
                 TokenKind::Model => {
                     if let Some(m) = self.parse_model() {
                         items.push(Item::Model(m));
@@ -151,6 +160,35 @@ impl Parser {
             }
         }
         Program { items }
+    }
+
+    fn parse_import(&mut self) -> Option<ImportDecl> {
+        let start = self.expect(&TokenKind::Import, "'import'")?.span;
+        let (path, path_span) = match self.peek_kind().clone() {
+            TokenKind::StringLit(s) => {
+                let sp = self.advance().span;
+                (s, sp)
+            }
+            _ => {
+                let tok = self.peek().clone();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0014",
+                        "syntax",
+                        "Expected string literal path after 'import' (e.g. import \"./models.ae\")",
+                        tok.span,
+                    )
+                    .with_hint("Write: import \"./models.ae\""),
+                );
+                return None;
+            }
+        };
+        self.eat(&TokenKind::Semi);
+        Some(ImportDecl {
+            path,
+            path_span,
+            span: start.merge(path_span),
+        })
     }
 
     fn parse_model(&mut self) -> Option<ModelDecl> {
@@ -693,6 +731,35 @@ impl Parser {
         match self.peek_kind() {
             TokenKind::If => {
                 let start = self.advance().span;
+                if self.eat(&TokenKind::Let).is_some() {
+                    let pattern = self.parse_pattern()?;
+                    self.expect(&TokenKind::Eq, "'='")?;
+                    let expr = self.parse_expr()?;
+                    self.expect(&TokenKind::LBrace, "'{'")?;
+                    let then_nodes = self.parse_ui_nodes();
+                    let mut end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                    let else_nodes = if self.eat(&TokenKind::Else).is_some() {
+                        if self.check(&TokenKind::If) {
+                            let nested = self.parse_ui_node()?;
+                            end = ui_node_span(&nested);
+                            vec![nested]
+                        } else {
+                            self.expect(&TokenKind::LBrace, "'{'")?;
+                            let nodes = self.parse_ui_nodes();
+                            end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                            nodes
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    return Some(UiNode::IfLet {
+                        pattern,
+                        expr,
+                        then_nodes,
+                        else_nodes,
+                        span: start.merge(end),
+                    });
+                }
                 let cond = self.parse_expr()?;
                 self.expect(&TokenKind::LBrace, "'{'")?;
                 let then_nodes = self.parse_ui_nodes();
@@ -700,11 +767,7 @@ impl Parser {
                 let else_nodes = if self.eat(&TokenKind::Else).is_some() {
                     if self.check(&TokenKind::If) {
                         let nested = self.parse_ui_node()?;
-                        end = match &nested {
-                            UiNode::If { span, .. }
-                            | UiNode::For { span, .. }
-                            | UiNode::Element { span, .. } => *span,
-                        };
+                        end = ui_node_span(&nested);
                         vec![nested]
                     } else {
                         self.expect(&TokenKind::LBrace, "'{'")?;
@@ -719,6 +782,38 @@ impl Parser {
                     cond,
                     then_nodes,
                     else_nodes,
+                    span: start.merge(end),
+                })
+            }
+            TokenKind::Match => {
+                let start = self.advance().span;
+                let subject = self.parse_expr()?;
+                self.expect(&TokenKind::LBrace, "'{'")?;
+                let mut arms = Vec::new();
+                while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+                    let pattern = self.parse_pattern()?;
+                    self.expect(&TokenKind::FatArrow, "'=>'")?;
+                    let (body, bend) = if self.eat(&TokenKind::LBrace).is_some() {
+                        let nodes = self.parse_ui_nodes();
+                        let e = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                        (nodes, e)
+                    } else {
+                        let node = self.parse_ui_node()?;
+                        let e = ui_node_span(&node);
+                        (vec![node], e)
+                    };
+                    let pspan = pattern_span(&pattern);
+                    arms.push(UiMatchArm {
+                        pattern,
+                        body,
+                        span: pspan.merge(bend),
+                    });
+                    self.eat(&TokenKind::Comma);
+                }
+                let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+                Some(UiNode::Match {
+                    subject,
+                    arms,
                     span: start.merge(end),
                 })
             }
@@ -1190,6 +1285,59 @@ impl Parser {
             }
             TokenKind::If => {
                 let start = self.advance().span;
+                if self.eat(&TokenKind::Let).is_some() {
+                    let pattern = self.parse_pattern()?;
+                    self.expect(&TokenKind::Eq, "'='")?;
+                    let subject = self.parse_expr()?;
+                    let then_block = self.parse_block()?;
+                    let mut end = then_block.span;
+                    let else_block = if self.eat(&TokenKind::Else).is_some() {
+                        if self.check(&TokenKind::If) {
+                            let nested_if = self.parse_primary()?;
+                            end = nested_if.span;
+                            Block {
+                                span: nested_if.span,
+                                stmts: vec![Stmt::Expr(nested_if)],
+                            }
+                        } else {
+                            let eb = self.parse_block()?;
+                            end = eb.span;
+                            eb
+                        }
+                    } else {
+                        Block {
+                            stmts: Vec::new(),
+                            span: end,
+                        }
+                    };
+                    let pspan = pattern_span(&pattern);
+                    let then_span = then_block.span;
+                    let else_span = else_block.span;
+                    return Some(Expr {
+                        kind: ExprKind::Match {
+                            subject: Box::new(subject),
+                            arms: vec![
+                                MatchArm {
+                                    pattern,
+                                    body: Expr {
+                                        kind: ExprKind::Block(then_block),
+                                        span: then_span,
+                                    },
+                                    span: pspan.merge(then_span),
+                                },
+                                MatchArm {
+                                    pattern: Pattern::Wildcard(else_span),
+                                    body: Expr {
+                                        kind: ExprKind::Block(else_block),
+                                        span: else_span,
+                                    },
+                                    span: else_span,
+                                },
+                            ],
+                        },
+                        span: start.merge(end),
+                    });
+                }
                 let cond = self.parse_expr()?;
                 let then_block = self.parse_block()?;
                 let mut end = then_block.span;
@@ -1502,6 +1650,16 @@ impl Parser {
             kind: ExprKind::Template(parts),
             span,
         }
+    }
+}
+
+fn ui_node_span(n: &UiNode) -> Span {
+    match n {
+        UiNode::If { span, .. }
+        | UiNode::IfLet { span, .. }
+        | UiNode::Match { span, .. }
+        | UiNode::For { span, .. }
+        | UiNode::Element { span, .. } => *span,
     }
 }
 

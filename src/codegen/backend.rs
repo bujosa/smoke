@@ -1,8 +1,9 @@
 use crate::ast::*;
 use crate::codegen::js_expr::*;
+use crate::json::escape_str;
 
 pub const DB_RUNTIME_JS: &str = r#"
-function createAetherDb(filePath = null) {
+function createJsonDb(filePath = null) {
   let tables = new Map();
   if (filePath && typeof fs !== "undefined" && fs.existsSync(filePath)) {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -40,6 +41,7 @@ function createAetherDb(filePath = null) {
     return tables.get(name);
   }
   return {
+    driver: "json",
     all(name) {
       return [...table(name)];
     },
@@ -85,13 +87,171 @@ function createAetherDb(filePath = null) {
     }
   };
 }
-const __dbFile = (typeof process !== "undefined" && process.env.AETHER_DB_MEMORY === "1")
-  ? null
-  : (typeof path !== "undefined" && typeof process !== "undefined" && typeof fs !== "undefined"
-      ? (process.env.AETHER_DB_PATH || path.resolve(process.cwd(), ".aether-data/db.json"))
-      : null);
-const db = createAetherDb(__dbFile);
-const auth = { user: { id: "dev-user", role: "admin" }, admin: true };
+
+function createSqliteDb(SqliteCtor, dbPath) {
+  if (dbPath !== ":memory:" && typeof fs !== "undefined" && typeof path !== "undefined") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const conn = new SqliteCtor(dbPath);
+  if (dbPath !== ":memory:") {
+    try {
+      conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    } catch (_) {}
+  }
+  conn.exec(`
+    CREATE TABLE IF NOT EXISTS aether_records (
+      table_name TEXT NOT NULL,
+      id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (table_name, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_aether_table_seq ON aether_records(table_name, seq);
+  `);
+  const stmtMaxSeq = conn.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM aether_records");
+  const maxRow = stmtMaxSeq.get();
+  let seq = maxRow ? Number(maxRow.m) : 0;
+
+  const stmtAll = conn.prepare("SELECT data FROM aether_records WHERE table_name = ? ORDER BY seq ASC");
+  const stmtFind = conn.prepare("SELECT data FROM aether_records WHERE table_name = ? AND id = ?");
+  const stmtCount = conn.prepare("SELECT COUNT(*) AS c FROM aether_records WHERE table_name = ?");
+  const stmtInsert = conn.prepare("INSERT OR REPLACE INTO aether_records (table_name, id, seq, data) VALUES (?, ?, ?, ?)");
+  const stmtUpdate = conn.prepare("UPDATE aether_records SET data = ? WHERE table_name = ? AND id = ?");
+  const stmtDelete = conn.prepare("DELETE FROM aether_records WHERE table_name = ? AND id = ?");
+
+  return {
+    driver: "sqlite",
+    all(name) {
+      return stmtAll.all(String(name)).map((r) => JSON.parse(r.data));
+    },
+    find(name, id) {
+      const row = stmtFind.get(String(name), String(id));
+      return row ? some(JSON.parse(row.data)) : None;
+    },
+    count(name) {
+      const row = stmtCount.get(String(name));
+      return row ? Number(row.c) : 0;
+    },
+    insert(name, record) {
+      const recId = record && record.id != null ? String(record.id) : uid();
+      stmtInsert.run(String(name), recId, ++seq, JSON.stringify(record));
+      return record;
+    },
+    update(name, id, record) {
+      stmtUpdate.run(JSON.stringify(record), String(name), String(id));
+      return record;
+    },
+    delete(name, id) {
+      const res = stmtDelete.run(String(name), String(id));
+      return Number(res && res.changes) > 0;
+    },
+    reset() {
+      conn.exec("DELETE FROM aether_records");
+      seq = 0;
+    },
+    close() {
+      if (typeof conn.close === "function") conn.close();
+    }
+  };
+}
+
+async function createAetherDb() {
+  const isMemory = typeof process !== "undefined" && process.env.AETHER_DB_MEMORY === "1";
+  const envDriver = typeof process !== "undefined" ? process.env.AETHER_DB_DRIVER : "";
+  const envPath = typeof process !== "undefined" ? process.env.AETHER_DB_PATH : "";
+  const wantJson = envDriver === "json" || (!isMemory && envPath && envPath.endsWith(".json"));
+
+  if (!wantJson) {
+    let SqliteCtor = null;
+    if (typeof Bun !== "undefined") {
+      try {
+        const mod = await import("bun:sqlite");
+        if (mod && mod.Database) SqliteCtor = mod.Database;
+      } catch (_) {}
+    }
+    if (!SqliteCtor) {
+      try {
+        const mod = await import("node:sqlite");
+        if (mod && mod.DatabaseSync) SqliteCtor = mod.DatabaseSync;
+      } catch (_) {}
+    }
+    if (SqliteCtor) {
+      const dbPath = isMemory
+        ? ":memory:"
+        : (envPath || (typeof path !== "undefined" && typeof process !== "undefined"
+            ? path.resolve(process.cwd(), ".aether-data/aether.db")
+            : ":memory:"));
+      return createSqliteDb(SqliteCtor, dbPath);
+    }
+  }
+
+  const jsonPath = isMemory
+    ? null
+    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof fs !== "undefined"
+        ? path.resolve(process.cwd(), ".aether-data/db.json")
+        : null));
+  return createJsonDb(jsonPath);
+}
+
+const db = await createAetherDb();
+
+const __aeAuthStore = new AsyncLocalStorage();
+const __aeAuthSecret = (typeof process !== "undefined" && process.env.AETHER_AUTH_SECRET)
+  || crypto.randomBytes(32).toString("hex");
+let __aeTestAuthUser = null;
+
+function __aeSignPayload(payload) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", __aeAuthSecret).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function __aeVerifyToken(token) {
+  if (typeof token !== "string") return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = crypto.createHmac("sha256", __aeAuthSecret).update(body).digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    if (!data || typeof data.id !== "string" || typeof data.role !== "string") return null;
+    if (typeof data.exp === "number" && Date.now() > data.exp) return null;
+    return { id: data.id, role: data.role };
+  } catch (_) {
+    return null;
+  }
+}
+
+const auth = {
+  get user() {
+    const store = __aeAuthStore.getStore();
+    if (store !== undefined) return store.user;
+    return __aeTestAuthUser;
+  },
+  get admin() {
+    const u = this.user;
+    return Boolean(u && u.role === "admin");
+  },
+  issue_token(id, role = "user", ttlMs = 7 * 24 * 60 * 60 * 1000) {
+    const nowMs = Date.now();
+    return __aeSignPayload({ id: String(id), role: String(role), iat: nowMs, exp: nowMs + Number(ttlMs) });
+  },
+  verify_token(token) {
+    const verified = __aeVerifyToken(token);
+    return verified ? some(verified) : None;
+  },
+  act_as(id, role = "user") {
+    __aeTestAuthUser = { id: String(id), role: String(role) };
+  },
+  clear() {
+    __aeTestAuthUser = null;
+  },
+};
+
 const log = { info: (...a) => console.log("[aether]", ...a), error: (...a) => console.error("[aether]", ...a) };
 "#;
 
@@ -102,7 +262,27 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
             out.push_str(&format!("const {} = {{\n", s.name));
             for m in &s.methods {
                 let params: Vec<String> = m.params.iter().map(|p| p.name.clone()).collect();
+                let needs_admin = m.uses.iter().any(|u| u.name == "auth.admin");
+                let needs_user = needs_admin || m.uses.iter().any(|u| u.name == "auth.user");
+                let returns_result = m
+                    .return_type
+                    .as_ref()
+                    .map_or(false, |t| t.name == "Result");
                 out.push_str(&format!("  {}({}) {{\n", m.name, params.join(", ")));
+                if needs_user {
+                    if returns_result {
+                        out.push_str("    if (!auth.user) return err(\"No autorizado: inicia sesión primero\");\n");
+                    } else {
+                        out.push_str("    if (!auth.user) throw Object.assign(new Error(\"No autorizado: inicia sesión primero\"), { statusCode: 401 });\n");
+                    }
+                }
+                if needs_admin {
+                    if returns_result {
+                        out.push_str("    if (!auth.admin) return err(\"Acceso denegado: se requiere rol admin\");\n");
+                    } else {
+                        out.push_str("    if (!auth.admin) throw Object.assign(new Error(\"Acceso denegado: se requiere rol admin\"), { statusCode: 403 });\n");
+                    }
+                }
                 out.push_str(&emit_fn_body(m, ctx, "    ", Some(&s.name)));
                 out.push_str("  },\n");
             }
@@ -116,10 +296,12 @@ pub fn emit_server(program: &Program) -> String {
     let ctx = EmitCtx::from_program(program);
     let mut out = String::new();
 
-    out.push_str("// Generated by Aether Compiler v0.3 — Backend Target (Node/Bun)\n");
+    out.push_str("// Generated by Aether Compiler v0.4 — Backend Target (Node/Bun)\n");
     out.push_str("import http from \"node:http\";\n");
     out.push_str("import fs from \"node:fs\";\n");
     out.push_str("import path from \"node:path\";\n");
+    out.push_str("import crypto from \"node:crypto\";\n");
+    out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
     out.push_str("import { fileURLToPath } from \"node:url\";\n");
     out.push_str(CORE_RUNTIME_JS);
     out.push_str(DB_RUNTIME_JS);
@@ -128,17 +310,42 @@ pub fn emit_server(program: &Program) -> String {
     out.push_str(&emit_shared_fns_js(program, &ctx));
     out.push_str(&emit_services_js(program, &ctx));
 
-    // Service dispatch table
+    // Service dispatch table and auth requirement metadata
     let mut svc_names = Vec::new();
+    let mut auth_entries = Vec::new();
     for item in &program.items {
         if let Item::Service(s) = item {
             svc_names.push(s.name.clone());
+            for m in &s.methods {
+                let req = if m.uses.iter().any(|u| u.name == "auth.admin") {
+                    Some("admin")
+                } else if m.uses.iter().any(|u| u.name == "auth.user") {
+                    Some("user")
+                } else {
+                    None
+                };
+                if let Some(level) = req {
+                    auth_entries.push(format!(
+                        "  {}: {}",
+                        escape_str(&format!("{}.{}", s.name, m.name)),
+                        escape_str(level)
+                    ));
+                }
+            }
         }
     }
     out.push_str(&format!(
-        "const __aetherServices = {{ {} }};\n\n",
+        "const __aetherServices = {{ {} }};\n",
         svc_names.join(", ")
     ));
+    if auth_entries.is_empty() {
+        out.push_str("const __aetherAuthMeta = {};\n\n");
+    } else {
+        out.push_str(&format!(
+            "const __aetherAuthMeta = {{\n{}\n}};\n\n",
+            auth_entries.join(",\n")
+        ));
+    }
 
     out.push_str(
         r#"const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -157,7 +364,7 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   });
   res.end(JSON.stringify(payload));
@@ -188,13 +395,20 @@ function readBody(req) {
   });
 }
 
+function extractBearerUser(req) {
+  const header = String(req.headers["authorization"] || "");
+  if (!header.toLowerCase().startsWith("bearer ")) return null;
+  const token = header.slice(7).trim();
+  return token ? __aeVerifyToken(token) : null;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     });
     res.end();
@@ -202,7 +416,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === "/_aether/health") {
-    sendJson(res, 200, { ok: true, runtime: "aether-v0.3", services: Object.keys(__aetherServices) });
+    sendJson(res, 200, {
+      ok: true,
+      runtime: "aether-v0.4",
+      db_driver: db.driver,
+      services: Object.keys(__aetherServices),
+    });
     return;
   }
 
@@ -221,6 +440,18 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 404, { error: `Unknown RPC endpoint ${svcName}.${methodName}` });
       return;
     }
+    const reqUser = extractBearerUser(req);
+    const requiredAuth = __aetherAuthMeta[`${svcName}.${methodName}`];
+    if (requiredAuth === "user" || requiredAuth === "admin") {
+      if (!reqUser) {
+        sendJson(res, 401, { error: "No autorizado: token ausente o inválido" });
+        return;
+      }
+      if (requiredAuth === "admin" && reqUser.role !== "admin") {
+        sendJson(res, 403, { error: "Acceso denegado: se requiere rol admin" });
+        return;
+      }
+    }
     try {
       const raw = await readBody(req);
       let parsed;
@@ -231,11 +462,15 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const args = Array.isArray(parsed.args) ? parsed.args : [];
-      const result = await svc[methodName](...args);
+      const result = await __aeAuthStore.run({ user: reqUser }, () => svc[methodName](...args));
       sendJson(res, 200, { result });
     } catch (e) {
       if (e && e.statusCode === 413) {
         sendJson(res, 413, { error: "Request payload exceeds 1 MiB limit" });
+        return;
+      }
+      if (e && (e.statusCode === 401 || e.statusCode === 403)) {
+        sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
         return;
       }
       sendJson(res, 500, { error: "Internal RPC error" });
@@ -243,10 +478,10 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Static Web Frontend serving
+  // Static Web Frontend serving with SPA history fallback
   let relPath = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
-  let filePath = path.join(WEB_DIR, relPath);
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  let filePath = path.resolve(WEB_DIR, relPath);
+  if (!filePath.startsWith(WEB_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     filePath = path.join(WEB_DIR, "index.html");
   }
   if (fs.existsSync(filePath)) {
@@ -260,7 +495,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`[aether] Full-stack server running at http://localhost:${PORT}`);
+  console.log(`[aether] Full-stack server running at http://localhost:${PORT} (db=${db.driver})`);
 });
 "#,
     );

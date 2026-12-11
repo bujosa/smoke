@@ -1,5 +1,5 @@
 use crate::json::Json;
-use crate::span::{SourceFile, Span};
+use crate::span::{FileMap, SourceFile, Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -86,6 +86,71 @@ impl Diagnostic {
             replacement: replacement.into(),
         });
         self
+    }
+
+    pub fn to_json_with_map(&self, map: &FileMap) -> Json {
+        let (file, local_span) = map.resolve(self.span);
+        let start = file.line_col(local_span.start);
+        let end = file.line_col(local_span.end);
+        let fixes = self
+            .suggested_fixes
+            .iter()
+            .map(|f| {
+                let (ffile, flocal) = map.resolve(f.span);
+                let fs = ffile.line_col(flocal.start);
+                let fe = ffile.line_col(flocal.end);
+                Json::obj(vec![
+                    ("title", Json::s(&f.title)),
+                    ("file", Json::s(&ffile.name)),
+                    ("replacement", Json::s(&f.replacement)),
+                    (
+                        "span",
+                        Json::obj(vec![
+                            ("line", Json::n(fs.line)),
+                            ("col", Json::n(fs.col)),
+                            ("end_line", Json::n(fe.line)),
+                            ("end_col", Json::n(fe.col)),
+                            ("byte_start", Json::n(flocal.start)),
+                            ("byte_end", Json::n(flocal.end)),
+                        ]),
+                    ),
+                ])
+            })
+            .collect();
+
+        Json::obj(vec![
+            ("code", Json::s(&self.code)),
+            ("severity", Json::s(self.severity.as_str())),
+            ("category", Json::s(&self.category)),
+            ("file", Json::s(&file.name)),
+            ("message", Json::s(&self.message)),
+            (
+                "span",
+                Json::obj(vec![
+                    ("line", Json::n(start.line)),
+                    ("col", Json::n(start.col)),
+                    ("end_line", Json::n(end.line)),
+                    ("end_col", Json::n(end.col)),
+                    ("byte_start", Json::n(local_span.start)),
+                    ("byte_end", Json::n(local_span.end)),
+                ]),
+            ),
+            (
+                "hint",
+                match &self.hint {
+                    Some(h) => Json::s(h),
+                    None => Json::Null,
+                },
+            ),
+            ("suggested_fixes", Json::Arr(fixes)),
+        ])
+    }
+
+    pub fn render_human_with_map(&self, map: &FileMap) -> String {
+        let (file, local_span) = map.resolve(self.span);
+        let mut local_diag = self.clone();
+        local_diag.span = local_span;
+        local_diag.render_human(file)
     }
 
     pub fn to_json(&self, file: &SourceFile) -> Json {
@@ -186,6 +251,20 @@ pub fn diagnostics_to_json(file: &SourceFile, diagnostics: &[Diagnostic]) -> Str
     Json::obj(vec![
         ("ok", Json::Bool(!has_errors)),
         ("file", Json::s(&file.name)),
+        ("error_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Error).count())),
+        ("warning_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Warning).count())),
+        ("diagnostics", Json::Arr(arr)),
+    ])
+    .to_pretty()
+}
+
+pub fn diagnostics_to_json_with_map(map: &FileMap, diagnostics: &[Diagnostic]) -> String {
+    let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
+    let arr = diagnostics.iter().map(|d| d.to_json_with_map(map)).collect();
+    Json::obj(vec![
+        ("ok", Json::Bool(!has_errors)),
+        ("file", Json::s(&map.primary().name)),
+        ("files_loaded", Json::n(map.entries.len())),
         ("error_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Error).count())),
         ("warning_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Warning).count())),
         ("diagnostics", Json::Arr(arr)),

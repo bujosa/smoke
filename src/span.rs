@@ -80,3 +80,40 @@ impl SourceFile {
         &self.source[s..e]
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct FileEntry {
+    pub base_offset: usize,
+    pub file: SourceFile,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileMap {
+    pub entries: Vec<FileEntry>,
+}
+
+impl FileMap {
+    pub fn single(file: SourceFile) -> Self {
+        Self {
+            entries: vec![FileEntry {
+                base_offset: 0,
+                file,
+            }],
+        }
+    }
+
+    pub fn resolve(&self, span: Span) -> (&SourceFile, Span) {
+        for entry in self.entries.iter().rev() {
+            if span.start >= entry.base_offset {
+                let local_start = span.start - entry.base_offset;
+                let local_end = span.end.saturating_sub(entry.base_offset).max(local_start);
+                return (&entry.file, Span::new(local_start, local_end));
+            }
+        }
+        (&self.entries[0].file, span)
+    }
+
+    pub fn primary(&self) -> &SourceFile {
+        &self.entries[0].file
+    }
+}

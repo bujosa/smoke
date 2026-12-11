@@ -29,6 +29,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Banner", &["text", "tone", "key"]),
     ("EmptyState", &["title", "subtitle", "key"]),
     ("Divider", &["key"]),
+    ("Slot", &["key"]),
     (
         "Input",
         &[
@@ -108,6 +109,7 @@ const KNOWN_EFFECTS: &[&str] = &[
 
 const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
+    "floor", "ceil", "round", "min", "max", "abs",
     "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage",
 ];
 
@@ -150,9 +152,57 @@ pub fn effect_satisfied(declared: &[String], needed: &str) -> bool {
         if d == needed {
             return true;
         }
+        if d == "auth.admin" && needed == "auth.user" {
+            return true;
+        }
         if let Some(prefix) = needed.split('.').next() {
             if d == prefix {
                 return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn route_param_names(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter_map(|seg| seg.strip_prefix(':'))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn view_has_slot(nodes: &[UiNode]) -> bool {
+    for n in nodes {
+        match n {
+            UiNode::Element { tag, children, .. } => {
+                if tag == "Slot" || view_has_slot(children) {
+                    return true;
+                }
+            }
+            UiNode::If {
+                then_nodes,
+                else_nodes,
+                ..
+            }
+            | UiNode::IfLet {
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                if view_has_slot(then_nodes) || view_has_slot(else_nodes) {
+                    return true;
+                }
+            }
+            UiNode::Match { arms, .. } => {
+                if arms.iter().any(|a| view_has_slot(&a.body)) {
+                    return true;
+                }
+            }
+            UiNode::For { body, .. } => {
+                if view_has_slot(body) {
+                    return true;
+                }
             }
         }
     }
@@ -272,13 +322,14 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
-                Item::Route(_) | Item::Test(_) => {}
+                Item::Import(_) | Item::Route(_) | Item::Test(_) => {}
             }
         }
 
         // Pass 2: Validate every item
         for item in &program.items {
             match item {
+                Item::Import(_) => {}
                 Item::Model(m) => self.check_model(m),
                 Item::Enum(e) => self.check_enum(e),
                 Item::Service(s) => self.check_service(s),
@@ -437,20 +488,62 @@ impl<'a> Checker<'a> {
     }
 
     fn check_route(&mut self, route: &RouteDecl) {
-        if let Some(view) = self.views.get(&route.view_name) {
-            if !view.params.is_empty() {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0132",
-                        "component",
-                        format!(
-                            "Route '{}' cannot target parameterized component view '{}'",
-                            route.path, route.view_name
-                        ),
-                        route.view_span,
-                    )
-                    .with_hint("Routes must target a root view that takes no parameters."),
-                );
+        if let Some(view) = self.views.get(&route.view_name).cloned() {
+            let route_params = route_param_names(&route.path);
+            for param in &view.params {
+                if !route_params.contains(&param.name) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0132",
+                            "component",
+                            format!(
+                                "Route '{}' does not provide parameter '{}' required by view '{}'",
+                                route.path, param.name, route.view_name
+                            ),
+                            route.view_span,
+                        )
+                        .with_hint(format!(
+                            "Include ':{}' in the route path (e.g. '/{}/:{}') or target a view whose parameters match the route.",
+                            param.name,
+                            route.view_name.to_lowercase(),
+                            param.name
+                        )),
+                    );
+                } else if param.ty.name != "String" {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0132",
+                            "component",
+                            format!(
+                                "Route parameter '{}' on view '{}' must have type 'String' (got '{}')",
+                                param.name,
+                                route.view_name,
+                                param.ty.display()
+                            ),
+                            param.ty.span,
+                        )
+                        .with_hint("Dynamic URL route segments are extracted as Strings."),
+                    );
+                }
+            }
+            for rp in &route_params {
+                if !view.params.iter().any(|p| p.name == *rp) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0132",
+                            "component",
+                            format!(
+                                "Route '{}' defines parameter ':{}', but view '{}' does not declare '{}'",
+                                route.path, rp, route.view_name, rp
+                            ),
+                            route.view_span,
+                        )
+                        .with_hint(format!(
+                            "Declare 'view {}({}: String) ...' or remove ':{}' from the route.",
+                            route.view_name, rp, rp
+                        )),
+                    );
+                }
             }
         } else {
             let candidates: Vec<String> = self.views.keys().cloned().collect();
@@ -510,51 +603,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Enforce stateless component rules for parameterized views (v0.3)
-        if !view.params.is_empty() {
-            for s in &view.states {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0133",
-                        "component",
-                        format!(
-                            "Component view '{}' has parameters and cannot declare 'state {}'",
-                            view.name, s.name
-                        ),
-                        s.span,
-                    )
-                    .with_hint("Parameterized views are stateless components in v0.3; lift state to the parent view and pass values and Action callbacks as props."),
-                );
-            }
-            if let Some(om) = &view.on_mount {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0133",
-                        "component",
-                        format!(
-                            "Component view '{}' has parameters and cannot declare 'on_mount'",
-                            view.name
-                        ),
-                        om.span,
-                    )
-                    .with_hint("Run mount effects in the root view and pass loaded data as props."),
-                );
-            }
-            for m in &view.methods {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0133",
-                        "component",
-                        format!(
-                            "Component view '{}' has parameters and cannot declare method 'fn {}'",
-                            view.name, m.name
-                        ),
-                        m.span,
-                    )
-                    .with_hint("Pass event callbacks via 'Action' props or extract pure top-level helper functions."),
-                );
-            }
-        }
+        // In v0.4+, any view (parameterized or not) may declare state, derived, on_mount, and fn methods.
 
         let mut scope = HashSet::new();
         let mut state_names = HashSet::new();
@@ -760,24 +809,6 @@ impl<'a> Checker<'a> {
                                 .push((comp.name.clone(), *tag_span));
                         }
                     }
-                    if comp.params.is_empty()
-                        && (!comp.states.is_empty()
-                            || comp.on_mount.is_some()
-                            || !comp.methods.is_empty())
-                    {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0133",
-                                "component",
-                                format!(
-                                    "View '{}' cannot be rendered as a child component because it declares state, on_mount, or methods",
-                                    comp.name
-                                ),
-                                *tag_span,
-                            )
-                            .with_hint("Child components must be stateless in v0.3; keep state in the root view."),
-                        );
-                    }
                     let mut allowed_vec: Vec<String> =
                         comp.params.iter().map(|p| p.name.clone()).collect();
                     allowed_vec.push("key".to_string());
@@ -857,15 +888,21 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    if !children.is_empty() {
+                    if !children.is_empty() && !view_has_slot(&comp.render) {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0134",
                                 "component",
-                                format!("Component view '{}' does not accept a children block", tag),
+                                format!(
+                                    "Component view '{}' does not declare Slot() and cannot accept a children block",
+                                    tag
+                                ),
                                 *span,
                             )
-                            .with_hint("Pass data via named props instead of nested children in v0.3."),
+                            .with_hint(format!(
+                                "Add 'Slot()' inside '{}''s render block to render passed children, or pass data via named props.",
+                                tag
+                            )),
                         );
                     }
                     for eff in &comp.uses {
@@ -912,6 +949,103 @@ impl<'a> Checker<'a> {
                 }
                 for n in else_nodes {
                     self.check_ui_node(n, scope, state_names, effects);
+                }
+            }
+            UiNode::IfLet {
+                pattern,
+                expr,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                self.check_expr(expr, scope, ContextKind::View, state_names, effects);
+                let mut then_scope = scope.clone();
+                let mut variant_to_enums: HashMap<String, Vec<String>> = HashMap::new();
+                for (ename, ed) in &self.enums {
+                    for v in &ed.variants {
+                        variant_to_enums
+                            .entry(v.name.clone())
+                            .or_default()
+                            .push(ename.clone());
+                    }
+                }
+                self.validate_pattern_binding(pattern, &variant_to_enums, &mut then_scope);
+                for n in then_nodes {
+                    self.check_ui_node(n, &then_scope, state_names, effects);
+                }
+                for n in else_nodes {
+                    self.check_ui_node(n, scope, state_names, effects);
+                }
+            }
+            UiNode::Match {
+                subject,
+                arms,
+                span,
+            } => {
+                self.check_expr(subject, scope, ContextKind::View, state_names, effects);
+                let mut has_ok = false;
+                let mut has_err = false;
+                let mut has_some = false;
+                let mut has_none = false;
+                let mut has_wildcard = false;
+                let mut has_literal = false;
+                let mut has_true = false;
+                let mut has_false = false;
+                let mut covered_enums: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+                let mut variant_to_enums: HashMap<String, Vec<String>> = HashMap::new();
+                for (ename, ed) in &self.enums {
+                    for v in &ed.variants {
+                        variant_to_enums
+                            .entry(v.name.clone())
+                            .or_default()
+                            .push(ename.clone());
+                    }
+                }
+                for arm in arms {
+                    let mut arm_scope = scope.clone();
+                    match &arm.pattern {
+                        Pattern::Wildcard(_) => has_wildcard = true,
+                        Pattern::None(_) => has_none = true,
+                        Pattern::Variant { tag, .. } => {
+                            if tag == "Ok" { has_ok = true; }
+                            else if tag == "Err" { has_err = true; }
+                            else if tag == "Some" { has_some = true; }
+                        }
+                        Pattern::EnumVariant { enum_name, variant, .. } => {
+                            if self.enums.contains_key(enum_name) {
+                                covered_enums
+                                    .entry(enum_name.clone())
+                                    .or_default()
+                                    .insert(variant.clone());
+                            }
+                        }
+                        Pattern::Ident(b, _) => {
+                            if !variant_to_enums.contains_key(b) {
+                                has_wildcard = true;
+                            }
+                        }
+                        Pattern::Int(_, _) | Pattern::Str(_, _) => has_literal = true,
+                        Pattern::Bool(v, _) => {
+                            if *v { has_true = true; } else { has_false = true; }
+                        }
+                    }
+                    self.validate_pattern_binding(&arm.pattern, &variant_to_enums, &mut arm_scope);
+                    for n in &arm.body {
+                        self.check_ui_node(n, &arm_scope, state_names, effects);
+                    }
+                }
+                if !has_wildcard {
+                    self.emit_exhaustiveness_errors(
+                        *span,
+                        &covered_enums,
+                        has_ok,
+                        has_err,
+                        has_some,
+                        has_none,
+                        has_true,
+                        has_false,
+                        has_literal,
+                    );
                 }
             }
             UiNode::For {
@@ -1562,117 +1696,296 @@ impl<'a> Checker<'a> {
             self.iife_depth -= 1;
         }
         if !has_wildcard {
-            for (ename, covered) in &covered_enums {
-                if let Some(ed) = self.enums.get(ename) {
-                    let missing: Vec<String> = ed
-                        .variants
-                        .iter()
-                        .filter(|v| !covered.contains(&v.name))
-                        .map(|v| {
-                            if v.payload.is_some() {
-                                format!("{}.{}(_)", ename, v.name)
-                            } else {
-                                format!("{}.{}", ename, v.name)
-                            }
-                        })
-                        .collect();
-                    if !missing.is_empty() {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0120",
-                                "exhaustiveness",
-                                format!(
-                                    "Non-exhaustive match on enum '{}': missing variant(s) {}",
-                                    ename,
-                                    missing.join(", ")
-                                ),
-                                match_span,
-                            )
-                            .with_hint(format!(
-                                "Add the missing arm(s): {} (or a '_ => ...' catch-all).",
-                                missing.join(", ")
-                            )),
+            self.emit_exhaustiveness_errors(
+                match_span,
+                &covered_enums,
+                has_ok,
+                has_err,
+                has_some,
+                has_none,
+                has_true,
+                has_false,
+                has_literal,
+            );
+        }
+    }
+
+    fn validate_pattern_binding(
+        &mut self,
+        pattern: &Pattern,
+        variant_to_enums: &HashMap<String, Vec<String>>,
+        scope: &mut HashSet<String>,
+    ) {
+        match pattern {
+            Pattern::Variant {
+                tag,
+                binding,
+                span,
+            } => {
+                if !matches!(tag.as_str(), "Ok" | "Err" | "Some") {
+                    if let Some(en_list) = variant_to_enums.get(tag) {
+                        let mut diag = Diagnostic::error(
+                            "E0124",
+                            "ai-habit",
+                            format!(
+                                "Unqualified enum pattern '{}' must be qualified with its enum name",
+                                tag
+                            ),
+                            *span,
                         );
+                        if en_list.len() == 1 {
+                            let qual = match binding {
+                                Some(b) => format!("{}.{}({})", en_list[0], tag, b),
+                                None => format!("{}.{}(_)", en_list[0], tag),
+                            };
+                            diag = diag
+                                .with_hint(format!("Write '{}' instead of '{}'.", qual, tag))
+                                .with_fix(format!("Qualify as '{}'", qual), *span, qual);
+                        }
+                        self.diagnostics.push(diag);
                     }
                 }
+                if let Some(b) = binding {
+                    self.check_not_reserved(b, *span);
+                    self.check_no_state_shadowing(b, *span);
+                    scope.insert(b.clone());
+                }
             }
-            if has_ok && !has_err {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Result: missing 'Err(_)' arm",
-                        match_span,
-                    )
-                    .with_hint("Add an 'Err(e) => ...' arm so errors are handled explicitly."),
-                );
+            Pattern::EnumVariant {
+                enum_name,
+                variant,
+                binding,
+                has_parens,
+                span,
+            } => {
+                if let Some(ed) = self.enums.get(enum_name).cloned() {
+                    if let Some(ev) = ed.variants.iter().find(|v| v.name == *variant) {
+                        if ev.payload.is_none() && *has_parens {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0122",
+                                    "type",
+                                    format!(
+                                        "Unit variant '{}.{}' carries no payload and cannot be matched with '(...)'",
+                                        enum_name, variant
+                                    ),
+                                    *span,
+                                )
+                                .with_hint(format!(
+                                    "Match '{}.{}' without parentheses.",
+                                    enum_name, variant
+                                )),
+                            );
+                        } else if ev.payload.is_some() && !*has_parens {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0122",
+                                    "type",
+                                    format!(
+                                        "Variant '{}.{}' carries a payload and must be matched with '(x)' or '(_)'",
+                                        enum_name, variant
+                                    ),
+                                    *span,
+                                )
+                                .with_hint(format!(
+                                    "Write '{}.{}(value)' or '{}.{}(_)'.",
+                                    enum_name, variant, enum_name, variant
+                                )),
+                            );
+                        }
+                    } else {
+                        let vnames: Vec<String> =
+                            ed.variants.iter().map(|v| v.name.clone()).collect();
+                        let mut diag = Diagnostic::error(
+                            "E0121",
+                            "semantic",
+                            format!("Enum '{}' has no variant '{}'", enum_name, variant),
+                            *span,
+                        );
+                        if let Some(best) = closest_match(variant, &vnames) {
+                            let replacement = if *has_parens {
+                                match binding {
+                                    Some(b) => format!("{}.{}({})", enum_name, best, b),
+                                    None => format!("{}.{}(_)", enum_name, best),
+                                }
+                            } else {
+                                format!("{}.{}", enum_name, best)
+                            };
+                            diag = diag
+                                .with_hint(format!("Did you mean '{}'?", replacement))
+                                .with_fix(
+                                    format!("Replace with '{}'", replacement),
+                                    *span,
+                                    replacement,
+                                );
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                } else {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0101",
+                        "type",
+                        format!("Unknown enum '{}' in match pattern", enum_name),
+                        *span,
+                    ));
+                }
+                if let Some(b) = binding {
+                    self.check_not_reserved(b, *span);
+                    self.check_no_state_shadowing(b, *span);
+                    scope.insert(b.clone());
+                }
             }
-            if has_err && !has_ok {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Result: missing 'Ok(_)' arm",
-                        match_span,
-                    )
-                    .with_hint("Add an 'Ok(v) => ...' arm."),
-                );
+            Pattern::Ident(b, span) => {
+                if let Some(en_list) = variant_to_enums.get(b) {
+                    let mut diag = Diagnostic::error(
+                        "E0124",
+                        "ai-habit",
+                        format!(
+                            "Unqualified pattern '{}' matches an enum variant — qualify with the enum name",
+                            b
+                        ),
+                        *span,
+                    );
+                    if en_list.len() == 1 {
+                        let qual = format!("{}.{}", en_list[0], b);
+                        diag = diag
+                            .with_hint(format!("Write '{}' instead of '{}'.", qual, b))
+                            .with_fix(format!("Qualify as '{}'", qual), *span, qual);
+                    }
+                    self.diagnostics.push(diag);
+                } else {
+                    self.check_not_reserved(b, *span);
+                    self.check_no_state_shadowing(b, *span);
+                }
+                scope.insert(b.clone());
             }
-            if has_some && !has_none {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Option: missing 'None' arm",
-                        match_span,
-                    )
-                    .with_hint("Add a 'None => ...' arm to handle empty Option values safely."),
-                );
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_exhaustiveness_errors(
+        &mut self,
+        match_span: Span,
+        covered_enums: &BTreeMap<String, HashSet<String>>,
+        has_ok: bool,
+        has_err: bool,
+        has_some: bool,
+        has_none: bool,
+        has_true: bool,
+        has_false: bool,
+        has_literal: bool,
+    ) {
+        for (ename, covered) in covered_enums {
+            if let Some(ed) = self.enums.get(ename) {
+                let missing: Vec<String> = ed
+                    .variants
+                    .iter()
+                    .filter(|v| !covered.contains(&v.name))
+                    .map(|v| {
+                        if v.payload.is_some() {
+                            format!("{}.{}(_)", ename, v.name)
+                        } else {
+                            format!("{}.{}", ename, v.name)
+                        }
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0120",
+                            "exhaustiveness",
+                            format!(
+                                "Non-exhaustive match on enum '{}': missing variant(s) {}",
+                                ename,
+                                missing.join(", ")
+                            ),
+                            match_span,
+                        )
+                        .with_hint(format!(
+                            "Add the missing arm(s): {} (or a '_ => ...' catch-all).",
+                            missing.join(", ")
+                        )),
+                    );
+                }
             }
-            if has_none && !has_some {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Option: missing 'Some(_)' arm",
-                        match_span,
-                    )
-                    .with_hint("Add a 'Some(v) => ...' arm."),
-                );
-            }
-            if has_true && !has_false {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Bool: missing 'false' arm",
-                        match_span,
-                    )
-                    .with_hint("Add a 'false => ...' arm."),
-                );
-            }
-            if has_false && !has_true {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on Bool: missing 'true' arm",
-                        match_span,
-                    )
-                    .with_hint("Add a 'true => ...' arm."),
-                );
-            }
-            if has_literal {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0120",
-                        "exhaustiveness",
-                        "Non-exhaustive match on literal patterns: missing wildcard '_' arm",
-                        match_span,
-                    )
-                    .with_hint("Add a '_ => ...' catch-all arm to handle all other values."),
-                );
-            }
+        }
+        if has_ok && !has_err {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Result: missing 'Err(_)' arm",
+                    match_span,
+                )
+                .with_hint("Add an 'Err(e) => ...' arm so errors are handled explicitly."),
+            );
+        }
+        if has_err && !has_ok {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Result: missing 'Ok(_)' arm",
+                    match_span,
+                )
+                .with_hint("Add an 'Ok(v) => ...' arm."),
+            );
+        }
+        if has_some && !has_none {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Option: missing 'None' arm",
+                    match_span,
+                )
+                .with_hint("Add a 'None => ...' arm to handle empty Option values safely."),
+            );
+        }
+        if has_none && !has_some {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Option: missing 'Some(_)' arm",
+                    match_span,
+                )
+                .with_hint("Add a 'Some(v) => ...' arm."),
+            );
+        }
+        if has_true && !has_false {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Bool: missing 'false' arm",
+                    match_span,
+                )
+                .with_hint("Add a 'false => ...' arm."),
+            );
+        }
+        if has_false && !has_true {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on Bool: missing 'true' arm",
+                    match_span,
+                )
+                .with_hint("Add a 'true => ...' arm."),
+            );
+        }
+        if has_literal {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0120",
+                    "exhaustiveness",
+                    "Non-exhaustive match on literal patterns: missing wildcard '_' arm",
+                    match_span,
+                )
+                .with_hint("Add a '_ => ...' catch-all arm to handle all other values."),
+            );
         }
     }
 
@@ -2014,6 +2327,22 @@ impl<'a> Checker<'a> {
                     }
                     if root == "log" {
                         effects.entry("log".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "auth" {
+                        match field.as_str() {
+                            "issue_token" | "verify_token" => {
+                                effects.entry("secrets".to_string()).or_insert(call_span);
+                            }
+                            "act_as" | "clear" => {
+                                if ctx != ContextKind::Test {
+                                    effects.entry("secrets".to_string()).or_insert(call_span);
+                                }
+                            }
+                            _ => {
+                                effects.entry("auth.user".to_string()).or_insert(call_span);
+                            }
+                        }
                         return;
                     }
                     if root == "time" {

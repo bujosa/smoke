@@ -4,6 +4,7 @@ use crate::span::Span;
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Keywords
+    Import,
     Model,
     Enum,
     Service,
@@ -88,17 +89,27 @@ pub struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    base_offset: usize,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
+        Self::new_with_offset(src, 0)
+    }
+
+    pub fn new_with_offset(src: &'a str, base_offset: usize) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            base_offset,
             diagnostics: Vec::new(),
         }
+    }
+
+    fn mk_span(&self, start: usize, end: usize) -> Span {
+        Span::new(self.base_offset + start, self.base_offset + end)
     }
 
     pub fn tokenize(mut self) -> (Vec<Token>, Vec<Diagnostic>) {
@@ -111,7 +122,7 @@ impl<'a> Lexer<'a> {
             if self.pos >= self.bytes.len() {
                 tokens.push(Token {
                     kind: TokenKind::Eof,
-                    span: Span::new(self.pos, self.pos),
+                    span: self.mk_span(self.pos, self.pos),
                     newline_before: pending_newline,
                     has_escapes: false,
                 });
@@ -175,11 +186,12 @@ impl<'a> Lexer<'a> {
                 }
                 if !closed {
                     self.pos = self.bytes.len();
+                    let span = self.mk_span(start, self.pos);
                     self.diagnostics.push(Diagnostic::error(
                         "E0001",
                         "syntax",
                         "Unterminated block comment",
-                        Span::new(start, self.pos),
+                        span,
                     ));
                 }
                 continue;
@@ -211,7 +223,7 @@ impl<'a> Lexer<'a> {
         // Three-char LLM anti-habit operators: === and !==
         if b == b'=' && self.peek_next() == Some(b'=') && self.bytes.get(self.pos + 2) == Some(&b'=') {
             self.pos += 3;
-            let span = Span::new(start, self.pos);
+            let span = self.mk_span(start, self.pos);
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0033",
@@ -231,7 +243,7 @@ impl<'a> Lexer<'a> {
         }
         if b == b'!' && self.peek_next() == Some(b'=') && self.bytes.get(self.pos + 2) == Some(&b'=') {
             self.pos += 3;
-            let span = Span::new(start, self.pos);
+            let span = self.mk_span(start, self.pos);
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0033",
@@ -253,7 +265,7 @@ impl<'a> Lexer<'a> {
         // LLM anti-habit operator: :: (use '.' in Aether)
         if b == b':' && self.peek_next() == Some(b':') {
             self.pos += 2;
-            let span = Span::new(start, self.pos);
+            let span = self.mk_span(start, self.pos);
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0035",
@@ -292,7 +304,7 @@ impl<'a> Lexer<'a> {
             self.pos += 2;
             return Some(Token {
                 kind,
-                span: Span::new(start, self.pos),
+                span: self.mk_span(start, self.pos),
                 newline_before: false,
                 has_escapes: false,
             });
@@ -327,7 +339,7 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
             return Some(Token {
                 kind,
-                span: Span::new(start, self.pos),
+                span: self.mk_span(start, self.pos),
                 newline_before: false,
                 has_escapes: false,
             });
@@ -336,11 +348,12 @@ impl<'a> Lexer<'a> {
         // Unknown character
         let ch = self.src[self.pos..].chars().next().unwrap();
         self.pos += ch.len_utf8();
+        let span = self.mk_span(start, self.pos);
         self.diagnostics.push(Diagnostic::error(
             "E0002",
             "syntax",
             format!("Unexpected character '{}'", ch),
-            Span::new(start, self.pos),
+            span,
         ));
         None
     }
@@ -378,17 +391,18 @@ impl<'a> Lexer<'a> {
         }
 
         if !closed {
+            let span = self.mk_span(start, self.pos);
             self.diagnostics.push(Diagnostic::error(
                 "E0003",
                 "syntax",
                 "Unterminated string literal",
-                Span::new(start, self.pos),
+                span,
             ));
         }
 
         Token {
             kind: TokenKind::StringLit(value),
-            span: Span::new(start, self.pos),
+            span: self.mk_span(start, self.pos),
             newline_before: false,
             has_escapes,
         }
@@ -423,7 +437,7 @@ impl<'a> Lexer<'a> {
         };
         Token {
             kind,
-            span: Span::new(start, self.pos),
+            span: self.mk_span(start, self.pos),
             newline_before: false,
             has_escapes: false,
         }
@@ -438,9 +452,10 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let span = Span::new(start, self.pos);
+        let span = self.mk_span(start, self.pos);
         let text = &self.src[start..self.pos];
         let kind = match text {
+            "import" => TokenKind::Import,
             "model" => TokenKind::Model,
             "enum" => TokenKind::Enum,
             "service" => TokenKind::Service,
@@ -515,6 +530,7 @@ impl<'a> Lexer<'a> {
                 } else {
                     self.pos
                 };
+                let fix_span = self.mk_span(start, fix_end);
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0032",
@@ -523,7 +539,7 @@ impl<'a> Lexer<'a> {
                         span,
                     )
                     .with_hint("Aether has no function coloring: call backend services directly without 'async' or 'await'.")
-                    .with_fix(format!("Remove '{}'", text), Span::new(start, fix_end), ""),
+                    .with_fix(format!("Remove '{}'", text), fix_span, ""),
                 );
                 return None;
             }

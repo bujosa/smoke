@@ -1,766 +1,13 @@
-// Aether Store v0.3 — Full-Stack Mini E-Commerce Showcase (.ae)
-// Showcases: Splash Screen + async time.wait, Product Detail Modal + SpecRow + Live Reviews RPC,
-// typed enums + exhaustive match, real `?` + `.ok_or()`, gradual type checking, composable views,
-// server-side pricing & coupons, atomic stock deduction, and 13 inline tests.
+// Aether Store v0.4 — Multi-File Full-Stack Showcase (.ae)
+// Showcases: import "./..." modules, match & if let inside render {}, stateful view components,
+// Slot() children, multi-route client router (/ + /product/:id), real SQLite WAL backend,
+// and real HMAC-SHA256 Bearer token auth (uses [secrets] + uses [auth.admin]).
 
-enum Tab {
-  Shop
-  Orders
-}
+import "./shop/models.ae"
+import "./shop/store.ae"
+import "./shop/components.ae"
 
-enum SortOrder {
-  Featured
-  PriceAsc
-  PriceDesc
-}
-
-enum OrderStatus {
-  Confirmed
-  Shipped
-  Cancelled(String)
-}
-
-enum CheckoutState {
-  Idle
-  Submitting
-  Failed(String)
-  Done(String)
-}
-
-model Product {
-  id: String
-  name: String where len(name) >= 1
-  description: String = ""
-  tagline: String = ""
-  long_description: String = ""
-  category: String = "Escritorio"
-  price_cents: Int = 0
-  stock: Int = 0
-  badge: String = ""
-  image_url: String = ""
-  material: String = ""
-  dimensions: String = ""
-  warranty: String = "24 meses"
-  shipping_eta: String = "24–48 h"
-  rating_tenths: Int = 48
-  review_count: Int = 24
-  highlights: List<String> = []
-}
-
-model Review {
-  id: String
-  product_id: String
-  author: String
-  rating: Int
-  comment: String
-  created_at: Int = 0
-}
-
-model CartItem {
-  product_id: String
-  name: String
-  unit_price_cents: Int
-  qty: Int
-}
-
-model CartTotals {
-  item_count: Int
-  subtotal_cents: Int
-  discount_cents: Int
-  shipping_cents: Int
-  total_cents: Int
-  coupon_label: String
-}
-
-model Order {
-  id: String
-  customer_name: String
-  customer_email: String
-  items_summary: String
-  subtotal_cents: Int
-  discount_cents: Int
-  shipping_cents: Int
-  total_cents: Int
-  coupon_code: String = ""
-  status: OrderStatus = OrderStatus.Confirmed
-  created_at: Int = 0
-}
-
-fn product_svg(kind: String) -> String {
-  if kind == "headphones" {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F4F8F5'/><stop offset='100%25' stop-color='%23DCE7E0'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='168' rx='72' ry='10' fill='%23172721' fill-opacity='0.10'/><path d='M110 116 A70 70 0 0 1 250 116' fill='none' stroke='%23172721' stroke-width='12' stroke-linecap='round'/><path d='M122 114 A58 58 0 0 1 238 114' fill='none' stroke='%2314634C' stroke-opacity='0.28' stroke-width='3'/><rect x='94' y='100' width='30' height='54' rx='14' fill='%2314634C'/><rect x='101' y='108' width='8' height='38' rx='4' fill='%2334D399' fill-opacity='0.35'/><rect x='236' y='100' width='30' height='54' rx='14' fill='%2314634C'/><rect x='251' y='108' width='8' height='38' rx='4' fill='%2334D399' fill-opacity='0.35'/><circle cx='180' cy='96' r='56' fill='none' stroke='%2314634C' stroke-opacity='0.14' stroke-dasharray='4 6' stroke-width='2'/></svg>"
-  } else if kind == "keyboard" {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F7F4EE'/><stop offset='100%25' stop-color='%23E5DFD3'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='158' rx='112' ry='10' fill='%23172721' fill-opacity='0.10'/><rect x='62' y='56' width='236' height='88' rx='14' fill='%23172721'/><rect x='76' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='106' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='136' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='166' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='196' y='70' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='226' y='70' width='58' height='18' rx='4' fill='%2314634C'/><rect x='76' y='94' width='36' height='18' rx='4' fill='%23DDE3DB'/><rect x='118' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='148' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='178' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='208' y='94' width='24' height='18' rx='4' fill='%23F5F6F1'/><rect x='238' y='94' width='46' height='18' rx='4' fill='%23D97706'/><rect x='76' y='118' width='40' height='14' rx='4' fill='%23DDE3DB'/><rect x='122' y='118' width='112' height='14' rx='4' fill='%23F5F6F1'/><rect x='240' y='118' width='44' height='14' rx='4' fill='%23DDE3DB'/></svg>"
-  } else if kind == "lamp" {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='55%25'><stop offset='0%25' stop-color='%23FFF8E7'/><stop offset='100%25' stop-color='%23EBE2CE'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><polygon points='110,104 250,104 290,174 70,174' fill='%23FDE68A' fill-opacity='0.26'/><polygon points='136,52 224,52 246,104 114,104' fill='%2314634C'/><ellipse cx='180' cy='104' rx='66' ry='11' fill='%23FEF3C7'/><rect x='175' y='104' width='10' height='52' fill='%23172721'/><rect x='142' y='152' width='76' height='12' rx='6' fill='%23172721'/></svg>"
-  } else if kind == "hub" {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='45%25' r='60%25'><stop offset='0%25' stop-color='%23F1F5F8'/><stop offset='100%25' stop-color='%23DCE4EA'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='144' rx='98' ry='10' fill='%23172721' fill-opacity='0.10'/><path d='M36 100 L82 100' stroke='%23172721' stroke-width='6' stroke-linecap='round'/><rect x='82' y='74' width='196' height='52' rx='13' fill='%23172721'/><rect x='102' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='136' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='170' y='93' width='24' height='14' rx='4' fill='%2394A3B8'/><rect x='204' y='93' width='24' height='14' rx='4' fill='%23334155'/><circle cx='252' cy='100' r='7' fill='%2310B981'/><circle cx='252' cy='100' r='12' fill='%2310B981' fill-opacity='0.22'/></svg>"
-  } else if kind == "mug" {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='60%25'><stop offset='0%25' stop-color='%23F8F2EE'/><stop offset='100%25' stop-color='%23E8DDD6'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='176' cy='162' rx='56' ry='9' fill='%23172721' fill-opacity='0.10'/><path d='M154 48 C154 36 164 36 164 26' fill='none' stroke='%2314634C' stroke-opacity='0.35' stroke-width='3' stroke-linecap='round'/><path d='M178 46 C178 34 188 34 188 24' fill='none' stroke='%2314634C' stroke-opacity='0.35' stroke-width='3' stroke-linecap='round'/><rect x='128' y='66' width='88' height='88' rx='16' fill='%23FFFFFF' stroke='%23172721' stroke-width='6'/><path d='M216 84 C250 84 250 132 216 132' fill='none' stroke='%23172721' stroke-width='6'/><rect x='139' y='78' width='66' height='14' rx='7' fill='%2314634C'/></svg>"
-  } else {
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><defs><radialGradient id='g' cx='50%25' cy='48%25' r='60%25'><stop offset='0%25' stop-color='%23F3F5F0'/><stop offset='100%25' stop-color='%23DFE5DC'/></radialGradient></defs><rect width='360' height='200' fill='url(%23g)'/><ellipse cx='180' cy='158' rx='124' ry='10' fill='%23172721' fill-opacity='0.10'/><rect x='50' y='54' width='260' height='92' rx='16' fill='%23475950'/><rect x='66' y='70' width='228' height='60' rx='10' fill='none' stroke='%23F5F6F1' stroke-opacity='0.75' stroke-dasharray='6 6' stroke-width='2'/><rect x='258' y='118' width='30' height='12' rx='4' fill='%2314634C'/></svg>"
-  }
-}
-
-fn default_products() -> List<Product> {
-  [
-    Product(
-      id: "p-audio-1",
-      name: "Audífonos Studio ANC",
-      description: "Cancelación activa y 40 h de batería con perfil cálido.",
-      tagline: "Acústica de referencia en aluminio cepillado",
-      long_description: "Diseñados para sesiones profundas de programación y mezcla. Incorporan drivers de neodimio de 40 mm, cancelación híbrida de hasta -42 dB con modo transparencia natural y almohadillas de espuma viscoelástica reemplazables.",
-      category: "Audio",
-      price_cents: 18900,
-      stock: 5,
-      badge: "Top ventas",
-      image_url: product_svg("headphones"),
-      material: "Aluminio anodizado · Espuma viscoelástica",
-      dimensions: "192 × 168 × 78 mm · 245 g",
-      warranty: "24 meses",
-      shipping_eta: "Envío express 24–48 h",
-      rating_tenths: 49,
-      review_count: 128,
-      highlights: ["ANC híbrida -42 dB", "40 h de batería + USB-C", "Bluetooth 5.4 multipunto"]
-    ),
-    Product(
-      id: "p-desk-1",
-      name: "Teclado Mecánico 65%",
-      description: "Chasis de aluminio anodizado con switches táctiles silenciosos.",
-      tagline: "Precisión táctil CNC con gasket mount",
-      long_description: "Cuerpo mecanizado en bloque sólido de aluminio 6063 con montaje gasket de silicona que absorbe vibraciones. Hot-swap compatible con switches de 5 pines, firmware QMK/VIA y triple conectividad inalámbrica.",
-      category: "Escritorio",
-      price_cents: 14500,
-      stock: 4,
-      badge: "Nuevo",
-      image_url: product_svg("keyboard"),
-      material: "Aluminio CNC 6063 · Keycaps PBT doble inyección",
-      dimensions: "315 × 114 × 31 mm · 1.18 kg",
-      warranty: "36 meses",
-      shipping_eta: "Envío express 24–48 h",
-      rating_tenths: 48,
-      review_count: 94,
-      highlights: ["Hot-swap 5 pines + QMK/VIA", "Gasket mount silencioso", "USB-C + 2.4 GHz + BT"]
-    ),
-    Product(
-      id: "p-desk-2",
-      name: "Lámpara Nórdica LED",
-      description: "Luz regulable sin reflejos para sesiones largas de código.",
-      tagline: "Iluminación circadiana CRI 97+ sin parpadeo",
-      long_description: "Óptica asimétrica pensada para iluminar únicamente el escritorio sin generar reflejos en monitores mate o brillantes. Control táctil continuo de 2700K cálido a 5500K luz día con memoria automática.",
-      category: "Escritorio",
-      price_cents: 8900,
-      stock: 6,
-      badge: "",
-      image_url: product_svg("lamp"),
-      material: "Acero lacado mate · Difusor óptico PMMA",
-      dimensions: "420 × 180 × 150 mm · 1.4 kg",
-      warranty: "24 meses",
-      shipping_eta: "24–48 h",
-      rating_tenths: 47,
-      review_count: 61,
-      highlights: ["CRI 97+ sin flicker", "2700K–5500K regulable", "Cero reflejos en pantalla"]
-    ),
-    Product(
-      id: "p-acc-1",
-      name: "Hub USB-C 8 en 1",
-      description: "HDMI 4K, 100W Power Delivery y lector SD ultrarrápido.",
-      tagline: "Un solo cable para todo tu setup de escritorio",
-      long_description: "Disipador pasivo de aluminio estriado para transferencias sostenidas a 10 Gbps sin estrangulamiento térmico. Incluye HDMI 4K@60Hz, Ethernet Gigabit, 100W PD pass-through y doble lector SD/microSD UHS-II.",
-      category: "Accesorios",
-      price_cents: 6400,
-      stock: 8,
-      badge: "",
-      image_url: product_svg("hub"),
-      material: "Aluminio disipador · Cable trenzado Kevlar",
-      dimensions: "118 × 46 × 14 mm · 96 g",
-      warranty: "24 meses",
-      shipping_eta: "24–48 h",
-      rating_tenths: 48,
-      review_count: 73,
-      highlights: ["HDMI 4K 60Hz HDR", "100W Power Delivery", "Lector SD UHS-II 312 MB/s"]
-    ),
-    Product(
-      id: "p-acc-2",
-      name: "Taza Térmica Cerámica",
-      description: "Doble pared mate que mantiene el café caliente 3 horas.",
-      tagline: "Sensación cerámica con aislamiento al vacío",
-      long_description: "Interior recubierto en cerámica pura para cero sabor metálico, combinada con acero inoxidable de doble pared al vacío. Base de silicona silenciosa para apoyar sin golpes junto al micrófono.",
-      category: "Accesorios",
-      price_cents: 3200,
-      stock: 10,
-      badge: "",
-      image_url: product_svg("mug"),
-      material: "Acero 18/8 · Recubrimiento interior cerámico",
-      dimensions: "350 ml · Ø 84 × 112 mm · 280 g",
-      warranty: "12 meses",
-      shipping_eta: "24–48 h",
-      rating_tenths: 49,
-      review_count: 152,
-      highlights: ["Interior 100% cerámico", "3 h caliente / 6 h frío", "Base de silicona silenciosa"]
-    ),
-    Product(
-      id: "p-desk-3",
-      name: "Desk Mat de Fieltro Merino",
-      description: "Superficie suave de lana natural para teclado y ratón.",
-      tagline: "Textura orgánica que enmarca tu espacio de trabajo",
-      long_description: "Fieltro de lana merino alemana de 3.5 mm con reverso de corcho natural antideslizante. Amortigua el sonido acústico del teclado mecánico y protege escritorios de madera maciza contra rayaduras.",
-      category: "Escritorio",
-      price_cents: 4800,
-      stock: 3,
-      badge: "Últimas unidades",
-      image_url: product_svg("mat"),
-      material: "Lana merino 100% · Base de corcho natural",
-      dimensions: "900 × 400 × 3.5 mm · 410 g",
-      warranty: "24 meses",
-      shipping_eta: "24–48 h",
-      rating_tenths: 48,
-      review_count: 47,
-      highlights: ["Lana merino 3.5 mm", "Reverso de corcho antideslizante", "Amortiguación acústica"]
-    )
-  ]
-}
-
-fn default_reviews() -> List<Review> {
-  [
-    Review(id: "rev-1", product_id: "p-audio-1", author: "Camila R.", rating: 5, comment: "La cancelación de ruido en oficina abierta es impecable y no aprietan nada tras 6 horas.", created_at: 100),
-    Review(id: "rev-2", product_id: "p-audio-1", author: "Mateo V.", rating: 5, comment: "Sonido limpio y cálido; el cambio multipunto entre Mac y móvil funciona al instante.", created_at: 90),
-    Review(id: "rev-3", product_id: "p-desk-1", author: "Sofía D.", rating: 5, comment: "El sonido thocky de fábrica sorprende. El chasis de aluminio se siente como un tanque.", created_at: 85),
-    Review(id: "rev-4", product_id: "p-desk-2", author: "Diego M.", rating: 5, comment: "Cero reflejo en mi monitor OLED. La luz cálida de noche descansa muchísimo la vista.", created_at: 80),
-    Review(id: "rev-5", product_id: "p-acc-1", author: "Elena P.", rating: 5, comment: "Maneja 4K@60Hz y carga mi portátil a 100W sin calentarse casi nada.", created_at: 75),
-    Review(id: "rev-6", product_id: "p-acc-2", author: "Lucas T.", rating: 5, comment: "Por fin una taza térmica que no altera el sabor del espresso.", created_at: 70),
-    Review(id: "rev-7", product_id: "p-desk-3", author: "Valeria G.", rating: 5, comment: "Le dio un acabado editorial increíble a mi escritorio y redujo el eco del teclado.", created_at: 65)
-  ]
-}
-
-fn format_rating(tenths: Int) -> String {
-  let whole = (tenths - (tenths % 10)) / 10
-  let dec = tenths % 10
-  "{whole}.{dec}"
-}
-
-fn stars_text(rating: Int) -> String {
-  if rating >= 5 {
-    return "★★★★★"
-  } else if rating == 4 {
-    return "★★★★☆"
-  } else if rating == 3 {
-    return "★★★☆☆"
-  } else if rating == 2 {
-    return "★★☆☆☆"
-  }
-  "★☆☆☆☆"
-}
-
-fn parse_rating_str(raw: String) -> Int {
-  match raw.trim() {
-    "5" => 5
-    "4" => 4
-    "3" => 3
-    "2" => 2
-    "1" => 1
-    _ => 5
-  }
-}
-
-fn status_label(s: OrderStatus) -> String {
-  match s {
-    OrderStatus.Confirmed => "Confirmado"
-    OrderStatus.Shipped => "Enviado"
-    OrderStatus.Cancelled(reason) => "Cancelado: {reason}"
-  }
-}
-
-fn status_tone(s: OrderStatus) -> String {
-  match s {
-    OrderStatus.Confirmed => "success"
-    OrderStatus.Shipped => "accent"
-    OrderStatus.Cancelled(_) => "danger"
-  }
-}
-
-fn is_submitting(cs: CheckoutState) -> Bool {
-  match cs {
-    CheckoutState.Submitting => true
-    CheckoutState.Idle => false
-    CheckoutState.Failed(_) => false
-    CheckoutState.Done(_) => false
-  }
-}
-
-fn checkout_error_msg(cs: CheckoutState) -> String {
-  match cs {
-    CheckoutState.Failed(msg) => msg
-    CheckoutState.Idle => ""
-    CheckoutState.Submitting => ""
-    CheckoutState.Done(_) => ""
-  }
-}
-
-fn checkout_done_msg(cs: CheckoutState) -> String {
-  match cs {
-    CheckoutState.Done(msg) => msg
-    CheckoutState.Idle => ""
-    CheckoutState.Submitting => ""
-    CheckoutState.Failed(_) => ""
-  }
-}
-
-fn find_product_by_id(products: List<Product>, target_id: String) -> Option<Product> {
-  for p in products {
-    if p.id == target_id {
-      return some(p)
-    }
-  }
-  None
-}
-
-fn calc_totals(items: List<CartItem>, coupon_raw: String) -> CartTotals {
-  let mut item_count = 0
-  let mut subtotal = 0
-  for item in items {
-    item_count += item.qty
-    subtotal += item.unit_price_cents * item.qty
-  }
-
-  let code = coupon_raw.trim().toUpperCase()
-  let mut discount = 0
-  let mut coupon_label = ""
-  let mut free_shipping = subtotal >= 15000
-
-  if code == "AETHER10" {
-    discount = (subtotal * 10) / 100
-    coupon_label = "AETHER10 (-10%)"
-  } else if code == "AETHER20" {
-    discount = (subtotal * 20) / 100
-    coupon_label = "AETHER20 (-20%)"
-  } else if code == "ENVIOGRATIS" {
-    free_shipping = true
-    coupon_label = "ENVIOGRATIS"
-  }
-
-  let after_discount = subtotal - discount
-  let shipping = if subtotal == 0 || free_shipping { 0 } else { 900 }
-  let total = after_discount + shipping
-
-  CartTotals(
-    item_count: item_count,
-    subtotal_cents: subtotal,
-    discount_cents: discount,
-    shipping_cents: shipping,
-    total_cents: total,
-    coupon_label: coupon_label
-  )
-}
-
-fn is_valid_coupon(coupon_raw: String) -> Bool {
-  let code = coupon_raw.trim().toUpperCase()
-  code == "" || code == "AETHER10" || code == "AETHER20" || code == "ENVIOGRATIS"
-}
-
-fn filter_products(products: List<Product>, category: String, query: String, sort: SortOrder) -> List<Product> {
-  let q = query.trim().toLowerCase()
-  let filtered = products.filter((p) => {
-    let cat_ok = category == "Todo" || p.category == category
-    let q_ok = len(q) == 0 || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.tagline.toLowerCase().includes(q)
-    cat_ok && q_ok
-  })
-  match sort {
-    SortOrder.Featured => filtered
-    SortOrder.PriceAsc => filtered.sorted((a, b) => a.price_cents - b.price_cents)
-    SortOrder.PriceDesc => filtered.sorted((a, b) => b.price_cents - a.price_cents)
-  }
-}
-
-fn badge_tone(badge: String) -> String {
-  if badge == "Últimas unidades" {
-    return "warning"
-  } else if badge == "Nuevo" {
-    return "accent"
-  } else {
-    return "success"
-  }
-}
-
-fn cart_qty_for(items: List<CartItem>, product_id: String) -> Int {
-  let mut qty = 0
-  for item in items {
-    if item.product_id == product_id {
-      qty = item.qty
-    }
-  }
-  qty
-}
-
-fn add_qty_to_cart(items: List<CartItem>, product: Product, qty: Int) -> List<CartItem> {
-  let exists = items.some((i) => i.product_id == product.id)
-  if exists {
-    return items.map((i) => if i.product_id == product.id { i.with(qty: i.qty + qty) } else { i })
-  }
-  let mut next = items.map((i) => i)
-  next.push(CartItem(
-    product_id: product.id,
-    name: product.name,
-    unit_price_cents: product.price_cents,
-    qty: qty
-  ))
-  next
-}
-
-fn update_cart_qty(items: List<CartItem>, product_id: String, delta: Int) -> List<CartItem> {
-  items
-    .map((i) => if i.product_id == product_id { i.with(qty: i.qty + delta) } else { i })
-    .filter((i) => i.qty > 0)
-}
-
-// ---- Shared validation & server-only stock verification ----
-
-fn validate_customer(name: String, email: String) -> Result<Bool, String> {
-  let clean_name = name.trim()
-  let clean_email = email.trim().toLowerCase()
-  if len(clean_name) < 2 {
-    return err("Escribe tu nombre completo para confirmar el pedido.")
-  }
-  if !clean_email.includes("@") || !clean_email.includes(".") {
-    return err("Ingresa un correo electrónico válido.")
-  }
-  ok(true)
-}
-
-fn merge_cart_items(items: List<CartItem>) -> Result<List<CartItem>, String> {
-  let mut merged: List<CartItem> = []
-  for req in items {
-    if req.qty < 1 {
-      return err("Cantidad inválida en el carrito.")
-    }
-    let already = merged.some((m) => m.product_id == req.product_id)
-    if already {
-      merged = merged.map((m) => if m.product_id == req.product_id { m.with(qty: m.qty + req.qty) } else { m })
-    } else {
-      merged.push(req)
-    }
-  }
-  ok(merged)
-}
-
-// Server-only helper (uses [db.read]): stripped from Web and Mobile bundles automatically
-fn verify_line(req: CartItem) -> Result<CartItem, String> uses [db.read] {
-  if req.qty < 1 {
-    return err("Cantidad inválida en el carrito.")
-  }
-  let prod = db.find("Product", req.product_id).ok_or("Producto no encontrado: {req.name}")?
-  if prod.stock < req.qty {
-    return err("Stock insuficiente para {prod.name} (disponibles: {prod.stock}).")
-  }
-  ok(CartItem(
-    product_id: prod.id,
-    name: prod.name,
-    unit_price_cents: prod.price_cents,
-    qty: req.qty
-  ))
-}
-
-service Store {
-  fn catalog() -> Result<List<Product>, String> uses [db.read, db.write, net] {
-    let existing = db.all("Product")
-    if len(existing) == 0 {
-      for p in default_products() {
-        db.insert("Product", p)
-      }
-      return ok(db.all("Product"))
-    }
-    ok(existing)
-  }
-
-  fn reviews(product_id: String) -> Result<List<Review>, String> uses [db.read, db.write, net] {
-    let existing = db.all("Review")
-    if len(existing) == 0 {
-      for r in default_reviews() {
-        db.insert("Review", r)
-      }
-    }
-    let list = db.all("Review")
-      .filter((r) => r.product_id == product_id)
-      .sorted((a, b) => b.created_at - a.created_at)
-    ok(list)
-  }
-
-  fn add_review(product_id: String, author: String, rating: Int, comment: String) -> Result<Review, String> uses [db.read, db.write, net] {
-    let clean_author = author.trim()
-    let clean_comment = comment.trim()
-    if len(clean_author) < 2 {
-      return err("Escribe tu nombre (mínimo 2 caracteres).")
-    }
-    if len(clean_comment) < 4 {
-      return err("Escribe un comentario más detallado.")
-    }
-    if rating < 1 || rating > 5 {
-      return err("La calificación debe estar entre 1 y 5.")
-    }
-    let prod = db.find("Product", product_id).ok_or("Producto no encontrado: {product_id}")?
-    let rev = Review(
-      id: "rev-{uid()}",
-      product_id: prod.id,
-      author: clean_author,
-      rating: rating,
-      comment: clean_comment,
-      created_at: now()
-    )
-    db.insert("Review", rev)
-
-    let next_count = prod.review_count + 1
-    let weighted = (prod.rating_tenths * prod.review_count) + (rating * 10)
-    let rem = weighted % next_count
-    let next_tenths = (weighted - rem) / next_count
-    db.update("Product", prod.id, prod.with(review_count: next_count, rating_tenths: next_tenths))
-    ok(rev)
-  }
-
-  fn orders() -> Result<List<Order>, String> uses [db.read, net] {
-    let all = db.all("Order").sorted((a, b) => b.created_at - a.created_at)
-    ok(all)
-  }
-
-  fn checkout(
-    order_id: String,
-    customer_name: String,
-    customer_email: String,
-    coupon_code: String,
-    items: List<CartItem>
-  ) -> Result<Order, String> uses [db.read, db.write, net] {
-    let safe_id = if len(order_id.trim()) > 0 { order_id.trim() } else { uid() }
-    match db.find("Order", safe_id) {
-      Some(existing_order) => return ok(existing_order)
-      None => {}
-    }
-
-    validate_customer(customer_name, customer_email)?
-    if len(items) == 0 {
-      return err("Tu carrito está vacío.")
-    }
-    if !is_valid_coupon(coupon_code) {
-      return err("Cupón no válido. Prueba AETHER10, AETHER20 o ENVIOGRATIS.")
-    }
-
-    let consolidated = merge_cart_items(items)?
-    let mut verified_items: List<CartItem> = []
-    let mut summary_text = ""
-    for req in consolidated {
-      let line = verify_line(req)?
-      verified_items.push(line)
-      if len(summary_text) > 0 {
-        summary_text = "{summary_text}, {line.qty}× {line.name}"
-      } else {
-        summary_text = "{line.qty}× {line.name}"
-      }
-    }
-
-    for line in verified_items {
-      let prod = db.find("Product", line.product_id).ok_or("Producto no encontrado: {line.name}")?
-      db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
-    }
-
-    let totals = calc_totals(verified_items, coupon_code)
-    let order = Order(
-      id: safe_id,
-      customer_name: customer_name.trim(),
-      customer_email: customer_email.trim().toLowerCase(),
-      items_summary: summary_text,
-      subtotal_cents: totals.subtotal_cents,
-      discount_cents: totals.discount_cents,
-      shipping_cents: totals.shipping_cents,
-      total_cents: totals.total_cents,
-      coupon_code: coupon_code.trim().toUpperCase(),
-      status: OrderStatus.Confirmed,
-      created_at: now()
-    )
-    db.insert("Order", order)
-    ok(order)
-  }
-
-  fn restock_demo() -> Result<List<Product>, String> uses [db.read, db.write, net] {
-    for p in default_products() {
-      match db.find("Product", p.id) {
-        Some(_) => db.update("Product", p.id, p)
-        None => db.insert("Product", p)
-      }
-    }
-    ok(db.all("Product"))
-  }
-}
-
-// ---- Composable Stateless View Components (v0.3) ----
-
-view ProductCard(product: Product, disabled: Bool, on_detail: Action, on_add: Action) uses [ui] {
-  render {
-    Card(padding: 14, variant: "product") {
-      Column(gap: 10, padding: 0) {
-        Image(src: product.image_url, alt: product.name, height: 142, on_click: on_detail)
-        Row(gap: 6, align: "center", justify: "between", compact: "wrap") {
-          Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
-            Badge(text: product.category, tone: "neutral")
-            if product.badge != "" {
-              Badge(text: product.badge, tone: badge_tone(product.badge))
-            }
-          }
-          Badge(text: "★ {format_rating(product.rating_tenths)} ({product.review_count})", tone: "accent")
-        }
-        Column(gap: 4, padding: 0) {
-          Text(product.name)
-          Subheading(product.description)
-        }
-        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-          Column(gap: 2, padding: 0) {
-            Price(cents: product.price_cents, size: "lg")
-            if product.stock > 0 {
-              Subheading("Stock: {product.stock}")
-            } else {
-              Badge(text: "Agotado", tone: "danger")
-            }
-          }
-          Row(gap: 6, align: "center", justify: "end", compact: "keep") {
-            Button(
-              label: "Detalle",
-              variant: "secondary",
-              size: "sm",
-              control_id: "detail-{product.id}",
-              on_click: on_detail
-            )
-            Button(
-              label: if product.stock == 0 { "Agotado" } else { "+ Agregar" },
-              variant: "primary",
-              size: "sm",
-              disabled: product.stock == 0 || disabled,
-              control_id: "add-{product.id}",
-              on_click: on_add
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-view ProductDetailSpecs(product: Product) uses [ui] {
-  render {
-    Column(gap: 14, padding: 0) {
-      Image(src: product.image_url, alt: product.name, height: 220)
-      Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
-        Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
-          Badge(text: product.category, tone: "neutral")
-          if product.badge != "" {
-            Badge(text: product.badge, tone: badge_tone(product.badge))
-          }
-          Badge(text: "★ {format_rating(product.rating_tenths)} · {product.review_count} reseñas", tone: "accent")
-        }
-        if product.stock > 0 {
-          Badge(text: "En stock ({product.stock} uds.)", tone: "success")
-        } else {
-          Badge(text: "Agotado", tone: "danger")
-        }
-      }
-      Text(product.long_description)
-      if len(product.highlights) > 0 {
-        Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
-          for feat in product.highlights {
-            Badge(text: "✦ {feat}", tone: "neutral")
-          }
-        }
-      }
-      Card(padding: 14, variant: "default") {
-        Column(gap: 2, padding: 0) {
-          SpecRow(label: "Materiales", value: product.material)
-          SpecRow(label: "Dimensiones", value: product.dimensions)
-          SpecRow(label: "Garantía", value: product.warranty)
-          SpecRow(label: "Entrega", value: product.shipping_eta)
-        }
-      }
-    }
-  }
-}
-
-view ReviewCard(review: Review) uses [ui] {
-  render {
-    Card(padding: 12, variant: "item") {
-      Column(gap: 4, padding: 0) {
-        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-          Text(review.author)
-          Badge(text: "{stars_text(review.rating)} {review.rating}/5", tone: "accent")
-        }
-        Subheading(review.comment)
-      }
-    }
-  }
-}
-
-view CartLine(item: CartItem, disabled: Bool, on_dec: Action, on_inc: Action) uses [ui] {
-  render {
-    Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-      Column(gap: 2, padding: 0) {
-        Text(item.name)
-        Price(cents: item.unit_price_cents * item.qty, size: "sm")
-      }
-      Row(gap: 4, align: "center", justify: "end", compact: "keep") {
-        Button(label: "−", variant: "secondary", size: "sm", disabled: disabled, on_click: on_dec)
-        Text("{item.qty}")
-        Button(label: "+", variant: "secondary", size: "sm", disabled: disabled, on_click: on_inc)
-      }
-    }
-  }
-}
-
-view OrderRow(order: Order) uses [ui] {
-  render {
-    Card(padding: 16, variant: "item") {
-      Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
-        Column(gap: 4, padding: 0) {
-          Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
-            Text(order.id)
-            Badge(text: status_label(order.status), tone: status_tone(order.status))
-            if order.coupon_code != "" {
-              Badge(text: order.coupon_code, tone: "accent")
-            }
-          }
-          Text(order.items_summary, muted: true)
-          Subheading("{order.customer_name} · {order.customer_email}")
-        }
-        Price(cents: order.total_cents, size: "lg")
-      }
-    }
-  }
-}
-
-view TotalsPanel(totals: CartTotals) uses [ui] {
-  render {
-    Column(gap: 6, padding: 0) {
-      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-        Subheading("Subtotal")
-        Price(cents: totals.subtotal_cents, size: "sm")
-      }
-      if totals.discount_cents > 0 {
-        Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-          Subheading("Descuento")
-          Badge(text: "-${(totals.discount_cents / 100).toFixed(2)}", tone: "success")
-        }
-      }
-      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-        Subheading("Envío")
-        if totals.shipping_cents == 0 {
-          Badge(text: "Gratis", tone: "success")
-        } else {
-          Price(cents: totals.shipping_cents, size: "sm")
-        }
-      }
-      Divider()
-      Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-        Text("Total")
-        Price(cents: totals.total_cents, size: "lg")
-      }
-    }
-  }
-}
-
-// ---- Root Application View ----
+// ---- Main Storefront View (route "/") ----
 
 view ShopApp() uses [ui, net, time] {
   state splash_visible: Bool = true
@@ -772,10 +19,7 @@ view ShopApp() uses [ui, net, time] {
   state selected_id: String = ""
   state detail_qty: Int = 1
   state detail_reviews: List<Review> = []
-  state review_author: String = ""
-  state review_rating: String = "5"
-  state review_comment: String = ""
-  state review_error: String = ""
+  state admin_active: Bool = false
 
   state category_filter: String = "Todo"
   state search_query: String = ""
@@ -793,12 +37,10 @@ view ShopApp() uses [ui, net, time] {
   derived totals = calc_totals(cart, applied_coupon)
   derived order_count = len(orders)
   derived busy = is_submitting(checkout_state)
-  derived checkout_error = checkout_error_msg(checkout_state)
-  derived last_order_msg = checkout_done_msg(checkout_state)
-  derived detail_open = selected_id != ""
-  derived active_product_list = products.filter((p) => p.id == selected_id)
+  derived selected_product = find_product_by_id(products, selected_id)
 
   on_mount {
+    admin_active = ui.get_token() != ""
     load_store()
     time.wait(1100)
     splash_visible = false
@@ -834,16 +76,32 @@ view ShopApp() uses [ui, net, time] {
   fn open_detail(product: Product) uses [net] {
     selected_id = product.id
     detail_qty = 1
-    review_error = ""
     match Store.reviews(product.id) {
       Ok(list) => { detail_reviews = list }
       Err(_) => { detail_reviews = [] }
     }
   }
 
+  fn open_product_page(product: Product) uses [ui] {
+    ui.navigate("/product/{product.id}")
+  }
+
   fn close_detail() {
     selected_id = ""
-    review_error = ""
+  }
+
+  fn refresh_after_review() uses [net] {
+    if selected_id == "" {
+      return
+    }
+    match Store.reviews(selected_id) {
+      Ok(list) => { detail_reviews = list }
+      Err(_) => {}
+    }
+    match Store.catalog() {
+      Ok(fresh) => { products = fresh }
+      Err(_) => {}
+    }
   }
 
   fn inc_detail_qty(max_stock: Int) {
@@ -871,33 +129,6 @@ view ShopApp() uses [ui, net, time] {
     ui.pulse("cart-count-badge")
     ui.toast("✦ Agregado: {detail_qty}× {product.name}")
     selected_id = ""
-  }
-
-  fn submit_review() uses [ui, net] {
-    if selected_id == "" {
-      return
-    }
-    review_error = ""
-    let rating_num = parse_rating_str(review_rating)
-    match Store.add_review(selected_id, review_author, rating_num, review_comment) {
-      Ok(_) => {
-        review_author = ""
-        review_comment = ""
-        review_rating = "5"
-        ui.toast("✦ Reseña publicada — ¡gracias!")
-        match Store.reviews(selected_id) {
-          Ok(list) => { detail_reviews = list }
-          Err(_) => {}
-        }
-        match Store.catalog() {
-          Ok(fresh) => { products = fresh }
-          Err(_) => {}
-        }
-      }
-      Err(msg) => {
-        review_error = msg
-      }
-    }
   }
 
   fn add_to_cart(product: Product) uses [ui] {
@@ -989,6 +220,25 @@ view ShopApp() uses [ui, net, time] {
     }
   }
 
+  fn toggle_admin() uses [ui, net] {
+    if admin_active {
+      ui.clear_token()
+      admin_active = false
+      ui.toast("Sesión admin cerrada")
+      return
+    }
+    match Store.admin_login("aether-admin") {
+      Ok(token) => {
+        ui.set_token(token)
+        admin_active = true
+        ui.toast("✦ Token Admin HMAC-SHA256 activo")
+      }
+      Err(msg) => {
+        checkout_state = CheckoutState.Failed(msg)
+      }
+    }
+  }
+
   fn reset_inventory() uses [ui, net] {
     if busy {
       return
@@ -998,9 +248,12 @@ view ShopApp() uses [ui, net, time] {
       Ok(items) => {
         products = items
         checkout_state = CheckoutState.Idle
-        ui.toast("Inventario repuesto al 100%")
+        ui.toast("Inventario repuesto al 100% (SQLite)")
       }
-      Err(msg) => { checkout_state = CheckoutState.Failed(msg) }
+      Err(msg) => {
+        checkout_state = CheckoutState.Failed(msg)
+        ui.toast("Requiere modo Admin: activa el token primero")
+      }
     }
   }
 
@@ -1016,8 +269,8 @@ view ShopApp() uses [ui, net, time] {
     Page(title: "Aether Store — Hardware & Diseño", theme: "store") {
       Splash(
         title: "Aether Store",
-        subtitle: "Hardware & diseño editorial — Backend, Web y Mobile desde un solo archivo .ae",
-        badge: "AETHER v0.3 · FULL-STACK",
+        subtitle: "Multi-módulo · SQLite WAL · Token Auth · Router — compilado desde .ae v0.4",
+        badge: "AETHER v0.4 · FULL-STACK",
         visible: splash_visible
       ) {
         Button(label: "Explorar catálogo →", variant: "secondary", size: "sm", control_id: "skip-splash", on_click: dismiss_splash)
@@ -1026,107 +279,128 @@ view ShopApp() uses [ui, net, time] {
       Column(gap: 20, padding: 0) {
         Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
           Column(gap: 2, padding: 0) {
-            Subheading("Aether Store · Full-Stack .ae v0.3")
+            Subheading("Aether Store · Full-Stack .ae v0.4")
             Heading("Catálogo minimalista")
           }
           Row(gap: 8, align: "center", justify: "end", compact: "wrap") {
             Button(label: "Tienda", variant: "ghost", active: active_tab == Tab.Shop, control_id: "tab-store", on_click: () => set_tab(Tab.Shop))
             Button(label: "Pedidos ({order_count})", variant: "ghost", active: active_tab == Tab.Orders, control_id: "tab-orders", on_click: () => set_tab(Tab.Orders))
             Button(label: "✦ Splash", variant: "ghost", size: "sm", control_id: "replay-splash", on_click: replay_splash)
-            Button(label: "Reponer stock", variant: "secondary", size: "sm", disabled: busy, on_click: reset_inventory)
+            Button(
+              label: if admin_active { "Admin ✓" } else { "Modo Admin" },
+              variant: if admin_active { "primary" } else { "ghost" },
+              size: "sm",
+              control_id: "toggle-admin",
+              on_click: toggle_admin
+            )
+            Button(label: "Reponer stock", variant: "secondary", size: "sm", disabled: busy, control_id: "restock-btn", on_click: reset_inventory)
           }
         }
 
-        if last_order_msg != "" {
-          Banner(tone: "success", text: last_order_msg) {
-            Button(label: "Ver pedidos", variant: "secondary", size: "sm", on_click: () => set_tab(Tab.Orders))
+        match checkout_state {
+          CheckoutState.Done(msg) => {
+            Banner(tone: "success", text: msg) {
+              Button(label: "Ver pedidos", variant: "secondary", size: "sm", on_click: () => set_tab(Tab.Orders))
+            }
           }
+          CheckoutState.Failed(msg) => {
+            Banner(tone: "error", text: msg)
+          }
+          CheckoutState.Idle => {}
+          CheckoutState.Submitting => {}
         }
 
-        if active_tab == Tab.Orders {
-          if len(orders) == 0 {
-            EmptyState(title: "Aún no hay pedidos", subtitle: "Agrega productos al carrito y completa una compra para ver tu recibo aquí") {
-              Button(label: "Ir a la tienda", variant: "primary", on_click: () => set_tab(Tab.Shop))
-            }
-          } else {
-            Card(padding: 0, variant: "list") {
-              for ord in orders {
-                OrderRow(order: ord, key: ord.id)
+        match active_tab {
+          Tab.Orders => {
+            if len(orders) == 0 {
+              EmptyState(title: "Aún no hay pedidos", subtitle: "Agrega productos al carrito y completa una compra para ver tu recibo aquí") {
+                Button(label: "Ir a la tienda", variant: "primary", on_click: () => set_tab(Tab.Shop))
+              }
+            } else {
+              Card(padding: 0, variant: "list") {
+                for ord in orders {
+                  OrderRow(order: ord, key: ord.id)
+                }
               }
             }
           }
-        } else {
-          Split(gap: 20) {
-            Column(gap: 16, padding: 0) {
-              Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
-                Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
-                  Button(label: "Todo", variant: "ghost", size: "sm", active: category_filter == "Todo", on_click: () => set_category("Todo"))
-                  Button(label: "Audio", variant: "ghost", size: "sm", active: category_filter == "Audio", on_click: () => set_category("Audio"))
-                  Button(label: "Escritorio", variant: "ghost", size: "sm", active: category_filter == "Escritorio", on_click: () => set_category("Escritorio"))
-                  Button(label: "Accesorios", variant: "ghost", size: "sm", active: category_filter == "Accesorios", on_click: () => set_category("Accesorios"))
-                }
-                Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
-                  Input(value: bind search_query, placeholder: "Buscar producto...", label: "Buscar producto", grow: true)
-                  Select(value: bind sort_order, options: SortOrder.values(), label: "Ordenar catálogo")
-                }
-              }
-              if len(visible_products) == 0 {
-                EmptyState(title: "Sin productos", subtitle: "Prueba otra búsqueda o categoría")
-              } else {
-                Grid(columns: 2, gap: 14) {
-                  for product in visible_products {
-                    ProductCard(product: product, disabled: busy, on_detail: () => open_detail(product), on_add: () => add_to_cart(product), key: product.id)
-                  }
-                }
-              }
-            }
-
-            Card(padding: 18, variant: "elevated") {
-              Column(gap: 14, padding: 0) {
-                Row(gap: 8, align: "center", justify: "between", compact: "keep") {
-                  Text("Tu carrito")
-                  Badge(text: "{totals.item_count} art.", tone: "accent", control_id: "cart-count-badge")
-                }
-                if totals.subtotal_cents > 0 {
-                  if totals.shipping_cents == 0 {
-                    ProgressBar(value: 15000, max: 15000, label: "✦ ¡Envío gratis desbloqueado!")
-                  } else {
-                    ProgressBar(value: totals.subtotal_cents, max: 15000, label: "Faltan ${((15000 - totals.subtotal_cents) / 100).toFixed(2)} para envío gratis")
-                  }
-                }
-                if len(cart) == 0 {
-                  EmptyState(title: "Carrito vacío", subtitle: "Envío gratis a partir de $150 o usando el cupón ENVIOGRATIS")
-                } else {
-                  Column(gap: 10, padding: 0) {
-                    for item in cart {
-                      CartLine(item: item, disabled: busy, on_dec: () => dec_cart_item(item.product_id), on_inc: () => inc_cart_item(item.product_id), key: item.product_id)
-                    }
-                  }
-                  Divider()
-                  Row(gap: 6, align: "center", justify: "between", compact: "keep") {
-                    Input(value: bind coupon_input, placeholder: "Cupón (AETHER10)", label: "Código de cupón", control_id: "coupon-input", grow: true, on_submit: apply_coupon)
-                    Button(label: "Aplicar", variant: "secondary", size: "sm", control_id: "apply-coupon", on_click: apply_coupon)
-                  }
+          Tab.Shop => {
+            Split(gap: 20) {
+              Column(gap: 16, padding: 0) {
+                Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
                   Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
-                    Button(label: "AETHER10 (-10%)", variant: "ghost", size: "sm", active: applied_coupon == "AETHER10", on_click: () => quick_coupon("AETHER10"))
-                    Button(label: "ENVIOGRATIS", variant: "ghost", size: "sm", active: applied_coupon == "ENVIOGRATIS", on_click: () => quick_coupon("ENVIOGRATIS"))
+                    Button(label: "Todo", variant: "ghost", size: "sm", active: category_filter == "Todo", on_click: () => set_category("Todo"))
+                    Button(label: "Audio", variant: "ghost", size: "sm", active: category_filter == "Audio", on_click: () => set_category("Audio"))
+                    Button(label: "Escritorio", variant: "ghost", size: "sm", active: category_filter == "Escritorio", on_click: () => set_category("Escritorio"))
+                    Button(label: "Accesorios", variant: "ghost", size: "sm", active: category_filter == "Accesorios", on_click: () => set_category("Accesorios"))
                   }
-                  if coupon_error != "" {
-                    Banner(tone: "error", text: coupon_error)
+                  Row(gap: 8, align: "center", justify: "start", compact: "wrap") {
+                    Input(value: bind search_query, placeholder: "Buscar producto...", label: "Buscar producto", grow: true)
+                    Select(value: bind sort_order, options: SortOrder.values(), label: "Ordenar catálogo")
                   }
-                  if totals.coupon_label != "" {
-                    Banner(tone: "info", text: "Cupón activo: {totals.coupon_label}")
-                  }
-                  TotalsPanel(totals: totals)
-                  Divider()
-                  Column(gap: 8, padding: 0) {
-                    Subheading("Datos de entrega")
-                    Input(value: bind customer_name, placeholder: "Tu nombre", label: "Nombre completo", control_id: "checkout-name", grow: true)
-                    Input(value: bind customer_email, placeholder: "tu@correo.com", label: "Correo electrónico", control_id: "checkout-email", grow: true, on_submit: place_order)
-                    if checkout_error != "" {
-                      Banner(tone: "error", text: checkout_error)
+                }
+                if len(visible_products) == 0 {
+                  EmptyState(title: "Sin productos", subtitle: "Prueba otra búsqueda o categoría")
+                } else {
+                  Grid(columns: 2, gap: 14) {
+                    for product in visible_products {
+                      ProductCard(
+                        product: product,
+                        disabled: busy,
+                        on_detail: () => open_detail(product),
+                        on_page: () => open_product_page(product),
+                        on_add: () => add_to_cart(product),
+                        key: product.id
+                      )
                     }
-                    Button(label: if busy { "Procesando…" } else { "Confirmar pedido" }, variant: "primary", disabled: busy, control_id: "checkout-btn", on_click: place_order)
+                  }
+                }
+              }
+
+              Card(padding: 18, variant: "elevated") {
+                Column(gap: 14, padding: 0) {
+                  Row(gap: 8, align: "center", justify: "between", compact: "keep") {
+                    Text("Tu carrito")
+                    Badge(text: "{totals.item_count} art.", tone: "accent", control_id: "cart-count-badge")
+                  }
+                  if totals.subtotal_cents > 0 {
+                    if totals.shipping_cents == 0 {
+                      ProgressBar(value: 15000, max: 15000, label: "✦ ¡Envío gratis desbloqueado!")
+                    } else {
+                      ProgressBar(value: totals.subtotal_cents, max: 15000, label: "Faltan ${((15000 - totals.subtotal_cents) / 100).toFixed(2)} para envío gratis")
+                    }
+                  }
+                  if len(cart) == 0 {
+                    EmptyState(title: "Carrito vacío", subtitle: "Envío gratis a partir de $150 o usando el cupón ENVIOGRATIS")
+                  } else {
+                    Column(gap: 10, padding: 0) {
+                      for item in cart {
+                        CartLine(item: item, disabled: busy, on_dec: () => dec_cart_item(item.product_id), on_inc: () => inc_cart_item(item.product_id), key: item.product_id)
+                      }
+                    }
+                    Divider()
+                    Row(gap: 6, align: "center", justify: "between", compact: "keep") {
+                      Input(value: bind coupon_input, placeholder: "Cupón (AETHER10)", label: "Código de cupón", control_id: "coupon-input", grow: true, on_submit: apply_coupon)
+                      Button(label: "Aplicar", variant: "secondary", size: "sm", control_id: "apply-coupon", on_click: apply_coupon)
+                    }
+                    Row(gap: 6, align: "center", justify: "start", compact: "wrap") {
+                      Button(label: "AETHER10 (-10%)", variant: "ghost", size: "sm", active: applied_coupon == "AETHER10", on_click: () => quick_coupon("AETHER10"))
+                      Button(label: "ENVIOGRATIS", variant: "ghost", size: "sm", active: applied_coupon == "ENVIOGRATIS", on_click: () => quick_coupon("ENVIOGRATIS"))
+                    }
+                    if coupon_error != "" {
+                      Banner(tone: "error", text: coupon_error)
+                    }
+                    if totals.coupon_label != "" {
+                      Banner(tone: "info", text: "Cupón activo: {totals.coupon_label}")
+                    }
+                    TotalsPanel(totals: totals)
+                    Divider()
+                    Column(gap: 8, padding: 0) {
+                      Subheading("Datos de entrega")
+                      Input(value: bind customer_name, placeholder: "Tu nombre", label: "Nombre completo", control_id: "checkout-name", grow: true)
+                      Input(value: bind customer_email, placeholder: "tu@correo.com", label: "Correo electrónico", control_id: "checkout-email", grow: true, on_submit: place_order)
+                      Button(label: if busy { "Procesando…" } else { "Confirmar pedido" }, variant: "primary", disabled: busy, control_id: "checkout-btn", on_click: place_order)
+                    }
                   }
                 }
               }
@@ -1135,12 +409,13 @@ view ShopApp() uses [ui, net, time] {
         }
       }
 
-      for prod in active_product_list {
-        Modal(open: detail_open, title: prod.name, subtitle: prod.tagline, on_close: close_detail, key: prod.id) {
+      if let Some(prod) = selected_product {
+        Modal(open: true, title: prod.name, subtitle: prod.tagline, on_close: close_detail, key: prod.id) {
           ProductDetailSpecs(product: prod)
           Row(gap: 10, align: "center", justify: "between", compact: "wrap") {
             Price(cents: prod.price_cents * detail_qty, size: "lg")
             Row(gap: 8, align: "center", justify: "end", compact: "keep") {
+              Button(label: "Página completa ↗", variant: "ghost", size: "sm", on_click: () => open_product_page(prod))
               Button(label: "−", variant: "secondary", size: "sm", disabled: detail_qty <= 1, on_click: dec_detail_qty)
               Text("{detail_qty}")
               Button(label: "+", variant: "secondary", size: "sm", disabled: detail_qty >= prod.stock, on_click: () => inc_detail_qty(prod.stock))
@@ -1168,19 +443,92 @@ view ShopApp() uses [ui, net, time] {
                 }
               }
             }
-            Card(padding: 14, variant: "default") {
-              Column(gap: 8, padding: 0) {
-                Subheading("Escribe una reseña")
-                Row(gap: 8, align: "center", justify: "between", compact: "wrap") {
-                  Input(value: bind review_author, placeholder: "Tu nombre", label: "Autor de la reseña", control_id: "review-author", grow: true)
-                  Select(value: bind review_rating, options: ["5", "4", "3", "2", "1"], label: "Estrellas", control_id: "review-rating")
-                }
-                Input(value: bind review_comment, placeholder: "¿Qué te pareció el producto?", label: "Comentario", control_id: "review-comment", grow: true, on_submit: submit_review)
-                if review_error != "" {
-                  Banner(tone: "error", text: review_error)
-                }
-                Button(label: "Publicar reseña", variant: "secondary", size: "sm", control_id: "submit-review-btn", on_click: submit_review)
+            ReviewComposer(product_id: prod.id, on_posted: refresh_after_review, key: prod.id)
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- Dedicated Shareable Product Route (route "/product/:id") ----
+
+view ProductPage(id: String) uses [ui, net] {
+  state product: Option<Product> = None
+  state reviews: List<Review> = []
+  state loading: Bool = true
+  state error_msg: String = ""
+
+  on_mount {
+    reload()
+  }
+
+  fn reload() uses [net] {
+    loading = true
+    error_msg = ""
+    match Store.product(id) {
+      Ok(p) => { product = some(p) }
+      Err(msg) => {
+        product = None
+        error_msg = msg
+      }
+    }
+    match Store.reviews(id) {
+      Ok(list) => { reviews = list }
+      Err(_) => { reviews = [] }
+    }
+    loading = false
+  }
+
+  fn go_back() uses [ui] {
+    ui.navigate("/")
+  }
+
+  render {
+    Page(title: "Ficha de producto — Aether Store", theme: "store") {
+      Column(gap: 20, padding: 0) {
+        Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
+          Button(label: "← Volver al catálogo", variant: "secondary", size: "sm", control_id: "back-home", on_click: go_back)
+          Badge(text: "Ruta dinámica /product/{id}", tone: "accent")
+        }
+
+        if loading {
+          Banner(tone: "info", text: "Cargando ficha de producto...")
+        } else {
+          if let Some(prod) = product {
+            Column(gap: 20, padding: 0) {
+              Column(gap: 4, padding: 0) {
+                Subheading(prod.tagline)
+                Heading(prod.name)
               }
+              Split(gap: 20) {
+                ProductDetailSpecs(product: prod)
+                Column(gap: 16, padding: 0) {
+                  Panel(title: "Resumen comercial", badge_text: prod.category) {
+                    Column(gap: 10, padding: 0) {
+                      Price(cents: prod.price_cents, size: "lg")
+                      Subheading(prod.description)
+                      Button(label: "Volver a la tienda para comprar", variant: "primary", on_click: go_back)
+                    }
+                  }
+                  Panel(title: "Reseñas ({len(reviews)})", badge_text: "★ {format_rating(prod.rating_tenths)}") {
+                    if len(reviews) == 0 {
+                      EmptyState(title: "Sin reseñas todavía", subtitle: "Sé el primero en opinar")
+                    } else {
+                      Column(gap: 8, padding: 0) {
+                        for rev in reviews {
+                          ReviewCard(review: rev, key: rev.id)
+                        }
+                      }
+                    }
+                  }
+                  ReviewComposer(product_id: prod.id, on_posted: reload, key: prod.id)
+                }
+              }
+            }
+          } else {
+            EmptyState(title: "Producto no encontrado", subtitle: error_msg) {
+              Button(label: "Ir al catálogo", variant: "primary", on_click: go_back)
             }
           }
         }
@@ -1190,164 +538,4 @@ view ShopApp() uses [ui, net, time] {
 }
 
 route "/" -> ShopApp
-
-// ---- Inline Tests (Pricing, Coupons, Stock, Idempotency, `?`, Enums, Reviews) ----
-
-test "catalog siembra 6 productos iniciales con detalles técnicos" {
-  let items = Store.catalog().unwrap()
-  assert len(items) == 6
-  assert items[0].price_cents == 18900
-  assert len(items[0].highlights) == 3
-  assert items[0].material != ""
-}
-
-test "calc_totals aplica cupón AETHER10 y envío gratis sobre $150" {
-  let items = [
-    CartItem(product_id: "p-audio-1", name: "Audífonos", unit_price_cents: 18900, qty: 1)
-  ]
-  let t = calc_totals(items, "aether10")
-  assert t.subtotal_cents == 18900
-  assert t.discount_cents == 1890
-  assert t.shipping_cents == 0
-  assert t.total_cents == 17010
-}
-
-test "calc_totals cobra envío bajo $150 y lo quita con ENVIOGRATIS" {
-  let items = [
-    CartItem(product_id: "p-acc-2", name: "Taza", unit_price_cents: 3200, qty: 1)
-  ]
-  assert calc_totals(items, "").shipping_cents == 900
-  assert calc_totals(items, "ENVIOGRATIS").shipping_cents == 0
-}
-
-test "checkout rechaza carrito vacío y correo inválido" {
-  Store.catalog()
-  assert Store.checkout("ord-1", "Ana López", "ana@mail.com", "", []).is_err()
-  let items = [CartItem(product_id: "p-acc-2", name: "Taza", unit_price_cents: 3200, qty: 1)]
-  assert Store.checkout("ord-2", "Ana López", "correo-invalido", "", items).is_err()
-}
-
-test "checkout rechaza compra que excede el stock real" {
-  Store.catalog()
-  let too_many = [CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 99)]
-  let res = Store.checkout("ord-over", "Ana López", "ana@mail.com", "", too_many)
-  assert res.is_err()
-}
-
-test "checkout descuenta stock atómicamente con .with() y guarda recibo" {
-  Store.catalog()
-  let items = [
-    CartItem(product_id: "p-desk-1", name: "Teclado", unit_price_cents: 14500, qty: 2)
-  ]
-  let ord = Store.checkout("ord-ok-1", "David Bujosa", "david@aether.dev", "AETHER10", items).unwrap()
-  assert ord.subtotal_cents == 29000
-  assert ord.discount_cents == 2900
-  assert ord.total_cents == 26100
-  assert ord.status == OrderStatus.Confirmed
-  assert len(Store.orders().unwrap()) == 1
-
-  let updated = Store.catalog().unwrap().filter((p) => p.id == "p-desk-1")[0]
-  assert updated.stock == 2
-}
-
-test "checkout es idempotente por order_id y no descuenta stock dos veces" {
-  Store.catalog()
-  let items = [CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 1)]
-  let first = Store.checkout("ord-idem", "David", "david@aether.dev", "", items).unwrap()
-  let retry = Store.checkout("ord-idem", "David", "david@aether.dev", "", items).unwrap()
-  assert retry.id == first.id && retry.created_at == first.created_at
-  assert len(Store.orders().unwrap()) == 1
-  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
-  assert prod.stock == 2
-}
-
-test "checkout propaga error exacto Producto no encontrado via ?" {
-  Store.catalog()
-  let missing = [CartItem(product_id: "p-ghost", name: "Fantasma", unit_price_cents: 1000, qty: 1)]
-  let res = Store.checkout("ord-missing", "Ana López", "ana@mail.com", "", missing)
-  assert res.is_err()
-  let msg = match res {
-    Ok(_) => ""
-    Err(e) => e
-  }
-  assert msg == "Producto no encontrado: Fantasma"
-}
-
-test "OrderStatus hace round-trip en DB con variante unitaria y con payload" {
-  let o1 = Order(
-    id: "ord-st-1",
-    customer_name: "Ana",
-    customer_email: "ana@mail.com",
-    items_summary: "1× Taza",
-    subtotal_cents: 3200,
-    discount_cents: 0,
-    shipping_cents: 900,
-    total_cents: 4100,
-    status: OrderStatus.Confirmed,
-    created_at: 1
-  )
-  let o2 = Order(
-    id: "ord-st-2",
-    customer_name: "Luis",
-    customer_email: "luis@mail.com",
-    items_summary: "1× Teclado",
-    subtotal_cents: 14500,
-    discount_cents: 0,
-    shipping_cents: 900,
-    total_cents: 15400,
-    status: OrderStatus.Cancelled("Cliente cambió de dirección"),
-    created_at: 2
-  )
-  db.insert("Order", o1)
-  db.insert("Order", o2)
-
-  let loaded1 = db.find("Order", "ord-st-1").unwrap()
-  let loaded2 = db.find("Order", "ord-st-2").unwrap()
-  assert loaded1.status == OrderStatus.Confirmed
-  assert status_label(loaded2.status) == "Cancelado: Cliente cambió de dirección"
-}
-
-test "status_label cubre las 3 variantes de OrderStatus" {
-  assert status_label(OrderStatus.Confirmed) == "Confirmado"
-  assert status_label(OrderStatus.Shipped) == "Enviado"
-  assert status_label(OrderStatus.Cancelled("Sin stock")) == "Cancelado: Sin stock"
-  assert status_tone(OrderStatus.Confirmed) == "success"
-  assert status_tone(OrderStatus.Shipped) == "accent"
-  assert status_tone(OrderStatus.Cancelled("x")) == "danger"
-}
-
-test "checkout rechaza sobreventa cuando el mismo producto aparece en dos líneas" {
-  Store.catalog()
-  let dup_lines = [
-    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2),
-    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2)
-  ]
-  let res = Store.checkout("ord-dup-over", "Ana López", "ana@mail.com", "", dup_lines)
-  assert res.is_err()
-  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
-  assert prod.stock == 3
-}
-
-test "add_review persiste reseña, recalcula contador y rechaza producto inexistente via ?" {
-  Store.catalog()
-  assert Store.add_review("p-ghost", "Ana", 5, "Excelente").is_err()
-  assert Store.add_review("p-audio-1", "A", 5, "Muy corto").is_err()
-  assert Store.add_review("p-audio-1", "David", 9, "Rating invalido").is_err()
-
-  let created = Store.add_review("p-audio-1", "David B.", 5, "Increíble aislamiento acústico").unwrap()
-  assert created.product_id == "p-audio-1"
-  let revs = Store.reviews("p-audio-1").unwrap()
-  assert revs.some((r) => r.author == "David B.")
-  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-audio-1")[0]
-  assert prod.review_count == 129
-}
-
-test "add_qty_to_cart suma múltiples unidades y combina líneas existentes" {
-  let prods = default_products()
-  let p = prods[0]
-  let c1 = add_qty_to_cart([], p, 2)
-  let c2 = add_qty_to_cart(c1, p, 3)
-  assert len(c2) == 1
-  assert c2[0].qty == 5
-  assert format_rating(49) == "4.9"
-}
+route "/product/:id" -> ProductPage

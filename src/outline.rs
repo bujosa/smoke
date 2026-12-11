@@ -19,6 +19,7 @@ pub fn build_outline_json(program: &Program, file: &SourceFile) -> String {
 
     for item in &program.items {
         match item {
+            Item::Import(_) => {}
             Item::Model(m) => {
                 let start = file.line_col(m.span.start).line;
                 let end = file.line_col(m.span.end).line;
@@ -238,6 +239,7 @@ pub fn render_outline_human(program: &Program, file: &SourceFile) -> String {
     out.push_str(&format!("Aether Outline: {}\n", file.name));
     for item in &program.items {
         match item {
+            Item::Import(_) => {}
             Item::Model(m) => {
                 let fields: Vec<String> = m
                     .fields

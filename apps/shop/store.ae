@@ -1,0 +1,350 @@
+// Aether Store v0.4 — Backend Service (SQLite WAL + HMAC-SHA256 Token Auth) & Tests
+
+import "./models.ae"
+
+// Server-only helper (uses [db.read]): automatically stripped from Web & Mobile bundles
+fn verify_line(req: CartItem) -> Result<CartItem, String> uses [db.read] {
+  if req.qty < 1 {
+    return err("Cantidad inválida en el carrito.")
+  }
+  let prod = db.find("Product", req.product_id).ok_or("Producto no encontrado: {req.name}")?
+  if prod.stock < req.qty {
+    return err("Stock insuficiente para {prod.name} (disponibles: {prod.stock}).")
+  }
+  ok(CartItem(
+    product_id: prod.id,
+    name: prod.name,
+    unit_price_cents: prod.price_cents,
+    qty: req.qty
+  ))
+}
+
+service Store {
+  fn catalog() -> Result<List<Product>, String> uses [db.read, db.write, net] {
+    let existing = db.all("Product")
+    if len(existing) == 0 {
+      for p in default_products() {
+        db.insert("Product", p)
+      }
+      return ok(db.all("Product"))
+    }
+    ok(existing)
+  }
+
+  fn product(id: String) -> Result<Product, String> uses [db.read, db.write, net] {
+    if db.count("Product") == 0 {
+      for p in default_products() {
+        db.insert("Product", p)
+      }
+    }
+    let prod = db.find("Product", id).ok_or("Producto no encontrado: {id}")?
+    ok(prod)
+  }
+
+  fn reviews(product_id: String) -> Result<List<Review>, String> uses [db.read, db.write, net] {
+    let existing = db.all("Review")
+    if len(existing) == 0 {
+      for r in default_reviews() {
+        db.insert("Review", r)
+      }
+    }
+    let list = db.all("Review")
+      .filter((r) => r.product_id == product_id)
+      .sorted((a, b) => b.created_at - a.created_at)
+    ok(list)
+  }
+
+  fn add_review(product_id: String, author: String, rating: Int, comment: String) -> Result<Review, String> uses [db.read, db.write, net] {
+    let clean_author = author.trim()
+    let clean_comment = comment.trim()
+    if len(clean_author) < 2 {
+      return err("Escribe tu nombre (mínimo 2 caracteres).")
+    }
+    if len(clean_comment) < 4 {
+      return err("Escribe un comentario más detallado.")
+    }
+    if rating < 1 || rating > 5 {
+      return err("La calificación debe estar entre 1 y 5.")
+    }
+    let prod = db.find("Product", product_id).ok_or("Producto no encontrado: {product_id}")?
+    let rev = Review(
+      id: "rev-{uid()}",
+      product_id: prod.id,
+      author: clean_author,
+      rating: rating,
+      comment: clean_comment,
+      created_at: now()
+    )
+    db.insert("Review", rev)
+
+    let next_count = prod.review_count + 1
+    let weighted = (prod.rating_tenths * prod.review_count) + (rating * 10)
+    let next_tenths = floor(weighted / next_count)
+    db.update("Product", prod.id, prod.with(review_count: next_count, rating_tenths: next_tenths))
+    ok(rev)
+  }
+
+  fn orders() -> Result<List<Order>, String> uses [db.read, net] {
+    let all = db.all("Order").sorted((a, b) => b.created_at - a.created_at)
+    ok(all)
+  }
+
+  fn checkout(
+    order_id: String,
+    customer_name: String,
+    customer_email: String,
+    coupon_code: String,
+    items: List<CartItem>
+  ) -> Result<Order, String> uses [db.read, db.write, net] {
+    let safe_id = if len(order_id.trim()) > 0 { order_id.trim() } else { uid() }
+    match db.find("Order", safe_id) {
+      Some(existing_order) => return ok(existing_order)
+      None => {}
+    }
+
+    validate_customer(customer_name, customer_email)?
+    if len(items) == 0 {
+      return err("Tu carrito está vacío.")
+    }
+    if !is_valid_coupon(coupon_code) {
+      return err("Cupón no válido. Prueba AETHER10, AETHER20 o ENVIOGRATIS.")
+    }
+
+    let consolidated = merge_cart_items(items)?
+    let mut verified_items: List<CartItem> = []
+    let mut summary_text = ""
+    for req in consolidated {
+      let line = verify_line(req)?
+      verified_items.push(line)
+      if len(summary_text) > 0 {
+        summary_text = "{summary_text}, {line.qty}× {line.name}"
+      } else {
+        summary_text = "{line.qty}× {line.name}"
+      }
+    }
+
+    for line in verified_items {
+      let prod = db.find("Product", line.product_id).ok_or("Producto no encontrado: {line.name}")?
+      db.update("Product", prod.id, prod.with(stock: prod.stock - line.qty))
+    }
+
+    let totals = calc_totals(verified_items, coupon_code)
+    let order = Order(
+      id: safe_id,
+      customer_name: customer_name.trim(),
+      customer_email: customer_email.trim().toLowerCase(),
+      items_summary: summary_text,
+      subtotal_cents: totals.subtotal_cents,
+      discount_cents: totals.discount_cents,
+      shipping_cents: totals.shipping_cents,
+      total_cents: totals.total_cents,
+      coupon_code: coupon_code.trim().toUpperCase(),
+      status: OrderStatus.Confirmed,
+      created_at: now()
+    )
+    db.insert("Order", order)
+    ok(order)
+  }
+
+  // Issues a real HMAC-SHA256 signed Bearer token (server-only via uses [secrets])
+  fn admin_login(pin: String) -> Result<String, String> uses [secrets, net] {
+    if pin.trim() != "aether-admin" {
+      return err("PIN de administrador incorrecto.")
+    }
+    ok(auth.issue_token("admin-demo", "admin"))
+  }
+
+  // Protected endpoint: enforced automatically by the server RPC layer (401/403) via uses [auth.admin]
+  fn restock_demo() -> Result<List<Product>, String> uses [db.read, db.write, auth.admin, net] {
+    for p in default_products() {
+      match db.find("Product", p.id) {
+        Some(_) => db.update("Product", p.id, p)
+        None => db.insert("Product", p)
+      }
+    }
+    ok(db.all("Product"))
+  }
+}
+
+// ---- Inline Tests (15 tests: Pricing, Stock, Idempotency, Reviews, SQLite & HMAC Auth) ----
+
+test "catalog siembra 6 productos iniciales con detalles técnicos" {
+  let items = Store.catalog().unwrap()
+  assert len(items) == 6
+  assert items[0].price_cents == 18900
+  assert len(items[0].highlights) == 3
+  assert items[0].material != ""
+}
+
+test "product(id) devuelve producto por ruta dinámica o error tipado" {
+  let prod = Store.product("p-audio-1").unwrap()
+  assert prod.name == "Audífonos Studio ANC"
+  assert Store.product("p-no-existe").is_err()
+}
+
+test "calc_totals aplica cupón AETHER10 y envío gratis sobre $150" {
+  let items = [
+    CartItem(product_id: "p-audio-1", name: "Audífonos", unit_price_cents: 18900, qty: 1)
+  ]
+  let t = calc_totals(items, "aether10")
+  assert t.subtotal_cents == 18900
+  assert t.discount_cents == 1890
+  assert t.shipping_cents == 0
+  assert t.total_cents == 17010
+}
+
+test "calc_totals cobra envío bajo $150 y lo quita con ENVIOGRATIS" {
+  let items = [
+    CartItem(product_id: "p-acc-2", name: "Taza", unit_price_cents: 3200, qty: 1)
+  ]
+  assert calc_totals(items, "").shipping_cents == 900
+  assert calc_totals(items, "ENVIOGRATIS").shipping_cents == 0
+}
+
+test "checkout rechaza carrito vacío y correo inválido" {
+  Store.catalog()
+  assert Store.checkout("ord-1", "Ana López", "ana@mail.com", "", []).is_err()
+  let items = [CartItem(product_id: "p-acc-2", name: "Taza", unit_price_cents: 3200, qty: 1)]
+  assert Store.checkout("ord-2", "Ana López", "correo-invalido", "", items).is_err()
+}
+
+test "checkout rechaza compra que excede el stock real" {
+  Store.catalog()
+  let too_many = [CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 99)]
+  let res = Store.checkout("ord-over", "Ana López", "ana@mail.com", "", too_many)
+  assert res.is_err()
+}
+
+test "checkout descuenta stock atómicamente con .with() y guarda recibo" {
+  Store.catalog()
+  let items = [
+    CartItem(product_id: "p-desk-1", name: "Teclado", unit_price_cents: 14500, qty: 2)
+  ]
+  let ord = Store.checkout("ord-ok-1", "David Bujosa", "david@aether.dev", "AETHER10", items).unwrap()
+  assert ord.subtotal_cents == 29000
+  assert ord.discount_cents == 2900
+  assert ord.total_cents == 26100
+  assert ord.status == OrderStatus.Confirmed
+  assert len(Store.orders().unwrap()) == 1
+
+  let updated = Store.catalog().unwrap().filter((p) => p.id == "p-desk-1")[0]
+  assert updated.stock == 2
+}
+
+test "checkout es idempotente por order_id y no descuenta stock dos veces" {
+  Store.catalog()
+  let items = [CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 1)]
+  let first = Store.checkout("ord-idem", "David", "david@aether.dev", "", items).unwrap()
+  let retry = Store.checkout("ord-idem", "David", "david@aether.dev", "", items).unwrap()
+  assert retry.id == first.id && retry.created_at == first.created_at
+  assert len(Store.orders().unwrap()) == 1
+  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
+  assert prod.stock == 2
+}
+
+test "checkout propaga error exacto Producto no encontrado via ?" {
+  Store.catalog()
+  let missing = [CartItem(product_id: "p-ghost", name: "Fantasma", unit_price_cents: 1000, qty: 1)]
+  let res = Store.checkout("ord-missing", "Ana López", "ana@mail.com", "", missing)
+  assert res.is_err()
+  let msg = match res {
+    Ok(_) => ""
+    Err(e) => e
+  }
+  assert msg == "Producto no encontrado: Fantasma"
+}
+
+test "OrderStatus hace round-trip en SQLite con variante unitaria y con payload" {
+  let o1 = Order(
+    id: "ord-st-1",
+    customer_name: "Ana",
+    customer_email: "ana@mail.com",
+    items_summary: "1× Taza",
+    subtotal_cents: 3200,
+    discount_cents: 0,
+    shipping_cents: 900,
+    total_cents: 4100,
+    status: OrderStatus.Confirmed,
+    created_at: 1
+  )
+  let o2 = Order(
+    id: "ord-st-2",
+    customer_name: "Luis",
+    customer_email: "luis@mail.com",
+    items_summary: "1× Teclado",
+    subtotal_cents: 14500,
+    discount_cents: 0,
+    shipping_cents: 900,
+    total_cents: 15400,
+    status: OrderStatus.Cancelled("Cliente cambió de dirección"),
+    created_at: 2
+  )
+  db.insert("Order", o1)
+  db.insert("Order", o2)
+
+  let loaded1 = db.find("Order", "ord-st-1").unwrap()
+  let loaded2 = db.find("Order", "ord-st-2").unwrap()
+  assert loaded1.status == OrderStatus.Confirmed
+  assert status_label(loaded2.status) == "Cancelado: Cliente cambió de dirección"
+}
+
+test "status_label cubre las 3 variantes de OrderStatus" {
+  assert status_label(OrderStatus.Confirmed) == "Confirmado"
+  assert status_label(OrderStatus.Shipped) == "Enviado"
+  assert status_label(OrderStatus.Cancelled("Sin stock")) == "Cancelado: Sin stock"
+  assert status_tone(OrderStatus.Confirmed) == "success"
+  assert status_tone(OrderStatus.Shipped) == "accent"
+  assert status_tone(OrderStatus.Cancelled("x")) == "danger"
+}
+
+test "checkout rechaza sobreventa cuando el mismo producto aparece en dos líneas" {
+  Store.catalog()
+  let dup_lines = [
+    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2),
+    CartItem(product_id: "p-desk-3", name: "Desk Mat", unit_price_cents: 4800, qty: 2)
+  ]
+  let res = Store.checkout("ord-dup-over", "Ana López", "ana@mail.com", "", dup_lines)
+  assert res.is_err()
+  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-desk-3")[0]
+  assert prod.stock == 3
+}
+
+test "add_review persiste reseña, recalcula promedio con floor() y rechaza producto inexistente" {
+  Store.catalog()
+  assert Store.add_review("p-ghost", "Ana", 5, "Excelente").is_err()
+  assert Store.add_review("p-audio-1", "A", 5, "Muy corto").is_err()
+  assert Store.add_review("p-audio-1", "David", 9, "Rating invalido").is_err()
+
+  let created = Store.add_review("p-audio-1", "David B.", 5, "Increíble aislamiento acústico").unwrap()
+  assert created.product_id == "p-audio-1"
+  let revs = Store.reviews("p-audio-1").unwrap()
+  assert revs.some((r) => r.author == "David B.")
+  let prod = Store.catalog().unwrap().filter((p) => p.id == "p-audio-1")[0]
+  assert prod.review_count == 129
+}
+
+test "add_qty_to_cart suma múltiples unidades y combina líneas existentes" {
+  let prods = default_products()
+  let p = prods[0]
+  let c1 = add_qty_to_cart([], p, 2)
+  let c2 = add_qty_to_cart(c1, p, 3)
+  assert len(c2) == 1
+  assert c2[0].qty == 5
+  assert format_rating(49) == "4.9"
+}
+
+test "restock_demo exige rol auth.admin y admin_login emite token HMAC-SHA256 válido" {
+  Store.catalog()
+  assert Store.restock_demo().is_err()
+
+  auth.act_as("cliente-1", "user")
+  assert Store.restock_demo().is_err()
+
+  assert Store.admin_login("pin-malo").is_err()
+  let tok = Store.admin_login("aether-admin").unwrap()
+  assert auth.verify_token(tok).is_some()
+
+  auth.act_as("admin-demo", "admin")
+  let refreshed = Store.restock_demo().unwrap()
+  assert len(refreshed) == 6
+}

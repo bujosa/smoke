@@ -225,7 +225,7 @@ impl TypeChecker {
                     self.current_fn_ret = None;
                     self.check_block(&t.body, &mut env);
                 }
-                Item::Enum(_) | Item::Route(_) => {}
+                Item::Import(_) | Item::Enum(_) | Item::Route(_) => {}
             }
         }
     }
@@ -415,6 +415,33 @@ impl TypeChecker {
                 }
                 for n in else_nodes {
                     self.check_ui_node(n, env);
+                }
+            }
+            UiNode::IfLet {
+                pattern,
+                expr,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                let expr_ty = self.infer_expr(expr, env);
+                let mut then_env = env.clone();
+                self.check_and_bind_pattern(pattern, &expr_ty, &mut then_env);
+                for n in then_nodes {
+                    self.check_ui_node(n, &then_env);
+                }
+                for n in else_nodes {
+                    self.check_ui_node(n, env);
+                }
+            }
+            UiNode::Match { subject, arms, .. } => {
+                let subj_ty = self.infer_expr(subject, env);
+                for arm in arms {
+                    let mut arm_env = env.clone();
+                    self.check_and_bind_pattern(&arm.pattern, &subj_ty, &mut arm_env);
+                    for n in &arm.body {
+                        self.check_ui_node(n, &arm_env);
+                    }
                 }
             }
             UiNode::For {
@@ -890,6 +917,9 @@ impl TypeChecker {
                         }
                         return Ty::Unknown;
                     }
+                    if root == "auth" && field == "admin" {
+                        return Ty::Bool;
+                    }
                 }
                 let obj_ty = self.infer_expr(object, env);
                 match obj_ty {
@@ -1056,140 +1086,7 @@ impl TypeChecker {
                 let mut result_ty: Option<Ty> = None;
                 for arm in arms {
                     let mut arm_env = env.clone();
-                    if subj_ty != Ty::Unknown {
-                        match &arm.pattern {
-                            Pattern::Variant { tag, span, .. }
-                                if tag == "Ok" || tag == "Err" =>
-                            {
-                                if !matches!(subj_ty, Ty::Result(_, _)) {
-                                    self.diagnostics.push(
-                                        Diagnostic::error(
-                                            "E0111",
-                                            "type",
-                                            format!(
-                                                "Pattern '{}(...)' does not match subject of type '{}'",
-                                                tag,
-                                                subj_ty.display()
-                                            ),
-                                            *span,
-                                        )
-                                        .with_hint(format!(
-                                            "Match arms must correspond to '{}'.",
-                                            subj_ty.display()
-                                        )),
-                                    );
-                                }
-                            }
-                            Pattern::Variant { tag, span, .. } if tag == "Some" => {
-                                if !matches!(subj_ty, Ty::Option(_)) {
-                                    self.diagnostics.push(
-                                        Diagnostic::error(
-                                            "E0111",
-                                            "type",
-                                            format!(
-                                                "Pattern 'Some(...)' does not match subject of type '{}'",
-                                                subj_ty.display()
-                                            ),
-                                            *span,
-                                        )
-                                        .with_hint(format!(
-                                            "Match arms must correspond to '{}'.",
-                                            subj_ty.display()
-                                        )),
-                                    );
-                                }
-                            }
-                            Pattern::None(span) => {
-                                if !matches!(subj_ty, Ty::Option(_)) {
-                                    self.diagnostics.push(
-                                        Diagnostic::error(
-                                            "E0111",
-                                            "type",
-                                            format!(
-                                                "Pattern 'None' does not match subject of type '{}'",
-                                                subj_ty.display()
-                                            ),
-                                            *span,
-                                        )
-                                        .with_hint(format!(
-                                            "Match arms must correspond to '{}'.",
-                                            subj_ty.display()
-                                        )),
-                                    );
-                                }
-                            }
-                            Pattern::EnumVariant {
-                                enum_name,
-                                variant,
-                                span,
-                                ..
-                            } => {
-                                if subj_ty != Ty::Enum(enum_name.clone()) {
-                                    self.diagnostics.push(
-                                        Diagnostic::error(
-                                            "E0111",
-                                            "type",
-                                            format!(
-                                                "Pattern '{}.{}' does not match subject of type '{}'",
-                                                enum_name,
-                                                variant,
-                                                subj_ty.display()
-                                            ),
-                                            *span,
-                                        )
-                                        .with_hint(format!(
-                                            "Match arms must match '{}'.",
-                                            subj_ty.display()
-                                        )),
-                                    );
-                                }
-                            }
-                            Pattern::Int(_, span) if !subj_ty.is_numeric() => {
-                                self.expect_type(&subj_ty, &Ty::Int, *span, "match pattern");
-                            }
-                            Pattern::Str(_, span) if subj_ty != Ty::Str => {
-                                self.expect_type(&subj_ty, &Ty::Str, *span, "match pattern");
-                            }
-                            Pattern::Bool(_, span) if subj_ty != Ty::Bool => {
-                                self.expect_type(&subj_ty, &Ty::Bool, *span, "match pattern");
-                            }
-                            _ => {}
-                        }
-                    }
-                    match &arm.pattern {
-                        Pattern::Variant {
-                            tag,
-                            binding: Some(b),
-                            ..
-                        } => {
-                            let bty = match (tag.as_str(), &subj_ty) {
-                                ("Ok", Ty::Result(ok_t, _)) => (**ok_t).clone(),
-                                ("Err", Ty::Result(_, err_t)) => (**err_t).clone(),
-                                ("Some", Ty::Option(inner)) => (**inner).clone(),
-                                _ => Ty::Unknown,
-                            };
-                            arm_env.insert(b.clone(), Binding::immutable(bty));
-                        }
-                        Pattern::EnumVariant {
-                            enum_name,
-                            variant,
-                            binding: Some(b),
-                            ..
-                        } => {
-                            let bty = self
-                                .enums
-                                .get(enum_name)
-                                .and_then(|ed| ed.variants.iter().find(|v| v.name == *variant))
-                                .and_then(|v| v.payload.as_ref())
-                                .map(|te| self.resolve_type(te))
-                                .unwrap_or(Ty::Unknown);
-                            arm_env.insert(b.clone(), Binding::immutable(bty));
-                        }
-                        Pattern::Ident(b, _) => {
-                            arm_env.insert(b.clone(), Binding::immutable(subj_ty.clone()));
-                        }
-                        _ => {}
-                    }
+                    self.check_and_bind_pattern(&arm.pattern, &subj_ty, &mut arm_env);
                     let arm_ty = self.infer_expr(&arm.body, &arm_env);
                     if arm_ty != Ty::Unknown {
                         result_ty = Some(match result_ty {
@@ -1245,6 +1142,27 @@ impl TypeChecker {
                     }
                     "uid" => return Ty::Str,
                     "now" => return Ty::Int,
+                    "floor" | "ceil" | "round" => {
+                        for a in args {
+                            let t = self.infer_expr(&a.value, env);
+                            if t != Ty::Unknown && !t.is_numeric() {
+                                self.expect_type(&Ty::Float, &t, a.value.span, &format!("argument of '{}'", name));
+                            }
+                        }
+                        return Ty::Int;
+                    }
+                    "abs" | "min" | "max" => {
+                        let mut is_float = false;
+                        for a in args {
+                            let t = self.infer_expr(&a.value, env);
+                            if t == Ty::Float {
+                                is_float = true;
+                            } else if t != Ty::Unknown && !t.is_numeric() {
+                                self.expect_type(&Ty::Int, &t, a.value.span, &format!("argument of '{}'", name));
+                            }
+                        }
+                        return if is_float { Ty::Float } else { Ty::Int };
+                    }
                     "print" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
@@ -1311,9 +1229,48 @@ impl TypeChecker {
                         }
                         return Ty::Unknown;
                     }
+                    if root == "ui" {
+                        match field.as_str() {
+                            "navigate" | "set_token" => {
+                                if let Some(arg0) = args.first() {
+                                    let aty = self.infer_expr(&arg0.value, env);
+                                    self.expect_type(
+                                        &Ty::Str,
+                                        &aty,
+                                        arg0.value.span,
+                                        &format!("argument of 'ui.{}'", field),
+                                    );
+                                }
+                                return Ty::Void;
+                            }
+                            "back" | "clear_token" | "celebrate" => {
+                                for a in args {
+                                    self.infer_expr(&a.value, env);
+                                }
+                                return Ty::Void;
+                            }
+                            "get_token" => return Ty::Str,
+                            _ => {
+                                for a in args {
+                                    self.infer_expr(&a.value, env);
+                                }
+                                return Ty::Void;
+                            }
+                        }
+                    }
+                    if root == "auth" {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        return match field.as_str() {
+                            "issue_token" => Ty::Str,
+                            "act_as" | "clear" => Ty::Void,
+                            _ => Ty::Unknown,
+                        };
+                    }
                     if matches!(
                         root.as_str(),
-                        "ui" | "net" | "fs" | "device" | "log" | "storage" | "auth" | "env"
+                        "net" | "fs" | "device" | "log" | "storage" | "env"
                     ) {
                         for a in args {
                             self.infer_expr(&a.value, env);
@@ -1846,6 +1803,146 @@ impl TypeChecker {
                     actual.display()
                 )),
             );
+        }
+    }
+
+    fn check_and_bind_pattern(
+        &mut self,
+        pattern: &Pattern,
+        subj_ty: &Ty,
+        env: &mut HashMap<String, Binding>,
+    ) {
+        if *subj_ty != Ty::Unknown {
+            match pattern {
+                Pattern::Variant { tag, span, .. } if tag == "Ok" || tag == "Err" => {
+                    if !matches!(subj_ty, Ty::Result(_, _)) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0111",
+                                "type",
+                                format!(
+                                    "Pattern '{}(...)' does not match subject of type '{}'",
+                                    tag,
+                                    subj_ty.display()
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!(
+                                "Match arms must correspond to '{}'.",
+                                subj_ty.display()
+                            )),
+                        );
+                    }
+                }
+                Pattern::Variant { tag, span, .. } if tag == "Some" => {
+                    if !matches!(subj_ty, Ty::Option(_)) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0111",
+                                "type",
+                                format!(
+                                    "Pattern 'Some(...)' does not match subject of type '{}'",
+                                    subj_ty.display()
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!(
+                                "Match arms must correspond to '{}'.",
+                                subj_ty.display()
+                            )),
+                        );
+                    }
+                }
+                Pattern::None(span) => {
+                    if !matches!(subj_ty, Ty::Option(_)) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0111",
+                                "type",
+                                format!(
+                                    "Pattern 'None' does not match subject of type '{}'",
+                                    subj_ty.display()
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!(
+                                "Match arms must correspond to '{}'.",
+                                subj_ty.display()
+                            )),
+                        );
+                    }
+                }
+                Pattern::EnumVariant {
+                    enum_name,
+                    variant,
+                    span,
+                    ..
+                } => {
+                    if *subj_ty != Ty::Enum(enum_name.clone()) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0111",
+                                "type",
+                                format!(
+                                    "Pattern '{}.{}' does not match subject of type '{}'",
+                                    enum_name,
+                                    variant,
+                                    subj_ty.display()
+                                ),
+                                *span,
+                            )
+                            .with_hint(format!(
+                                "Match arms must match '{}'.",
+                                subj_ty.display()
+                            )),
+                        );
+                    }
+                }
+                Pattern::Int(_, span) if !subj_ty.is_numeric() => {
+                    self.expect_type(subj_ty, &Ty::Int, *span, "match pattern");
+                }
+                Pattern::Str(_, span) if *subj_ty != Ty::Str => {
+                    self.expect_type(subj_ty, &Ty::Str, *span, "match pattern");
+                }
+                Pattern::Bool(_, span) if *subj_ty != Ty::Bool => {
+                    self.expect_type(subj_ty, &Ty::Bool, *span, "match pattern");
+                }
+                _ => {}
+            }
+        }
+        match pattern {
+            Pattern::Variant {
+                tag,
+                binding: Some(b),
+                ..
+            } => {
+                let bty = match (tag.as_str(), subj_ty) {
+                    ("Ok", Ty::Result(ok_t, _)) => (**ok_t).clone(),
+                    ("Err", Ty::Result(_, err_t)) => (**err_t).clone(),
+                    ("Some", Ty::Option(inner)) => (**inner).clone(),
+                    _ => Ty::Unknown,
+                };
+                env.insert(b.clone(), Binding::immutable(bty));
+            }
+            Pattern::EnumVariant {
+                enum_name,
+                variant,
+                binding: Some(b),
+                ..
+            } => {
+                let bty = self
+                    .enums
+                    .get(enum_name)
+                    .and_then(|ed| ed.variants.iter().find(|v| v.name == *variant))
+                    .and_then(|v| v.payload.as_ref())
+                    .map(|te| self.resolve_type(te))
+                    .unwrap_or(Ty::Unknown);
+                env.insert(b.clone(), Binding::immutable(bty));
+            }
+            Pattern::Ident(b, _) => {
+                env.insert(b.clone(), Binding::immutable(subj_ty.clone()));
+            }
+            _ => {}
         }
     }
 

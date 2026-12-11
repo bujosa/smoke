@@ -1,6 +1,6 @@
-use aether::analyze;
+use aether::{analyze, analyze_file};
 use aether::codegen::{build_program, test_runner, BuildTarget};
-use aether::diagnostic::diagnostics_to_json;
+use aether::diagnostic::{diagnostics_to_json, diagnostics_to_json_with_map};
 use aether::fixer::apply_fixes;
 use aether::outline::build_outline_json;
 
@@ -567,13 +567,6 @@ view App uses [ui] {
 fn component_contract_errors() {
     let src = r#"
 view BadCard(title: String, count: Int) uses [ui] {
-  state local: Int = 0
-  on_mount {
-    local = 1
-  }
-  fn nope() -> Int {
-    local
-  }
   render {
     Card {
       Text(text: "{title}: {count}")
@@ -596,7 +589,6 @@ route "/" -> BadCard
     let res = analyze("comp_err.ae", src);
     let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert!(codes.contains(&"E0132"), "Expected E0132, got {:?}", codes);
-    assert!(codes.contains(&"E0133"), "Expected E0133, got {:?}", codes);
     assert!(codes.contains(&"E0134"), "Expected E0134, got {:?}", codes);
     assert!(codes.contains(&"E0136"), "Expected E0136, got {:?}", codes);
 }
@@ -757,16 +749,12 @@ fn bad_filter(items: List<Product>) -> List<Product> {
 
 #[test]
 fn typeck_is_silent_on_showcases() {
-    for (name, src) in [
-        ("examples/tasks.ae", include_str!("../examples/tasks.ae")),
-        ("apps/todo.ae", include_str!("../apps/todo.ae")),
-        ("apps/shop.ae", include_str!("../apps/shop.ae")),
-    ] {
-        let res = analyze(name, src);
+    for path in ["examples/tasks.ae", "apps/todo.ae", "apps/shop.ae"] {
+        let res = analyze_file(path).unwrap_or_else(|e| panic!("Failed to load {}: {}", path, e));
         assert!(
             res.diagnostics.is_empty(),
             "Expected 0 diagnostics on {}, got: {:#?}",
-            name,
+            path,
             res.diagnostics
         );
     }
@@ -1144,6 +1132,401 @@ route "/" -> DemoOverlay
         .unwrap();
     assert!(check.status.success());
 
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+// ---- v0.4 feature tests ----
+
+#[test]
+fn ui_match_if_let_and_math_builtins_compile_and_check_exhaustiveness() {
+    let good_src = r#"
+enum Mode {
+  List
+  Detail(String)
+}
+
+fn calc_whole(n: Int) -> Int {
+  let a = floor(n / 10)
+  let b = ceil(2.3)
+  let c = round(2.6)
+  max(min(abs(-a), 10), b + c - 6)
+}
+
+fn unwrap_greeting(opt: Option<String>) -> String {
+  if let Some(name) = opt {
+    "Hi {name}"
+  } else {
+    "Hi guest"
+  }
+}
+
+view RenderControlFlow uses [ui] {
+  state mode: Mode = Mode.List
+  state picked: Option<String> = some("Aether")
+
+  render {
+    Page(title: "Control Flow") {
+      match mode {
+        Mode.List => {
+          Text("Listing")
+        }
+        Mode.Detail(label) => {
+          Heading(label)
+        }
+      }
+      if let Some(name) = picked {
+        Badge(text: name, tone: "accent")
+      } else {
+        Text("Nothing picked")
+      }
+    }
+  }
+}
+
+route "/" -> RenderControlFlow
+
+test "if let expressions and math builtins work at runtime" {
+  assert unwrap_greeting(some("David")) == "Hi David"
+  assert unwrap_greeting(None) == "Hi guest"
+  assert calc_whole(49) == 4
+  assert floor(3.9) == 3
+  assert ceil(3.1) == 4
+  assert round(3.5) == 4
+  assert abs(-7) == 7
+  assert min(3, 9) == 3
+  assert max(3, 9) == 9
+}
+"#;
+    let res = analyze("ui_cf.ae", good_src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+    let (ok, output) = test_runner::run_inline_tests(&res.program).expect("test failed");
+    assert!(ok, "Inline test failed:\n{}", output);
+
+    let out = std::env::temp_dir().join(format!("aether_v04_cf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "web/app.js failed node --check");
+    let _ = std::fs::remove_dir_all(&out);
+
+    let bad_src = r#"
+enum Mode { A, B }
+view BadRender uses [ui] {
+  state m: Mode = Mode.A
+  render {
+    Page(title: "Bad") {
+      match m {
+        Mode.A => Text("only A")
+      }
+    }
+  }
+}
+"#;
+    let bad = analyze("bad_ui_match.ae", bad_src);
+    assert!(
+        bad.diagnostics.iter().any(|d| d.code == "E0120"),
+        "Expected E0120 in render match, got: {:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn multi_file_imports_resolve_and_report_exact_file_errors() {
+    let dir = std::env::temp_dir().join(format!("aether_v04_imports_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("models.ae"),
+        "model User {\n  id: String\n  name: String\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("helpers.ae"),
+        "import \"./models.ae\"\nfn greet_user(u: User) -> String {\n  \"Hello {u.name}\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ae"),
+        "import \"./models.ae\"\nimport \"./helpers.ae\"\ntest \"multi-file works\" {\n  let u = User(id: \"1\", name: \"Ada\")\n  assert greet_user(u) == \"Hello Ada\"\n}\n",
+    )
+    .unwrap();
+
+    let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+    assert_eq!(res.files.entries.len(), 3);
+    let (ok, output) = test_runner::run_inline_tests(&res.program).expect("tests failed");
+    assert!(ok, "Multi-file test failed:\n{}", output);
+
+    std::fs::write(
+        dir.join("broken_child.ae"),
+        "fn oops() -> Int {\n  \"wrong type\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("entry_broken.ae"),
+        "import \"./broken_child.ae\"\n",
+    )
+    .unwrap();
+    let bad = analyze_file(dir.join("entry_broken.ae")).expect("analyze_file failed");
+    assert!(bad.has_errors());
+    let json = diagnostics_to_json_with_map(&bad.files, &bad.diagnostics);
+    assert!(
+        json.contains("broken_child.ae"),
+        "Expected JSON diagnostic to point to broken_child.ae, got:\n{}",
+        json
+    );
+
+    std::fs::write(dir.join("missing.ae"), "import \"./does_not_exist.ae\"\n").unwrap();
+    let miss = analyze_file(dir.join("missing.ae")).expect("analyze_file failed");
+    assert!(
+        miss.diagnostics.iter().any(|d| d.code == "E0041"),
+        "Expected E0041, got: {:?}",
+        miss.diagnostics
+    );
+
+    std::fs::write(dir.join("cyc_a.ae"), "import \"./cyc_b.ae\"\n").unwrap();
+    std::fs::write(dir.join("cyc_b.ae"), "import \"./cyc_a.ae\"\n").unwrap();
+    let cyc = analyze_file(dir.join("cyc_a.ae")).expect("analyze_file failed");
+    assert!(
+        cyc.diagnostics.iter().any(|d| d.code == "E0040"),
+        "Expected E0040, got: {:?}",
+        cyc.diagnostics
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stateful_components_and_slot_children_build_web_and_mobile() {
+    let src = r#"
+view Frame(title: String) uses [ui] {
+  render {
+    Card(padding: 14) {
+      Heading(title)
+      Slot()
+    }
+  }
+}
+
+view CounterBox(label: String, on_change: Action) uses [ui] {
+  state count: Int = 0
+  state note: String = ""
+
+  on_mount {
+    count = 1
+  }
+
+  fn bump() uses [ui] {
+    count = count + 1
+    on_change()
+  }
+
+  render {
+    Column(gap: 8) {
+      Text("{label}: {count}")
+      Input(value: bind note, placeholder: "Note")
+      Button(label: "+1", on_click: bump)
+    }
+  }
+}
+
+view HostApp uses [ui] {
+  state total: Int = 0
+
+  fn on_child_bump() {
+    total = total + 1
+  }
+
+  render {
+    Page(title: "Stateful & Slot") {
+      Frame(title: "Total bumps: {total}") {
+        CounterBox(label: "Clicks", on_change: on_child_bump, key: "box-1")
+      }
+    }
+  }
+}
+
+route "/" -> HostApp
+"#;
+    let res = analyze("stateful_slot.ae", src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_v04_slot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+
+    let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web_js.contains("__compCtx.states"));
+    assert!(web_js.contains("__p_safe.children"));
+
+    let mobile_tsx = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(mobile_tsx.contains("function __view_CounterBox("));
+    assert!(mobile_tsx.contains("<__Views.Frame"));
+    assert!(mobile_tsx.contains("{children}"));
+
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "web/app.js syntax error");
+
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn multi_route_with_dynamic_params_builds_and_validates_params() {
+    let src = r#"
+view HomePage() uses [ui] {
+  fn open_item() uses [ui] {
+    ui.navigate("/item/42")
+  }
+  render {
+    Page(title: "Home") {
+      Button(label: "Open #42", on_click: open_item)
+    }
+  }
+}
+
+view ItemPage(id: String) uses [ui] {
+  fn go_back() uses [ui] {
+    ui.back()
+  }
+  render {
+    Page(title: "Item {id}") {
+      Heading("Item {id}")
+      Button(label: "Back", on_click: go_back)
+    }
+  }
+}
+
+route "/" -> HomePage
+route "/item/:id" -> ItemPage
+"#;
+    let res = analyze("multi_route.ae", src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+
+    let out = std::env::temp_dir().join(format!("aether_v04_route_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::All, &out).expect("build failed");
+
+    let web_js = std::fs::read_to_string(out.join("web/app.js")).unwrap();
+    assert!(web_js.contains("__ae_routes"));
+    assert!(web_js.contains("/item/:id"));
+    assert!(web_js.contains("mount_ItemPage"));
+
+    let mobile_tsx = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
+    assert!(mobile_tsx.contains("routeStack"));
+    assert!(mobile_tsx.contains("/item/:id"));
+
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "web/app.js syntax error");
+    let _ = std::fs::remove_dir_all(&out);
+
+    let bad_route = r#"
+view Detail(slug: String) uses [ui] {
+  render { Text(slug) }
+}
+route "/item/:id" -> Detail
+"#;
+    let bad = analyze("bad_route.ae", bad_route);
+    assert!(
+        bad.diagnostics.iter().any(|d| d.code == "E0132"),
+        "Expected E0132 for mismatched route param, got: {:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn sqlite_and_hmac_auth_enforce_roles_and_block_client_secrets() {
+    let bad_client = r#"
+view Hacker uses [ui, secrets] {
+  fn forge() uses [secrets] {
+    let _t = auth.issue_token("x", "admin")
+  }
+  render { Text("nope") }
+}
+"#;
+    let bad = analyze("bad_secret.ae", bad_client);
+    assert!(
+        bad.diagnostics.iter().any(|d| d.code == "E0301"),
+        "Expected E0301 for secrets in view, got: {:?}",
+        bad.diagnostics
+    );
+
+    let src = r#"
+model Note {
+  id: String
+  text: String
+}
+
+service Vault {
+  fn login(role: String) -> Result<String, String> uses [secrets, net] {
+    ok(auth.issue_token("u-42", role))
+  }
+
+  fn whoami() -> Result<String, String> uses [auth.user, net] {
+    ok("{auth.user.id}:{auth.user.role}")
+  }
+
+  fn add_secret(text: String) -> Result<Note, String> uses [db.write, auth.admin, net] {
+    let n = Note(id: uid(), text: text)
+    db.insert("Note", n)
+    ok(n)
+  }
+
+  fn list_secrets() -> Result<List<Note>, String> uses [db.read, auth.user, net] {
+    ok(db.all("Note"))
+  }
+}
+
+test "auth.user, auth.admin, and HMAC token issue/verify work on SQLite" {
+  assert Vault.whoami().is_err()
+  assert Vault.add_secret("top").is_err()
+
+  auth.act_as("u-1", "user")
+  assert Vault.whoami().unwrap() == "u-1:user"
+  assert Vault.add_secret("top").is_err()
+
+  auth.act_as("a-1", "admin")
+  assert Vault.whoami().unwrap() == "a-1:admin"
+  let created = Vault.add_secret("classified").unwrap()
+  assert created.text == "classified"
+  assert len(Vault.list_secrets().unwrap()) == 1
+
+  let tok = Vault.login("admin").unwrap()
+  assert auth.verify_token(tok).is_some()
+  assert auth.verify_token("tampered.token").is_none()
+}
+"#;
+    let res = analyze("vault.ae", src);
+    assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
+    let (ok, output) = test_runner::run_inline_tests(&res.program).expect("test failed");
+    assert!(ok, "Vault test failed:\n{}", output);
+
+    let out = std::env::temp_dir().join(format!("aether_v04_vault_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    build_program(&res.program, BuildTarget::Server, &out).expect("build server failed");
+    let server_js = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    assert!(server_js.contains("AsyncLocalStorage"));
+    assert!(server_js.contains("createSqliteDb"));
+    assert!(server_js.contains("\"Vault.add_secret\": \"admin\""));
+    assert!(server_js.contains("\"Vault.whoami\": \"user\""));
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("server/server.mjs"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "server.mjs syntax error");
     let _ = std::fs::remove_dir_all(&out);
 }
 
