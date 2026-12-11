@@ -1,4 +1,4 @@
-// Aether Store v0.4 — Domain Models, Typed Enums & Pure Helpers
+// Aether Store v0.6 — Domain Models (@index), Typed Enums & Pure Helpers
 
 enum Tab {
   Shop
@@ -30,8 +30,8 @@ model Product {
   description: String = ""
   tagline: String = ""
   long_description: String = ""
-  category: String = "Escritorio"
-  price_cents: Int = 0
+  @index category: String = "Escritorio"
+  @index price_cents: Int = 0
   stock: Int = 0
   badge: String = ""
   image_url: String = ""
@@ -46,11 +46,11 @@ model Product {
 
 model Review {
   id: String
-  product_id: String
+  @index product_id: String
   author: String
   rating: Int
   comment: String
-  created_at: Int = 0
+  @index created_at: Int = 0
 }
 
 model CartItem {
@@ -72,7 +72,7 @@ model CartTotals {
 model Order {
   id: String
   customer_name: String
-  customer_email: String
+  @index customer_email: String
   items_summary: String
   subtotal_cents: Int
   discount_cents: Int
@@ -80,7 +80,7 @@ model Order {
   total_cents: Int
   coupon_code: String = ""
   status: OrderStatus = OrderStatus.Confirmed
-  created_at: Int = 0
+  @index created_at: Int = 0
 }
 
 fn product_svg(kind: String) -> String {

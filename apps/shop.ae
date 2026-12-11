@@ -1,7 +1,7 @@
-// Aether Store v0.5 — Multi-File Full-Stack Showcase (.ae)
-// Showcases: Relational SQLite + db.where + ACID db.transaction + db.upsert, env.get,
-// selective imports, match & if let in render {}, stateful view components + Slot(),
-// Link / Textarea / Spinner UI primitives, multi-route router, and HMAC-SHA256 Bearer auth.
+// Aether Store v0.6 — Real-Time Full-Stack Showcase (.ae)
+// Showcases: Indexed SQLite (@index) + Rich Queries (order_by/limit/_contains/_gt) + ACID db.transaction,
+// real-time on_live SSE sync across tabs, env.get, selective imports, match & if let in render {},
+// stateful view components + Slot(), Link / Textarea / Spinner UI primitives, multi-route router & HMAC auth.
 
 import "./shop/models.ae"
 import "./shop/store.ae"
@@ -47,6 +47,21 @@ view ShopApp() uses [ui, net, time, storage.local] {
       time.wait(1100)
       storage.set("shop_splash_seen", "1")
       splash_visible = false
+    }
+  }
+
+  on_live [Product, Order] {
+    refresh_live()
+  }
+
+  fn refresh_live() uses [net] {
+    match Store.catalog() {
+      Ok(items) => { products = items }
+      Err(_) => {}
+    }
+    match Store.orders() {
+      Ok(list) => { orders = list }
+      Err(_) => {}
     }
   }
 
@@ -287,8 +302,8 @@ view ShopApp() uses [ui, net, time, storage.local] {
     Page(title: "Aether Store — Hardware & Diseño", theme: "store") {
       Splash(
         title: "Aether Store",
-        subtitle: "SQLite Relacional · ACID · Token Auth · Router · LSP — compilado desde .ae v0.5",
-        badge: "AETHER v0.5 · FULL-STACK",
+        subtitle: "SQLite Indexado · Live SSE · ACID · Token Auth · MCP · LSP — compilado desde .ae v0.6",
+        badge: "AETHER v0.6 · REAL-TIME FULL-STACK",
         visible: splash_visible
       ) {
         Button(label: "Explorar catálogo →", variant: "secondary", size: "sm", control_id: "skip-splash", on_click: dismiss_splash)
@@ -297,7 +312,7 @@ view ShopApp() uses [ui, net, time, storage.local] {
       Column(gap: 20, padding: 0) {
         Row(gap: 12, align: "center", justify: "between", compact: "wrap") {
           Column(gap: 2, padding: 0) {
-            Subheading("Aether Store · Full-Stack .ae v0.5")
+            Subheading("Aether Store · Real-Time .ae v0.6")
             Heading("Catálogo minimalista")
           }
           Row(gap: 8, align: "center", justify: "end", compact: "wrap") {
@@ -478,6 +493,21 @@ view ProductPage(id: String) uses [ui, net] {
 
   on_mount {
     reload()
+  }
+
+  on_live [Product, Review] {
+    reload_live()
+  }
+
+  fn reload_live() uses [net] {
+    match Store.product(id) {
+      Ok(p) => { product = some(p) }
+      Err(_) => {}
+    }
+    match Store.reviews(id) {
+      Ok(list) => { reviews = list }
+      Err(_) => {}
+    }
   }
 
   fn reload() uses [net] {

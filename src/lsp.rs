@@ -13,11 +13,13 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use crate::analyze_file_with_overlay;
+use crate::ast::{Item, Program};
 use crate::diagnostic::{Diagnostic, Severity};
+use crate::fmt::format_source;
 use crate::json::Json;
 use crate::json_parse::{parse_json, JsonVal};
-use crate::span::FileMap;
-use crate::symbols::{ident_at_offset, SymbolIndex};
+use crate::span::{FileMap, Span};
+use crate::symbols::{completion_context_at, ident_at_offset, CompletionContext, SymbolIndex};
 
 pub struct LspServer {
     workspace_root: Option<PathBuf>,
@@ -25,9 +27,10 @@ pub struct LspServer {
     /// Per-entry set of URIs that have had diagnostics published, so analyzing one
     /// entry never wipes diagnostics owned by an unrelated entry in the same workspace.
     published_uris: HashMap<PathBuf, HashSet<String>>,
-    /// Cache last analysis per entry file for fast hover/definition/codeAction
+    /// Cache last analysis per entry file for fast hover/definition/codeAction/completion/outline
     last_entry: Option<PathBuf>,
     last_files: Option<FileMap>,
+    last_program: Option<Program>,
     last_diagnostics: Vec<Diagnostic>,
     last_symbols: SymbolIndex,
     shutdown_requested: bool,
@@ -47,6 +50,7 @@ impl LspServer {
             published_uris: HashMap::new(),
             last_entry: None,
             last_files: None,
+            last_program: None,
             last_diagnostics: Vec::new(),
             last_symbols: SymbolIndex::default(),
             shutdown_requested: false,
@@ -84,6 +88,15 @@ impl LspServer {
                             ("textDocumentSync", Json::n(1)), // Full document sync
                             ("hoverProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
+                            (
+                                "completionProvider",
+                                Json::obj(vec![(
+                                    "triggerCharacters",
+                                    Json::Arr(vec![Json::s("."), Json::s("@")]),
+                                )]),
+                            ),
+                            ("documentSymbolProvider", Json::Bool(true)),
+                            ("documentFormattingProvider", Json::Bool(true)),
                             (
                                 "codeActionProvider",
                                 Json::obj(vec![(
@@ -207,6 +220,18 @@ impl LspServer {
                 let res = self.handle_code_action(params);
                 (vec![rpc_response(id, res)], false)
             }
+            "textDocument/completion" => {
+                let res = self.handle_completion(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/documentSymbol" => {
+                let res = self.handle_document_symbol(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/formatting" => {
+                let res = self.handle_formatting(params);
+                (vec![rpc_response(id, res)], false)
+            }
             _ => {
                 if id.is_some() {
                     // Return null for unknown requests so clients never hang
@@ -307,6 +332,7 @@ impl LspServer {
         self.published_uris.insert(entry.clone(), current_uris);
         self.last_symbols = SymbolIndex::build(&out.program, &out.files);
         self.last_diagnostics = out.diagnostics;
+        self.last_program = Some(out.program);
         self.last_files = Some(out.files);
         self.last_entry = Some(entry);
 
@@ -480,6 +506,246 @@ impl LspServer {
         }
 
         Json::Arr(actions)
+    }
+
+    fn handle_completion(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some(uri) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|td| td.get("uri"))
+            .and_then(|v| v.as_str())
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(pos) = params.and_then(|p| p.get("position")) else {
+            return Json::Arr(Vec::new());
+        };
+        let (Some(line), Some(character)) = (
+            pos.get("line").and_then(|v| v.as_u32()),
+            pos.get("character").and_then(|v| v.as_u32()),
+        ) else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Json::Arr(Vec::new());
+        };
+        let canon = fs::canonicalize(&path).unwrap_or(path);
+        self.ensure_analyzed_for(&canon);
+
+        let Some(files) = &self.last_files else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(entry) = files
+            .entries
+            .iter()
+            .find(|e| e.abs_path.as_deref() == Some(canon.as_path()))
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let offset = entry.file.byte_offset_from_utf16(line, character);
+        let ctx = completion_context_at(&entry.file.source, offset);
+        let (candidates, prefix): (Vec<(String, &'static str, String)>, String) = match ctx {
+            CompletionContext::Attr(pre) => (
+                vec![
+                    ("index".to_string(), "keyword", "Create SQLite secondary index on this field".to_string()),
+                    ("unique".to_string(), "keyword", "Create SQLite UNIQUE index on this field".to_string()),
+                ],
+                pre,
+            ),
+            CompletionContext::Member(q, pre) => (self.last_symbols.completions(Some(&q)), pre),
+            CompletionContext::General(pre) => (self.last_symbols.completions(None), pre),
+        };
+        let pre_lower = prefix.to_lowercase();
+        let items: Vec<Json> = candidates
+            .into_iter()
+            .filter(|(label, _, _)| {
+                pre_lower.is_empty() || label.to_lowercase().starts_with(&pre_lower)
+            })
+            .map(|(label, kind, detail)| {
+                let kind_num = match kind {
+                    "method" | "endpoint" => 2,
+                    "fn" => 3,
+                    "field" => 5,
+                    "service" | "view" => 7,
+                    "module" => 9,
+                    "property" => 10,
+                    "enum" => 13,
+                    "keyword" => 14,
+                    "variant" => 20,
+                    "model" => 23,
+                    _ => 1,
+                };
+                Json::obj(vec![
+                    ("label", Json::s(label)),
+                    ("kind", Json::n(kind_num)),
+                    ("detail", Json::s(detail)),
+                ])
+            })
+            .collect();
+        Json::Arr(items)
+    }
+
+    fn handle_document_symbol(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some(uri) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|td| td.get("uri"))
+            .and_then(|v| v.as_str())
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Json::Arr(Vec::new());
+        };
+        let canon = fs::canonicalize(&path).unwrap_or(path);
+        self.ensure_analyzed_for(&canon);
+
+        let (Some(files), Some(program)) = (&self.last_files, &self.last_program) else {
+            return Json::Arr(Vec::new());
+        };
+
+        let make_sym = |name: &str, detail: &str, kind: usize, span: Span, sel_span: Span, children: Vec<Json>| -> Option<Json> {
+            let (fe, local) = files.resolve_entry(span);
+            if fe.abs_path.as_deref() != Some(canon.as_path()) {
+                return None;
+            }
+            let (_, sel_local) = files.resolve_entry(sel_span);
+            let (sl, sc) = fe.file.utf16_line_col(local.start);
+            let (el, ec) = fe.file.utf16_line_col(local.end.max(local.start));
+            let (ssl, ssc) = fe.file.utf16_line_col(sel_local.start);
+            let (sel, sec) = fe.file.utf16_line_col(sel_local.end.max(sel_local.start));
+            Some(Json::obj(vec![
+                ("name", Json::s(name)),
+                ("detail", Json::s(detail)),
+                ("kind", Json::n(kind)),
+                ("range", lsp_range(sl, sc, el, ec)),
+                ("selectionRange", lsp_range(ssl, ssc, sel, sec)),
+                ("children", Json::Arr(children)),
+            ]))
+        };
+
+        let mut symbols = Vec::new();
+        for item in &program.items {
+            match item {
+                Item::Model(m) => {
+                    let children: Vec<Json> = m
+                        .fields
+                        .iter()
+                        .filter_map(|f| {
+                            make_sym(&f.name, &f.ty.display(), 8, f.span, f.name_span, Vec::new())
+                        })
+                        .collect();
+                    if let Some(s) = make_sym(&m.name, "model", 23, m.span, m.name_span, children) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Enum(e) => {
+                    let children: Vec<Json> = e
+                        .variants
+                        .iter()
+                        .filter_map(|v| {
+                            let det = v.payload.as_ref().map(|t| t.display()).unwrap_or_default();
+                            make_sym(&v.name, &det, 22, v.span, v.name_span, Vec::new())
+                        })
+                        .collect();
+                    if let Some(s) = make_sym(&e.name, "enum", 10, e.span, e.name_span, children) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Service(sv) => {
+                    let children: Vec<Json> = sv
+                        .methods
+                        .iter()
+                        .filter_map(|m| {
+                            let det = m
+                                .return_type
+                                .as_ref()
+                                .map(|t| format!("-> {}", t.display()))
+                                .unwrap_or_default();
+                            make_sym(&m.name, &det, 6, m.span, m.name_span, Vec::new())
+                        })
+                        .collect();
+                    if let Some(s) = make_sym(&sv.name, "service", 5, sv.span, sv.name_span, children) {
+                        symbols.push(s);
+                    }
+                }
+                Item::View(v) => {
+                    let mut children = Vec::new();
+                    for st in &v.states {
+                        let det = st
+                            .ty
+                            .as_ref()
+                            .map(|t| format!("state: {}", t.display()))
+                            .unwrap_or_else(|| "state".to_string());
+                        if let Some(c) = make_sym(&st.name, &det, 13, st.span, st.name_span, Vec::new()) {
+                            children.push(c);
+                        }
+                    }
+                    for d in &v.deriveds {
+                        if let Some(c) = make_sym(&d.name, "derived", 14, d.span, d.name_span, Vec::new()) {
+                            children.push(c);
+                        }
+                    }
+                    for m in &v.methods {
+                        if let Some(c) = make_sym(&m.name, "action", 6, m.span, m.name_span, Vec::new()) {
+                            children.push(c);
+                        }
+                    }
+                    if let Some(s) = make_sym(&v.name, "view", 5, v.span, v.name_span, children) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Fn(f) => {
+                    let det = if f.extern_from.is_some() { "extern fn" } else { "fn" };
+                    if let Some(s) = make_sym(&f.name, det, 12, f.span, f.name_span, Vec::new()) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Route(r) => {
+                    let lbl = format!("route \"{}\" -> {}", r.path, r.view_name);
+                    if let Some(s) = make_sym(&lbl, "route", 7, r.span, r.view_span, Vec::new()) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Test(t) => {
+                    let lbl = format!("test \"{}\"", t.name);
+                    if let Some(s) = make_sym(&lbl, "test", 12, t.span, t.span, Vec::new()) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Import(_) => {}
+            }
+        }
+        Json::Arr(symbols)
+    }
+
+    fn handle_formatting(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some(uri) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|td| td.get("uri"))
+            .and_then(|v| v.as_str())
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Json::Arr(Vec::new());
+        };
+        let canon = fs::canonicalize(&path).unwrap_or(path);
+        let raw = if let Some(ov) = self.overlays.get(&canon) {
+            ov.clone()
+        } else if let Ok(disk) = fs::read_to_string(&canon) {
+            disk
+        } else {
+            return Json::Arr(Vec::new());
+        };
+        let formatted = format_source(&raw);
+        if formatted == raw {
+            return Json::Arr(Vec::new());
+        }
+        let sf = crate::span::SourceFile::new("", raw.clone());
+        let (el, ec) = sf.utf16_line_col(raw.len());
+        Json::Arr(vec![Json::obj(vec![
+            ("range", lsp_range(0, 0, el, ec)),
+            ("newText", Json::s(formatted)),
+        ])])
     }
 }
 

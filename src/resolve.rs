@@ -321,6 +321,12 @@ impl<'a> Rewriter<'a> {
                 if let Some(b) = &mut v.on_mount {
                     self.block(b);
                 }
+                for hook in &mut v.on_live {
+                    for (mname, mspan) in &mut hook.models {
+                        self.symbol(mname, *mspan);
+                    }
+                    self.block(&mut hook.body);
+                }
                 for m in &mut v.methods {
                     self.binding(&m.name, m.name_span);
                     self.func(m);

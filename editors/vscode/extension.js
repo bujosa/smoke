@@ -245,6 +245,95 @@ async function activate(context) {
           return action;
         });
       },
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      "aether",
+      {
+        async provideCompletionItems(doc, pos) {
+          const res = await client.request("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!Array.isArray(res)) return [];
+          const kindMap = {
+            2: vscode.CompletionItemKind.Method,
+            3: vscode.CompletionItemKind.Function,
+            5: vscode.CompletionItemKind.Field,
+            7: vscode.CompletionItemKind.Class,
+            9: vscode.CompletionItemKind.Module,
+            10: vscode.CompletionItemKind.Property,
+            13: vscode.CompletionItemKind.Enum,
+            14: vscode.CompletionItemKind.Keyword,
+            20: vscode.CompletionItemKind.EnumMember,
+            23: vscode.CompletionItemKind.Struct,
+          };
+          return res.map((it) => {
+            const ci = new vscode.CompletionItem(
+              it.label,
+              kindMap[it.kind] ?? vscode.CompletionItemKind.Text
+            );
+            if (it.detail) ci.detail = it.detail;
+            return ci;
+          });
+        },
+      },
+      ".",
+      "@"
+    ),
+    vscode.languages.registerDocumentSymbolProvider("aether", {
+      async provideDocumentSymbols(doc) {
+        const res = await client.request("textDocument/documentSymbol", {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        const mapKind = (k) => {
+          const table = {
+            5: vscode.SymbolKind.Class,
+            6: vscode.SymbolKind.Method,
+            7: vscode.SymbolKind.Property,
+            8: vscode.SymbolKind.Field,
+            10: vscode.SymbolKind.Enum,
+            12: vscode.SymbolKind.Function,
+            13: vscode.SymbolKind.Variable,
+            14: vscode.SymbolKind.Constant,
+            22: vscode.SymbolKind.EnumMember,
+            23: vscode.SymbolKind.Struct,
+          };
+          return table[k] ?? vscode.SymbolKind.Object;
+        };
+        const toRange = (r) =>
+          new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+        const convert = (s) => {
+          const ds = new vscode.DocumentSymbol(
+            s.name,
+            s.detail || "",
+            mapKind(s.kind),
+            toRange(s.range),
+            toRange(s.selectionRange)
+          );
+          ds.children = (s.children || []).map(convert);
+          return ds;
+        };
+        return res.map(convert);
+      },
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider("aether", {
+      async provideDocumentFormattingEdits(doc) {
+        const res = await client.request("textDocument/formatting", {
+          textDocument: { uri: doc.uri.toString() },
+          options: { tabSize: 2, insertSpaces: true },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((te) => {
+          const r = new vscode.Range(
+            te.range.start.line,
+            te.range.start.character,
+            te.range.end.line,
+            te.range.end.character
+          );
+          return vscode.TextEdit.replace(r, te.newText);
+        });
+      },
     })
   );
 }

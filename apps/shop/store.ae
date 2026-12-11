@@ -1,4 +1,4 @@
-// Aether Store v0.5 — Backend Service (Relational SQLite + ACID Transactions + HMAC Auth) & Tests
+// Aether Store v0.6 — Backend Service (Indexed SQLite + Rich Queries + ACID Transactions + Live SSE + HMAC Auth) & Tests
 
 import "./models.ae"
 
@@ -47,8 +47,7 @@ service Store {
         db.insert("Review", r)
       }
     }
-    let list = db.where("Review", product_id: product_id)
-      .sorted((a, b) => b.created_at - a.created_at)
+    let list = db.where("Review", product_id: product_id, order_by: "-created_at")
     ok(list)
   }
 
@@ -83,8 +82,26 @@ service Store {
   }
 
   fn orders() -> Result<List<Order>, String> uses [db.read, net] {
-    let all = db.all("Order").sorted((a, b) => b.created_at - a.created_at)
+    let all = db.where("Order", order_by: "-created_at")
     ok(all)
+  }
+
+  fn top_rated(limit_n: Int) -> Result<List<Product>, String> uses [db.read, db.write, net] {
+    if db.count("Product") == 0 {
+      for p in default_products() {
+        db.insert("Product", p)
+      }
+    }
+    ok(db.where("Product", stock_gt: 0, order_by: "-rating_tenths", limit: limit_n))
+  }
+
+  fn search_catalog(query: String, max_price_cents: Int) -> Result<List<Product>, String> uses [db.read, db.write, net] {
+    if db.count("Product") == 0 {
+      for p in default_products() {
+        db.insert("Product", p)
+      }
+    }
+    ok(db.where("Product", name_contains: query, price_cents_lte: max_price_cents, order_by: "price_cents"))
   }
 
   fn checkout(
@@ -361,4 +378,17 @@ test "v0.5: db.where filtra reseñas en SQL y env.get configura PIN admin" {
   env.set("AETHER_ADMIN_PIN", "custom-v05-pin")
   assert Store.admin_login("aether-admin").is_err()
   assert Store.admin_login("custom-v05-pin").is_ok()
+}
+
+test "v0.6: rich SQL queries (stock_gt, name_contains, price_cents_lte, order_by, limit)" {
+  Store.catalog()
+  let top = Store.top_rated(2).unwrap()
+  assert len(top) == 2
+  assert top[0].rating_tenths >= top[1].rating_tenths
+
+  let cheap = Store.search_catalog("a", 10000).unwrap()
+  assert len(cheap) >= 1
+  for p in cheap {
+    assert p.price_cents <= 10000
+  }
 }

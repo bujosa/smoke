@@ -390,6 +390,31 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let mut indexed = false;
+            let mut unique = false;
+            let mut attr_start: Option<Span> = None;
+            while let Some(at_tok) = self.eat(&TokenKind::At) {
+                if attr_start.is_none() {
+                    attr_start = Some(at_tok.span);
+                }
+                if let Some((attr, attr_span)) = self.expect_ident("field attribute ('index' or 'unique')") {
+                    match attr.as_str() {
+                        "index" => indexed = true,
+                        "unique" => unique = true,
+                        other => {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    format!("Unknown model field attribute '@{}'", other),
+                                    at_tok.span.merge(attr_span),
+                                )
+                                .with_hint("Supported model field attributes are '@index' and '@unique'."),
+                            );
+                        }
+                    }
+                }
+            }
             let (fname, fspan) = match self.expect_ident("field name") {
                 Some(v) => v,
                 None => {
@@ -421,7 +446,9 @@ impl Parser {
                 ty,
                 constraint,
                 default,
-                span: fspan.merge(end),
+                indexed,
+                unique,
+                span: attr_start.unwrap_or(fspan).merge(end),
             });
         }
         let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
@@ -515,6 +542,7 @@ impl Parser {
         let mut states = Vec::new();
         let mut deriveds = Vec::new();
         let mut on_mount = None;
+        let mut on_live = Vec::new();
         let mut methods = Vec::new();
         let mut render = Vec::new();
 
@@ -558,6 +586,27 @@ impl Parser {
                     self.advance();
                     on_mount = self.parse_block();
                 }
+                TokenKind::OnLive => {
+                    let l_start = self.advance().span;
+                    self.expect(&TokenKind::LBracket, "'['")?;
+                    let mut models = Vec::new();
+                    while !self.check(&TokenKind::RBracket) && !self.check(&TokenKind::Eof) {
+                        if let Some((first, first_span)) = self.expect_ident("model name") {
+                            let (mname, mspan) = self.parse_dotted_tail(first, first_span);
+                            models.push((mname, mspan));
+                        } else {
+                            self.advance();
+                        }
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RBracket, "']'")?;
+                    if let Some(body) = self.parse_block() {
+                        let span = l_start.merge(body.span);
+                        on_live.push(LiveHook { models, body, span });
+                    }
+                }
                 TokenKind::Fn => {
                     if let Some(m) = self.parse_fn() {
                         methods.push(m);
@@ -575,7 +624,7 @@ impl Parser {
                         "E0014",
                         "syntax",
                         format!(
-                            "Unexpected token {:?} inside view '{}'. Expected 'state', 'derived', 'on_mount', 'fn', or 'render'",
+                            "Unexpected token {:?} inside view '{}'. Expected 'state', 'derived', 'on_mount', 'on_live', 'fn', or 'render'",
                             tok.kind, name
                         ),
                         tok.span,
@@ -594,6 +643,7 @@ impl Parser {
             states,
             deriveds,
             on_mount,
+            on_live,
             methods,
             render,
             span: start.merge(end),
@@ -898,6 +948,36 @@ impl Parser {
                             kind: ExprKind::Binary {
                                 left: Box::new(expr),
                                 op: BinaryOp::Sub,
+                                right: Box::new(rhs),
+                            },
+                            span,
+                        },
+                        span,
+                    })
+                } else if self.eat(&TokenKind::StarEq).is_some() {
+                    let rhs = self.parse_expr()?;
+                    let span = expr.span.merge(rhs.span);
+                    Some(Stmt::Assign {
+                        target: expr.clone(),
+                        value: Expr {
+                            kind: ExprKind::Binary {
+                                left: Box::new(expr),
+                                op: BinaryOp::Mul,
+                                right: Box::new(rhs),
+                            },
+                            span,
+                        },
+                        span,
+                    })
+                } else if self.eat(&TokenKind::SlashEq).is_some() {
+                    let rhs = self.parse_expr()?;
+                    let span = expr.span.merge(rhs.span);
+                    Some(Stmt::Assign {
+                        target: expr.clone(),
+                        value: Expr {
+                            kind: ExprKind::Binary {
+                                left: Box::new(expr),
+                                op: BinaryOp::Div,
                                 right: Box::new(rhs),
                             },
                             span,

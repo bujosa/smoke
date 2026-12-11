@@ -17,6 +17,18 @@ function createJsonDb(filePath = null) {
   let tables = new Map();
   let schema = {};
   const txStack = [];
+  const txDirty = [];
+  const listeners = new Set();
+  function emitChange(models) {
+    if (!models || models.length === 0) return;
+    for (const fn of listeners) {
+      try { fn(models); } catch (_) {}
+    }
+  }
+  function recordWrite(name) {
+    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
+    else emitChange([String(name)]);
+  }
   if (filePath && typeof fs !== "undefined" && fs.existsSync(filePath)) {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     for (const [k, v] of Object.entries(raw)) {
@@ -61,23 +73,123 @@ function createJsonDb(filePath = null) {
       throw new Error(`${op}("${name}") requires a record with an 'id'`);
     }
   }
-  function matches(row, filters) {
+  function splitFilterKey(name, k) {
+    const t = schema[name];
+    if (t && t.fields.some((f) => f.name === k)) return [k, "eq"];
+    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
+      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
+    }
+    return [k, "eq"];
+  }
+  function isQueryOpt(name, k) {
+    const t = schema[name];
+    return (k === "order_by" || k === "limit" || k === "offset") && !(t && t.fields.some((f) => f.name === k));
+  }
+  function parseQueryOpts(name, filters, allowOrder, allowPaging) {
+    let orderCol = null, orderDesc = false, limit = null, offset = null;
+    const preds = [];
+    const t = schema[name];
     for (const k of Object.keys(filters || {})) {
-      if (!__ae_eq(__ae_db_plain(row ? row[k] : undefined), __ae_db_plain(filters[k]))) return false;
+      if (isQueryOpt(name, k)) {
+        const val = filters[k];
+        if (k === "order_by") {
+          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
+          if (val !== undefined && val !== null && val !== "") {
+            const raw = String(val);
+            orderDesc = raw.startsWith("-");
+            orderCol = orderDesc ? raw.slice(1) : raw;
+            if (t && !t.fields.some((f) => f.name === orderCol)) {
+              throw new Error(`db: model '${name}' has no field '${orderCol}' for order_by`);
+            }
+          }
+        } else if (k === "limit") {
+          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
+            limit = val;
+          }
+        } else if (k === "offset") {
+          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
+            offset = val;
+          }
+        }
+        continue;
+      }
+      const [col, op] = splitFilterKey(name, k);
+      if (t && !t.fields.some((f) => f.name === col)) {
+        throw new Error(`db: model '${name}' has no field '${col}'`);
+      }
+      preds.push([col, op, filters[k]]);
+    }
+    return { preds, orderCol, orderDesc, limit, offset };
+  }
+  function matchesPreds(row, preds) {
+    for (const [col, op, rawVal] of preds) {
+      const rv = __ae_db_plain(row ? row[col] : undefined);
+      if (op === "eq") {
+        if (!__ae_eq(rv, __ae_db_plain(rawVal))) return false;
+      } else if (op === "ne") {
+        if (__ae_eq(rv, __ae_db_plain(rawVal))) return false;
+      } else if (op === "contains") {
+        const needle = String(rawVal ?? "").toLowerCase();
+        if (typeof rv !== "string" || !rv.toLowerCase().includes(needle)) return false;
+      } else if (op === "in") {
+        if (!Array.isArray(rawVal)) throw new Error(`db: '_in' filter on '${col}' expects a List`);
+        if (!rawVal.some((item) => __ae_eq(rv, __ae_db_plain(item)))) return false;
+      } else {
+        const cv = __ae_db_plain(rawVal);
+        if (rv === null || rv === undefined || cv === null || cv === undefined) return false;
+        if (op === "gt" && !(rv > cv)) return false;
+        if (op === "gte" && !(rv >= cv)) return false;
+        if (op === "lt" && !(rv < cv)) return false;
+        if (op === "lte" && !(rv <= cv)) return false;
+      }
     }
     return true;
   }
-  function checkFilters(name, filters) {
+  function applyOrderAndPaging(rows, opts) {
+    let out = rows;
+    if (opts.orderCol) {
+      const col = opts.orderCol;
+      const desc = opts.orderDesc;
+      out = [...out].sort((a, b) => {
+        const av = __ae_db_plain(a ? a[col] : undefined);
+        const bv = __ae_db_plain(b ? b[col] : undefined);
+        if (av === null && bv === null) return 0;
+        if (av === null) return desc ? 1 : -1;
+        if (bv === null) return desc ? -1 : 1;
+        if (av < bv) return desc ? 1 : -1;
+        if (av > bv) return desc ? -1 : 1;
+        return 0;
+      });
+    }
+    if (opts.offset !== null || opts.limit !== null) {
+      const start = opts.offset || 0;
+      out = opts.limit !== null ? out.slice(start, start + opts.limit) : out.slice(start);
+    }
+    return out;
+  }
+  function checkUnique(op, name, record, skipId) {
     const t = schema[name];
-    if (!t || !filters) return;
-    for (const k of Object.keys(filters)) {
-      if (!t.fields.some((f) => f.name === k)) {
-        throw new Error(`db: model '${name}' has no field '${k}'`);
+    if (!t) return;
+    const rows = table(name);
+    for (const f of t.fields) {
+      if (!f.unique) continue;
+      const v = __ae_db_plain(record[f.name]);
+      if (v === null || v === undefined) continue;
+      if (rows.some((r) => r && r.id !== skipId && __ae_eq(__ae_db_plain(r[f.name]), v))) {
+        throw new Error(`${op} failed: UNIQUE constraint failed: ${name}.${f.name}`);
       }
     }
   }
   return {
     driver: "json",
+    __onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
     __init(nextSchema) {
       schema = nextSchema || {};
     },
@@ -89,32 +201,35 @@ function createJsonDb(filePath = null) {
       return found !== undefined ? some(found) : None;
     },
     where(name, filters) {
-      checkFilters(name, filters);
-      return table(name).filter((row) => matches(row, filters));
+      const opts = parseQueryOpts(name, filters, true, true);
+      return applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
     },
     first(name, filters) {
-      checkFilters(name, filters);
-      const found = table(name).find((row) => matches(row, filters));
-      return found !== undefined ? some(found) : None;
+      const opts = parseQueryOpts(name, filters, true, false);
+      const list = applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
+      return list.length > 0 ? some(list[0]) : None;
     },
     count(name, filters) {
       if (!filters) return table(name).length;
-      checkFilters(name, filters);
-      return table(name).filter((row) => matches(row, filters)).length;
+      const opts = parseQueryOpts(name, filters, false, false);
+      return table(name).filter((row) => matchesPreds(row, opts.preds)).length;
     },
     insert(name, record) {
       requireId("db.insert", name, record);
       if (table(name).some((row) => row && row.id === record.id)) {
         throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${name}' (use db.upsert to replace)`);
       }
+      checkUnique("db.insert", name, record, null);
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       next.get(name).push(record);
       commitSnapshot(next);
+      recordWrite(name);
       return record;
     },
     upsert(name, record) {
       requireId("db.upsert", name, record);
+      checkUnique("db.upsert", name, record, record.id);
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       const rows = next.get(name);
@@ -122,9 +237,11 @@ function createJsonDb(filePath = null) {
       if (idx >= 0) rows[idx] = record;
       else rows.push(record);
       commitSnapshot(next);
+      recordWrite(name);
       return record;
     },
     update(name, id, record) {
+      checkUnique("db.update", name, record, id);
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       const rows = next.get(name);
@@ -132,6 +249,7 @@ function createJsonDb(filePath = null) {
       if (idx >= 0) {
         rows[idx] = record;
         commitSnapshot(next);
+        recordWrite(name);
       }
       return record;
     },
@@ -143,29 +261,35 @@ function createJsonDb(filePath = null) {
       if (idx >= 0) {
         rows.splice(idx, 1);
         commitSnapshot(next);
+        recordWrite(name);
         return true;
       }
       return false;
     },
     transaction(fn) {
       txStack.push(tables);
+      txDirty.push(new Set());
       let result;
       try {
         result = fn();
       } catch (e) {
         tables = txStack.pop();
+        txDirty.pop();
         if (e && e.__aeBail === true) return e.v;
         throw e;
       }
       if (__ae_db_is_thenable(result)) {
         tables = txStack.pop();
+        txDirty.pop();
         throw new Error("db.transaction callback must be synchronous");
       }
       if (result && result._tag === "Err") {
         tables = txStack.pop();
+        txDirty.pop();
         return result;
       }
       const snapshot = txStack.pop();
+      const dirty = txDirty.pop();
       if (txStack.length === 0) {
         try {
           persist(tables);
@@ -173,11 +297,15 @@ function createJsonDb(filePath = null) {
           tables = snapshot;
           throw e;
         }
+        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
+      } else if (dirty && dirty.size > 0) {
+        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
       }
       return result;
     },
     reset() {
       txStack.length = 0;
+      txDirty.length = 0;
       commitSnapshot(new Map());
     }
   };
@@ -197,7 +325,19 @@ function createSqliteDb(SqliteCtor, dbPath) {
   let schema = {};
   let seq = 0;
   let txDepth = 0;
+  const txDirty = [];
+  const listeners = new Set();
   const stmtCache = new Map();
+  function emitChange(models) {
+    if (!models || models.length === 0) return;
+    for (const fn of listeners) {
+      try { fn(models); } catch (_) {}
+    }
+  }
+  function recordWrite(name) {
+    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
+    else emitChange([String(name)]);
+  }
   const q = (ident) => '"' + String(ident).replace(/"/g, '""') + '"';
   function prep(sql) {
     let stmt = stmtCache.get(sql);
@@ -249,10 +389,20 @@ function createSqliteDb(SqliteCtor, dbPath) {
     const v = record[f.name];
     return v === undefined && f.def ? f.def() : v;
   }
+  function ensureIndexes(t) {
+    for (const f of t.cols) {
+      if (f.unique) {
+        conn.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${q("uidx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
+      } else if (f.indexed) {
+        conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
+      }
+    }
+  }
   function createTable(t) {
     const cols = t.cols.map((f) => `, ${q(f.name)} ${SQL_TYPE[f.kind]}`).join("");
     conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
     conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
+    ensureIndexes(t);
   }
   function insertRow(t, record, seqVal, conflict) {
     const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
@@ -333,6 +483,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
             conn.prepare(`UPDATE ${q(t.name)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
           }
         }
+        ensureIndexes(t);
       }
       migrateLegacy();
       conn.exec("COMMIT");
@@ -347,24 +498,109 @@ function createSqliteDb(SqliteCtor, dbPath) {
       seq = Math.max(seq, row ? Number(row.m) : 0);
     }
   }
-  // AND-equality filter -> parameterized WHERE. Only schema-declared column names are ever
-  // interpolated (quoted); every value is bound as a parameter.
-  function whereClause(t, filters) {
+  function splitKey(t, k) {
+    if (t.byName.has(k)) return [k, "eq"];
+    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
+      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
+    }
+    return [k, "eq"];
+  }
+  // Parameterized WHERE + ORDER BY + LIMIT/OFFSET builder. Only schema-declared column names are
+  // ever interpolated (quoted); every value is bound as a SQL parameter.
+  function buildQuery(t, filters, allowOrder, allowPaging) {
     const clauses = [];
     const params = [];
+    let orderSql = " ORDER BY _seq ASC";
+    let limit = null;
+    let offset = null;
     for (const k of Object.keys(filters || {})) {
-      const f = t.byName.get(k);
-      if (!f) throw new Error(`db: model '${t.name}' has no field '${k}'`);
-      if (f.kind === "json") throw new Error(`db: field '${t.name}.${k}' is not a scalar column and cannot be filtered`);
-      const raw = enc({ kind: f.kind, opt: true }, filters[k]);
-      if (raw === null) {
-        clauses.push(`${q(k)} IS NULL`);
+      if ((k === "order_by" || k === "limit" || k === "offset") && !t.byName.has(k)) {
+        const val = filters[k];
+        if (k === "order_by") {
+          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
+          if (val !== undefined && val !== null && val !== "") {
+            const raw = String(val);
+            const desc = raw.startsWith("-");
+            const col = desc ? raw.slice(1) : raw;
+            const f = t.byName.get(col);
+            if (!f) throw new Error(`db: model '${t.name}' has no field '${col}' for order_by`);
+            if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be ordered`);
+            orderSql = ` ORDER BY ${q(col)} ${desc ? "DESC" : "ASC"}, _seq ASC`;
+          }
+        } else if (k === "limit") {
+          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
+            limit = val;
+          }
+        } else if (k === "offset") {
+          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
+            offset = val;
+          }
+        }
+        continue;
+      }
+      const [col, op] = splitKey(t, k);
+      const f = t.byName.get(col);
+      if (!f) throw new Error(`db: model '${t.name}' has no field '${col}'`);
+      if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be filtered`);
+      const val = filters[k];
+      if (op === "eq") {
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) clauses.push(`${q(col)} IS NULL`);
+        else { clauses.push(`${q(col)} = ?`); params.push(raw); }
+      } else if (op === "ne") {
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) clauses.push(`${q(col)} IS NOT NULL`);
+        else { clauses.push(`(${q(col)} IS NULL OR ${q(col)} != ?)`); params.push(raw); }
+      } else if (op === "contains") {
+        const esc = String(val ?? "").toLowerCase().replace(/[\\%_]/g, "\\$&");
+        clauses.push(`LOWER(${q(col)}) LIKE ? ESCAPE '\\'`);
+        params.push(`%${esc}%`);
+      } else if (op === "in") {
+        if (!Array.isArray(val)) throw new Error(`db: '_in' filter on '${t.name}.${col}' expects a List`);
+        const encoded = val.map((item) => enc({ kind: f.kind, opt: true }, item));
+        const hasNull = encoded.some((x) => x === null);
+        const nonNull = encoded.filter((x) => x !== null);
+        if (!hasNull && nonNull.length === 0) {
+          clauses.push("1 = 0");
+        } else {
+          const parts = [];
+          if (hasNull) parts.push(`${q(col)} IS NULL`);
+          if (nonNull.length > 0) {
+            parts.push(`${q(col)} IN (${nonNull.map(() => "?").join(", ")})`);
+            params.push(...nonNull);
+          }
+          clauses.push(parts.length > 1 ? `(${parts.join(" OR ")})` : parts[0]);
+        }
       } else {
-        clauses.push(`${q(k)} = ?`);
-        params.push(raw);
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) {
+          clauses.push("1 = 0");
+        } else {
+          const sym = op === "gt" ? ">" : op === "gte" ? ">=" : op === "lt" ? "<" : "<=";
+          clauses.push(`${q(col)} ${sym} ?`);
+          params.push(raw);
+        }
       }
     }
-    return { sql: clauses.length ? " WHERE " + clauses.join(" AND ") : "", params };
+    const whereSql = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    let pageSql = "";
+    if (allowPaging) {
+      if (limit !== null && offset !== null) {
+        pageSql = " LIMIT ? OFFSET ?";
+        params.push(limit, offset);
+      } else if (limit !== null) {
+        pageSql = " LIMIT ?";
+        params.push(limit);
+      } else if (offset !== null) {
+        pageSql = " LIMIT -1 OFFSET ?";
+        params.push(offset);
+      }
+    }
+    return { whereSql, orderSql: allowOrder ? orderSql : "", pageSql, params };
   }
   function rollbackTo(depth) {
     if (depth === 0) {
@@ -377,6 +613,10 @@ function createSqliteDb(SqliteCtor, dbPath) {
 
   return {
     driver: "sqlite",
+    __onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
     __init(nextSchema) {
       migrate(nextSchema);
     },
@@ -391,19 +631,19 @@ function createSqliteDb(SqliteCtor, dbPath) {
     },
     where(name, filters) {
       const t = tableOf(name);
-      const w = whereClause(t, filters);
-      return prep(`SELECT * FROM ${q(t.name)}${w.sql} ORDER BY _seq ASC`).all(...w.params).map((r) => hydrate(t, r));
+      const b = buildQuery(t, filters, true, true);
+      return prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql}${b.pageSql}`).all(...b.params).map((r) => hydrate(t, r));
     },
     first(name, filters) {
       const t = tableOf(name);
-      const w = whereClause(t, filters);
-      const row = prep(`SELECT * FROM ${q(t.name)}${w.sql} ORDER BY _seq ASC LIMIT 1`).get(...w.params);
+      const b = buildQuery(t, filters, true, false);
+      const row = prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql} LIMIT 1`).get(...b.params);
       return row ? some(hydrate(t, row)) : None;
     },
     count(name, filters) {
       const t = tableOf(name);
-      const w = whereClause(t, filters);
-      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${w.sql}`).get(...w.params);
+      const b = buildQuery(t, filters, false, false);
+      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${b.whereSql}`).get(...b.params);
       return row ? Number(row.c) : 0;
     },
     insert(name, record) {
@@ -415,6 +655,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
         throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${t.name}' (use db.upsert to replace)`);
       }
       insertRow(t, record, ++seq, "");
+      recordWrite(t.name);
       return record;
     },
     upsert(name, record) {
@@ -428,44 +669,58 @@ function createSqliteDb(SqliteCtor, dbPath) {
         : "DO NOTHING";
       const sql = `INSERT INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
       prep(sql).run(String(record.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, record))));
+      recordWrite(t.name);
       return record;
     },
     update(name, id, record) {
       const t = tableOf(name);
       if (t.cols.length === 0) return record;
       const sql = `UPDATE ${q(t.name)} SET ${t.cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
-      prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
+      const res = prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
+      if (Number(res && res.changes) > 0) recordWrite(t.name);
       return record;
     },
     delete(name, id) {
       const t = tableOf(name);
       const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
-      return Number(res && res.changes) > 0;
+      const deleted = Number(res && res.changes) > 0;
+      if (deleted) recordWrite(t.name);
+      return deleted;
     },
     // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
     transaction(fn) {
       const depth = txDepth;
       conn.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ae_${depth}`);
       txDepth = depth + 1;
+      txDirty.push(new Set());
       let result;
       try {
         result = fn();
       } catch (e) {
         txDepth = depth;
+        txDirty.pop();
         rollbackTo(depth);
         if (e && e.__aeBail === true) return e.v;
         throw e;
       }
       txDepth = depth;
       if (__ae_db_is_thenable(result)) {
+        txDirty.pop();
         rollbackTo(depth);
         throw new Error("db.transaction callback must be synchronous");
       }
       if (result && result._tag === "Err") {
+        txDirty.pop();
         rollbackTo(depth);
         return result;
       }
       conn.exec(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ae_${depth}`);
+      const dirty = txDirty.pop();
+      if (depth === 0) {
+        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
+      } else if (dirty && dirty.size > 0 && txDirty.length > 0) {
+        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
+      }
       return result;
     },
     reset() {
@@ -473,6 +728,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
         try { conn.exec("ROLLBACK"); } catch (_) {}
         txDepth = 0;
       }
+      txDirty.length = 0;
       for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
       seq = 0;
     },
@@ -662,12 +918,16 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
                 Some(d) => format!(", def: () => ({})", emit_expr(d, ctx)),
                 None => String::new(),
             };
+            let idx = if f.indexed { ", indexed: true" } else { "" };
+            let uniq = if f.unique { ", unique: true" } else { "" };
             out.push_str(&format!(
-                "    {{ name: {}, kind: {}, opt: {}{} }},\n",
+                "    {{ name: {}, kind: {}, opt: {}{}{}{} }},\n",
                 escape_str(&f.name),
                 escape_str(kind),
                 opt,
-                def
+                def,
+                idx,
+                uniq
             ));
         }
         out.push_str("  ] },\n");
@@ -899,6 +1159,28 @@ function extractBearerUser(req) {
   return token ? __aeVerifyToken(token) : null;
 }
 
+const __aeLiveClients = new Set();
+let __aeLiveSeq = 0;
+if (db && typeof db.__onChange === "function") {
+  db.__onChange((models) => {
+    __aeLiveSeq += 1;
+    for (const client of __aeLiveClients) {
+      const hit = client.filter ? models.filter((m) => client.filter.has(m)) : models;
+      if (hit.length === 0) continue;
+      try {
+        client.res.write(`event: change\ndata: ${JSON.stringify({ models: hit, seq: __aeLiveSeq })}\n\n`);
+      } catch (_) {
+        __aeLiveClients.delete(client);
+      }
+    }
+  });
+}
+setInterval(() => {
+  for (const client of __aeLiveClients) {
+    try { client.res.write(": ping\n\n"); } catch (_) { __aeLiveClients.delete(client); }
+  }
+}, 25000).unref();
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
@@ -920,10 +1202,34 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/_aether/health") {
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v0.5",
+      runtime: "aether-v0.6",
       db_driver: db.driver,
+      live_clients: __aeLiveClients.size,
       services: Object.keys(__aetherServices),
     });
+    return;
+  }
+
+  if (url.pathname === "/_aether/events") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "Method Not Allowed: /_aether/events requires GET" });
+      return;
+    }
+    const rawModels = url.searchParams.get("models");
+    const filter = rawModels
+      ? new Set(rawModels.split(",").map((s) => s.trim()).filter(Boolean))
+      : null;
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "X-Accel-Buffering": "no",
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.write(": connected\n\n");
+    const client = { res, filter };
+    __aeLiveClients.add(client);
+    req.on("close", () => __aeLiveClients.delete(client));
     return;
   }
 

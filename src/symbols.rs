@@ -40,7 +40,15 @@ impl SymbolIndex {
                     let fields_preview: Vec<String> = m
                         .fields
                         .iter()
-                        .map(|f| format!("  {}: {}", f.name, f.ty.display()))
+                        .map(|f| {
+                            let mut prefix = String::new();
+                            if f.unique {
+                                prefix.push_str("@unique ");
+                            } else if f.indexed {
+                                prefix.push_str("@index ");
+                            }
+                            format!("  {}{}: {}", prefix, f.name, f.ty.display())
+                        })
                         .collect();
                     let hover = format!(
                         "```aether\nmodel {} {{\n{}\n}}\n```",
@@ -57,8 +65,16 @@ impl SymbolIndex {
                         },
                     );
                     for f in &m.fields {
+                        let attr = if f.unique {
+                            "@unique "
+                        } else if f.indexed {
+                            "@index "
+                        } else {
+                            ""
+                        };
                         let f_hover = format!(
-                            "```aether\n{}.{}: {}\n```",
+                            "```aether\n{}{}.{}: {}\n```",
+                            attr,
                             m.name,
                             f.name,
                             f.ty.display()
@@ -167,11 +183,22 @@ impl SymbolIndex {
                     } else {
                         format!(" uses [{}]", uses.join(", "))
                     };
+                    let live_models: Vec<String> = v
+                        .on_live
+                        .iter()
+                        .flat_map(|h| h.models.iter().map(|(m, _)| m.clone()))
+                        .collect();
+                    let live_note = if live_models.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nLive subscriptions: `{}`", live_models.join(", "))
+                    };
                     let hover = format!(
-                        "```aether\nview {}({}){}\n```",
+                        "```aether\nview {}({}){}\n```{}",
                         v.name,
                         params.join(", "),
-                        uses_clause
+                        uses_clause,
+                        live_note
                     );
                     idx.top_level.insert(
                         v.name.clone(),
@@ -270,6 +297,167 @@ impl SymbolIndex {
         }
         self.top_level.get(ident)
     }
+
+    /// Return `(label, kind_tag, detail)` completion candidates for `qualifier` (or top-level scope).
+    pub fn completions(&self, qualifier: Option<&str>) -> Vec<(String, &'static str, String)> {
+        let mut out: Vec<(String, &'static str, String)> = Vec::new();
+        if let Some(q) = qualifier {
+            let builtins: &[(&str, &str, &str)] = match q {
+                "db" => &[
+                    ("all", "method", "db.all(\"Model\") -> List<Model>"),
+                    ("find", "method", "db.find(\"Model\", id) -> Option<Model>"),
+                    ("where", "method", "db.where(\"Model\", field: val, order_by:, limit:, offset:) -> List<Model>"),
+                    ("first", "method", "db.first(\"Model\", field: val, order_by:) -> Option<Model>"),
+                    ("count", "method", "db.count(\"Model\", field: val) -> Int"),
+                    ("insert", "method", "db.insert(\"Model\", record) -> Model"),
+                    ("upsert", "method", "db.upsert(\"Model\", record) -> Model"),
+                    ("update", "method", "db.update(\"Model\", id, record) -> Model"),
+                    ("delete", "method", "db.delete(\"Model\", id) -> Bool"),
+                    ("transaction", "method", "db.transaction(() => { ... }) -> Result<T, E>"),
+                    ("reset", "method", "db.reset() (test-only)"),
+                ],
+                "ui" => &[
+                    ("toast", "method", "ui.toast(message: String)"),
+                    ("navigate", "method", "ui.navigate(path: String)"),
+                    ("back", "method", "ui.back()"),
+                    ("focus", "method", "ui.focus(control_id: String)"),
+                    ("celebrate", "method", "ui.celebrate()"),
+                    ("pulse", "method", "ui.pulse(control_id: String)"),
+                    ("burst", "method", "ui.burst(control_id: String, label: String)"),
+                    ("set_token", "method", "ui.set_token(token: String)"),
+                    ("clear_token", "method", "ui.clear_token()"),
+                    ("get_token", "method", "ui.get_token() -> String"),
+                ],
+                "env" => &[
+                    ("get", "method", "env.get(key: String) -> Option<String>"),
+                    ("require", "method", "env.require(key: String) -> Result<String, String>"),
+                    ("set", "method", "env.set(key: String, value: String) (test-only)"),
+                ],
+                "net" => &[
+                    ("get", "method", "net.get(url: String, headers:, timeout_ms:) -> Result<String, String>"),
+                    ("post", "method", "net.post(url: String, body: String, headers:, timeout_ms:) -> Result<String, String>"),
+                    ("mock", "method", "net.mock(pattern: String, body: String, status:, method:) (test-only)"),
+                ],
+                "json" => &[
+                    ("encode", "method", "json.encode(value) -> String"),
+                    ("decode", "method", "json.decode(\"Model\", text: String) -> Result<Model, String>"),
+                ],
+                "auth" => &[
+                    ("user", "property", "Current authenticated user (or null)"),
+                    ("admin", "property", "Bool: true if current user has role 'admin'"),
+                    ("issue_token", "method", "auth.issue_token(id: String, role: String) -> String"),
+                    ("verify_token", "method", "auth.verify_token(token: String) -> Option<User>"),
+                    ("act_as", "method", "auth.act_as(id: String, role: String) (test-only)"),
+                    ("clear", "method", "auth.clear() (test-only)"),
+                ],
+                "storage" => &[
+                    ("get", "method", "storage.get(key: String) -> String"),
+                    ("set", "method", "storage.set(key: String, value: String)"),
+                    ("remove", "method", "storage.remove(key: String)"),
+                ],
+                "time" => &[
+                    ("wait", "method", "time.wait(ms: Int)"),
+                    ("now", "method", "time.now() -> Int"),
+                ],
+                "log" => &[
+                    ("info", "method", "log.info(msg: String)"),
+                    ("error", "method", "log.error(msg: String)"),
+                ],
+                _ => &[],
+            };
+            if !builtins.is_empty() {
+                for &(lbl, kind, det) in builtins {
+                    out.push((lbl.to_string(), kind, det.to_string()));
+                }
+                return out;
+            }
+            for ((owner, member), info) in &self.members {
+                if owner == q {
+                    let detail = info
+                        .hover_md
+                        .lines()
+                        .find(|l| !l.starts_with("```") && !l.trim().is_empty())
+                        .unwrap_or(info.kind)
+                        .to_string();
+                    out.push((member.clone(), info.kind, detail));
+                }
+            }
+            if self.top_level.get(q).map(|s| s.kind) == Some("enum") {
+                out.push(("values".to_string(), "method", format!("{}.values() -> List<String>", q)));
+            }
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            return out;
+        }
+
+        for info in self.top_level.values() {
+            let detail = info
+                .hover_md
+                .lines()
+                .find(|l| !l.starts_with("```") && !l.trim().is_empty())
+                .unwrap_or(info.kind)
+                .to_string();
+            out.push((info.name.clone(), info.kind, detail));
+        }
+        for kw in [
+            "import", "model", "enum", "service", "view", "route", "fn", "extern",
+            "state", "derived", "on_mount", "on_live", "render", "match", "if", "else",
+            "for", "let", "mut", "return", "uses", "requires", "ensures", "where", "test", "assert",
+        ] {
+            out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
+        }
+        for ns in ["db", "ui", "env", "net", "json", "auth", "storage", "time", "log"] {
+            out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
+        }
+        for ui_el in [
+            "Page", "Column", "Row", "Split", "Grid", "Card", "Heading", "Subheading", "Text",
+            "Badge", "Stat", "ProgressBar", "Banner", "EmptyState", "Divider", "Image", "Price",
+            "SpecRow", "Splash", "Modal", "Slot", "Input", "Textarea", "Select", "Button",
+            "Checkbox", "Link", "Spinner",
+        ] {
+            out.push((ui_el.to_string(), "view", format!("Built-in UI primitive {}", ui_el)));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
+}
+
+/// Detect completion trigger context right before `byte_offset`:
+/// - `CompletionContext::Attr` when right after `@` (or `@idx`)
+/// - `CompletionContext::Member(qualifier, prefix)` when right after `Qualifier.` (or `Qualifier.pre`)
+/// - `CompletionContext::General(prefix)` otherwise
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionContext {
+    Attr(String),
+    Member(String, String),
+    General(String),
+}
+
+pub fn completion_context_at(source: &str, byte_offset: usize) -> CompletionContext {
+    let bytes = source.as_bytes();
+    let end = byte_offset.min(bytes.len());
+    let mut start = end;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let prefix = source[start..end].to_string();
+    if start > 0 && bytes[start - 1] == b'@' {
+        return CompletionContext::Attr(prefix);
+    }
+    if start > 0 && bytes[start - 1] == b'.' {
+        let mut q_end = start - 1;
+        while q_end > 0 && bytes[q_end - 1].is_ascii_whitespace() {
+            q_end -= 1;
+        }
+        let mut q_start = q_end;
+        while q_start > 0 && is_ident_byte(bytes[q_start - 1]) {
+            q_start -= 1;
+        }
+        if q_start < q_end {
+            return CompletionContext::Member(source[q_start..q_end].to_string(), prefix);
+        }
+    }
+    CompletionContext::General(prefix)
 }
 
 fn format_fn_sig(f: &FnDecl) -> String {

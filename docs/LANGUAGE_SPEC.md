@@ -1,4 +1,4 @@
-# Aether Language Specification (v0.5)
+# Aether Language Specification (v0.6)
 
 **Aether** (`.ae`) es un lenguaje de programación **full-stack (Backend, Web, Mobile)** diseñado desde cero para ser **extraordinariamente fácil de leer, escribir, refactorizar y verificar para agentes de IA y humanos**, con **cero dependencias externas** en el compilador Rust y **cero paquetes npm** en el código Backend/Web generado.
 
@@ -18,16 +18,18 @@
    - Efectos mobile-only: `device.camera`, `device.gps`, `device.haptics`, `device.push`, `device.biometrics`.
    - Efectos universales: `net`, `time`, `rand`, `log`.
    El compilador impide estáticamente usar `db.*`, `env` o `secrets` dentro de un `view` (`E0301`), o `ui` dentro de un `service` (`E0302`), y elimina funciones server-only de los bundles de cliente.
-5. **Protocolo de Compilador y Tooling (`--json`, LSP, Dev Server, Scaffolding):**
+5. **Protocolo de Compilador y Tooling (`--json`, MCP, LSP, Formatter, Dev Server, Scaffolding):**
    - `aether spec`: referencia compacta pensada para entrar limpia en la ventana de contexto de un agente.
+   - `aether mcp`: servidor nativo **Model Context Protocol (MCP)** sobre stdio (8 herramientas estructuradas: `aether_spec`, `aether_check`, `aether_fix`, `aether_outline`, `aether_test`, `aether_build`, `aether_symbol`, `aether_fmt`).
+   - `aether fmt <file> [--write|--check]`: formateador canónico de 2 espacios que preserva comentarios y es idempotente.
    - `aether new <name> [--template fullstack|api|minimal]`: scaffolding instantáneo con `aether.json`, `.env.example`, `.gitignore` y tests listos.
    - `aether dev <file> [--port 3000]`: servidor de desarrollo con hot-reload SSE (`/_aether/hmr`), overlay de errores en el navegador, recarga de `.env` y reinicio inteligente del backend.
-   - `aether lsp`: Language Server Protocol sobre stdio (diagnósticos multi-archivo UTF-16, hover, go-to-definition y quick-fix) + extensión VS Code / Cursor sin npm (`editors/vscode/`).
+   - `aether lsp`: Language Server Protocol sobre stdio (diagnósticos multi-archivo UTF-16, hover, go-to-definition, completion, documentSymbol, formatting y quick-fix) + extensión VS Code / Cursor sin npm (`editors/vscode/`).
    - `aether check / fix / outline / test <file> --json`: diagnósticos estructurados, auto-fix multi-archivo, mapa semántico y tests inline con SQLite `:memory:` y mocking de `net` y `env`.
 
 ---
 
-## 2. Primitivas Full-Stack del Lenguaje (v0.5)
+## 2. Primitivas Full-Stack del Lenguaje (v0.6)
 
 ### `import` (Módulos multi-archivo con aliases e imports selectivos)
 ```aether
@@ -47,29 +49,31 @@ enum OrderStatus {
 ```
 Variantes unitarias serializan como strings y exponen `Enum.values()`; variantes con payload transportan 1 valor tipado. `match` funciona tanto en expresiones como dentro de `render {}` con verificación exhaustiva obligatoria (`E0120`).
 
-### `model` (Esquema compartido + Tablas SQLite relacionales)
+### `model` (Esquema compartido + Tablas SQLite relacionales + `@index`/`@unique`)
 ```aether
 model Task {
   id: String
+  @unique slug: String
+  @index category: String = "General"
   title: String where len(title) >= 1
   done: Bool = false
 }
 ```
 - Genera validación de constraints `where`, valores por defecto, `.with(...)` inmutable, decodificadores tipados `__ae_decode_<Model>` y verificación gradual de tipos (`E0110`–`E0119`).
-- Cada `model` compila a su propia tabla SQLite relacional con columnas tipadas, evolución automática de esquema (`ALTER TABLE ADD COLUMN`) y migración automática desde v0.4 (`aether_records`).
+- Cada `model` compila a su propia tabla SQLite relacional con columnas tipadas, índices declarativos (`@index` / `@unique`), evolución automática de esquema (`ALTER TABLE ADD COLUMN`) y migración automática desde v0.4 (`aether_records`).
 
-### `service` (Backend HTTP + RPC + SQLite Relacional + ACID + Auth)
+### `service` (Backend HTTP + RPC + SQLite Relacional + Consultas Ricas + ACID + Live SSE + Auth)
 ```aether
 service Store {
-  fn by_category(cat: String) -> Result<List<Product>, String> uses [db.read, net] {
-    ok(db.where("Product", category: cat))
+  fn search(q: String, max_cents: Int) -> Result<List<Product>, String> uses [db.read, net] {
+    ok(db.where("Product", name_contains: q, price_cents_lte: max_cents, order_by: "-rating_tenths", limit: 20))
   }
 
   fn transfer(from_id: String, to_id: String, amount: Int) -> Result<Bool, String> uses [db.read, db.write, net] {
     db.transaction(() => {
-      let src = db.get("Account", from_id).ok_or("Cuenta no encontrada")?
+      let src = db.find("Account", from_id).ok_or("Cuenta no encontrada")?
       if src.balance < amount {
-        return err("Fondos insuficientes") // Rollback automático
+        return err("Fondos insuficientes") // Rollback automático (sin eventos SSE espurios)
       }
       db.upsert("Account", src.with(balance: src.balance - amount))
       ok(true)
@@ -77,7 +81,8 @@ service Store {
   }
 }
 ```
-- **SQLite relacional (`db.*`):** `db.get`, `db.all`, `db.where(model, field: val)`, `db.first`, `db.count`, `db.insert` (estricto, falla si el `id` ya existe), `db.upsert`, `db.delete`, y `db.transaction(() => { ... })` (`BEGIN IMMEDIATE` + `SAVEPOINT` anidados, rollback automático ante `Err` o `?`).
+- **SQLite relacional (`db.*`):** `db.find`, `db.all`, `db.where` / `db.first` / `db.count` con filtros tipados (`field`, `_gt`, `_gte`, `_lt`, `_lte`, `_ne`, `_contains`, `_in`), ordenamiento (`order_by: "col"` / `"-col"`), paginación (`limit`, `offset`), `db.insert` (estricto), `db.upsert`, `db.delete`, y `db.transaction(() => { ... })` (`BEGIN IMMEDIATE` + `SAVEPOINT` anidados, rollback automático ante `Err` o `?`).
+- **Live SSE (`GET /_aether/events`):** toda escritura confirmada notifica en tiempo real a los suscriptores `on_live [Model1, Model2] { ... }` en Web y Mobile; las transacciones revertidas nunca emiten eventos.
 - **RPC hardened:** `POST /_aether/rpc/<Service>/<method>` con validación tipada de argumentos (`400`), `405` para métodos no-POST, límite de body 1 MiB (`413`), `application/json` (`415`), Bearer HMAC-SHA256 (`401`/`403`) y `PRAGMA busy_timeout = 5000`.
 
 ### Interop del Mundo Real (`env`, `net`, `json`, `extern fn`)
@@ -124,8 +129,8 @@ view HomePage() uses [ui, net] {
 
 ---
 
-## 3. Roadmap hacia v0.6 – v1.0
+## 3. Roadmap hacia v0.7 – v1.0
 
-1. **Consultas relacionales avanzadas:** operadores de comparación (`>`, `<`, `LIKE`), `order_by`, `limit`/`offset`, índices compuestos declarados en `model` y relaciones/foreign keys verificadas.
-2. **Real-Time & Live Queries:** suscripciones reactivas vía SSE/WebSockets y actualizaciones optimistas declarativas (`optimistic`).
-3. **Tooling de Agentes:** servidor MCP nativo (`aether mcp`), edición por símbolo (`aether edit --symbol`), `aether fmt` y empaquetado `.vsix` oficial de la extensión VS Code.
+1. **Relaciones y migraciones avanzadas:** foreign keys declarativas (`@ref(Model)`), `JOIN`/preload tipado y migraciones versionadas.
+2. **UI Optimista y WebSockets bidireccionales:** bloques `optimistic { ... }` con rollback visual automático y canales de presencia en tiempo real.
+3. **Distribución & Ecosistema:** empaquetado `.vsix` oficial de la extensión VS Code, instalador multiplataforma y compilación a WebAssembly / Edge workers.

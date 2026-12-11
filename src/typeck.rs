@@ -355,6 +355,13 @@ impl TypeChecker {
             self.current_fn_ret = prev_ret;
         }
 
+        for hook in &view.on_live {
+            let prev_ret = self.current_fn_ret.take();
+            let mut l_env = env.clone();
+            self.check_block(&hook.body, &mut l_env);
+            self.current_fn_ret = prev_ret;
+        }
+
         for m in &view.methods {
             self.check_fn(m, &env);
         }
@@ -1511,20 +1518,65 @@ impl TypeChecker {
                 if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
                     for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(1) {
                         let Some(fname) = &arg.name else { continue };
-                        let Some(field) = model.fields.iter().find(|f| f.name == *fname) else {
+                        if matches!(fname.as_str(), "order_by" | "limit" | "offset")
+                            && !model.fields.iter().any(|f| f.name == *fname)
+                        {
+                            if fname == "order_by" {
+                                self.expect_type(
+                                    &Ty::Str,
+                                    actual,
+                                    arg.value.span,
+                                    &format!("'order_by' option of 'db.{}'", method),
+                                );
+                            } else {
+                                self.expect_type(
+                                    &Ty::Int,
+                                    actual,
+                                    arg.value.span,
+                                    &format!("'{}' option of 'db.{}'", fname, method),
+                                );
+                            }
+                            continue;
+                        }
+                        let (base_name, op) =
+                            crate::checker::parse_db_filter_key(fname, &model.fields);
+                        let Some(field) = model.fields.iter().find(|f| f.name == base_name) else {
                             continue;
                         };
                         let expected = self.resolve_type(&field.ty);
-                        // An `Option<T>` column can be filtered by a plain `T` or by `none`.
-                        let accepts_inner =
-                            matches!(&expected, Ty::Option(inner) if is_compatible(inner, actual));
-                        if !accepts_inner {
-                            self.expect_type(
-                                &expected,
-                                actual,
-                                arg.value.span,
-                                &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
-                            );
+                        match op {
+                            crate::checker::DbFilterOp::Contains => {
+                                self.expect_type(
+                                    &Ty::Str,
+                                    actual,
+                                    arg.value.span,
+                                    &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                );
+                            }
+                            crate::checker::DbFilterOp::In => {
+                                let elem_ty = match &expected {
+                                    Ty::Option(inner) => (**inner).clone(),
+                                    other => other.clone(),
+                                };
+                                self.expect_type(
+                                    &Ty::List(Box::new(elem_ty)),
+                                    actual,
+                                    arg.value.span,
+                                    &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                );
+                            }
+                            _ => {
+                                // An `Option<T>` column can be filtered by a plain `T` or by `none`.
+                                let accepts_inner = matches!(&expected, Ty::Option(inner) if is_compatible(inner, actual));
+                                if !accepts_inner {
+                                    self.expect_type(
+                                        &expected,
+                                        actual,
+                                        arg.value.span,
+                                        &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                    );
+                                }
+                            }
                         }
                     }
                 }

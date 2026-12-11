@@ -161,7 +161,67 @@ pub fn is_custom_effect(eff: &str) -> bool {
     })
 }
 
-/// Field types usable as `db.where` / `db.first` / `db.count` equality filters.
+/// Filter operators supported on `db.where` / `db.first` / `db.count`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbFilterOp {
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Contains,
+    In,
+}
+
+impl DbFilterOp {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            DbFilterOp::Eq => "",
+            DbFilterOp::Ne => "_ne",
+            DbFilterOp::Gt => "_gt",
+            DbFilterOp::Gte => "_gte",
+            DbFilterOp::Lt => "_lt",
+            DbFilterOp::Lte => "_lte",
+            DbFilterOp::Contains => "_contains",
+            DbFilterOp::In => "_in",
+        }
+    }
+}
+
+/// Split a `db.where`/`db.first`/`db.count` named filter into `(field_name, op)`.
+/// Exact model field names always take precedence over suffix operators.
+pub fn parse_db_filter_key<'a>(key: &'a str, fields: &[ModelField]) -> (&'a str, DbFilterOp) {
+    if fields.iter().any(|f| f.name == key) {
+        return (key, DbFilterOp::Eq);
+    }
+    for (suffix, op) in [
+        ("_contains", DbFilterOp::Contains),
+        ("_gte", DbFilterOp::Gte),
+        ("_lte", DbFilterOp::Lte),
+        ("_gt", DbFilterOp::Gt),
+        ("_lt", DbFilterOp::Lt),
+        ("_ne", DbFilterOp::Ne),
+        ("_in", DbFilterOp::In),
+    ] {
+        if let Some(stem) = key.strip_suffix(suffix) {
+            if !stem.is_empty() {
+                return (stem, op);
+            }
+        }
+    }
+    (key, DbFilterOp::Eq)
+}
+
+pub fn unwrap_option_type(ty: &TypeExpr) -> &TypeExpr {
+    if ty.name == "Option" {
+        ty.args.first().unwrap_or(ty)
+    } else {
+        ty
+    }
+}
+
+/// Field types usable as `db.where` / `db.first` / `db.count` filters, indexes, and ordering.
 fn is_scalar_filter_type(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>) -> bool {
     let base = if ty.name == "Option" {
         match ty.args.first() {
@@ -602,6 +662,24 @@ impl<'a> Checker<'a> {
                 ));
             }
             self.check_type(&field.ty);
+            if (field.indexed || field.unique) && !is_scalar_filter_type(&field.ty, &self.enums) {
+                let attr = if field.unique { "@unique" } else { "@index" };
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0118",
+                        "type",
+                        format!(
+                            "Cannot apply '{}' to non-scalar field '{}.{}' of type '{}'",
+                            attr,
+                            model.name,
+                            field.name,
+                            field.ty.display()
+                        ),
+                        field.name_span,
+                    )
+                    .with_hint("Database indexes support String, Id, Int, Float, Bool, unit enums, and Option of those."),
+                );
+            }
             if let Some(c) = &field.constraint {
                 let mut scope = HashSet::new();
                 scope.insert(field.name.clone());
@@ -834,6 +912,51 @@ impl<'a> Checker<'a> {
         if let Some(on_mount) = &view.on_mount {
             self.check_block(
                 on_mount,
+                &mut scope.clone(),
+                ContextKind::View,
+                &state_names,
+                &mut view_used_effects,
+            );
+        }
+
+        for hook in &view.on_live {
+            if hook.models.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0022",
+                        "syntax",
+                        "'on_live' must subscribe to at least one model",
+                        hook.span,
+                    )
+                    .with_hint("Write: on_live [ModelName] { ... }"),
+                );
+            }
+            for (mname, mspan) in &hook.models {
+                if !self.models.contains_key(mname) {
+                    let candidates: Vec<String> = self.models.keys().cloned().collect();
+                    let mut diag = Diagnostic::error(
+                        "E0116",
+                        "semantic",
+                        format!("Unknown model '{}' in 'on_live'", mname),
+                        *mspan,
+                    );
+                    if let Some(best) = closest_match(mname, &candidates) {
+                        diag = diag
+                            .with_hint(format!("Did you mean model '{}'?", best))
+                            .with_fix(format!("Replace with '{}'", best), *mspan, best);
+                    } else {
+                        diag = diag.with_hint(
+                            "Models listed in 'on_live [...]' must match a declared 'model'.",
+                        );
+                    }
+                    self.diagnostics.push(diag);
+                }
+            }
+            view_used_effects
+                .entry("net".to_string())
+                .or_insert(hook.span);
+            self.check_block(
+                &hook.body,
                 &mut scope.clone(),
                 ContextKind::View,
                 &state_names,
@@ -3192,28 +3315,109 @@ impl<'a> Checker<'a> {
                         self.diagnostics.push(Diagnostic::error(
                             "E0102",
                             "type",
-                            format!("'{}' filter '{}' is given more than once", api, fname),
+                            format!("'{}' option '{}' is given more than once", api, fname),
                             fspan,
                         ));
                     }
                     let Some(model) = &model else { continue };
-                    match model.fields.iter().find(|f| f.name == *fname) {
+                    // Query modifiers: order_by, limit, offset
+                    if matches!(fname.as_str(), "order_by" | "limit" | "offset")
+                        && !model.fields.iter().any(|f| f.name == *fname)
+                    {
+                        if method == "count" {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0102",
+                                    "type",
+                                    format!("'{}' does not support query option '{}'", api, fname),
+                                    fspan,
+                                )
+                                .with_hint("Use 'order_by', 'limit', and 'offset' with 'db.where' (or 'order_by' with 'db.first')."),
+                            );
+                            continue;
+                        }
+                        if method == "first" && matches!(fname.as_str(), "limit" | "offset") {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0102",
+                                    "type",
+                                    format!("'db.first' does not support '{}' (it always returns at most 1 row)", fname),
+                                    fspan,
+                                )
+                                .with_hint("Use 'db.where' with 'limit' / 'offset' for paginated lists."),
+                            );
+                            continue;
+                        }
+                        if fname == "order_by" {
+                            if let ExprKind::Str(raw_ord) = &arg.value.kind {
+                                let col = raw_ord.strip_prefix('-').unwrap_or(raw_ord);
+                                match model.fields.iter().find(|f| f.name == col) {
+                                    None => {
+                                        let names: Vec<String> =
+                                            model.fields.iter().map(|f| f.name.clone()).collect();
+                                        let mut diag = Diagnostic::error(
+                                            "E0117",
+                                            "type",
+                                            format!("Model '{}' has no field '{}' for 'order_by'", model.name, col),
+                                            arg.value.span,
+                                        );
+                                        if let Some(best) = closest_match(col, &names) {
+                                            let prefix = if raw_ord.starts_with('-') { "-" } else { "" };
+                                            let repl = format!("\"{}{}\"", prefix, best);
+                                            diag = diag
+                                                .with_hint(format!("Did you mean 'order_by: {}'?", repl))
+                                                .with_fix(format!("Replace with {}", repl), arg.value.span, repl);
+                                        } else {
+                                            diag = diag.with_hint(format!(
+                                                "Fields on '{}': {} (prefix with '-' for descending).",
+                                                model.name,
+                                                names.join(", ")
+                                            ));
+                                        }
+                                        self.diagnostics.push(diag);
+                                    }
+                                    Some(f) if !is_scalar_filter_type(&f.ty, &self.enums) => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E0118",
+                                                "type",
+                                                format!(
+                                                    "Cannot order by non-scalar field '{}.{}' of type '{}'",
+                                                    model.name,
+                                                    col,
+                                                    f.ty.display()
+                                                ),
+                                                arg.value.span,
+                                            )
+                                            .with_hint("order_by supports String, Id, Int, Float, Bool, unit enums, and Option of those."),
+                                        );
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let (base_field, op) = parse_db_filter_key(fname, &model.fields);
+                    match model.fields.iter().find(|f| f.name == base_field) {
                         None => {
                             let names: Vec<String> =
                                 model.fields.iter().map(|f| f.name.clone()).collect();
                             let mut diag = Diagnostic::error(
                                 "E0117",
                                 "type",
-                                format!("Model '{}' has no field '{}' to filter on", model.name, fname),
+                                format!("Model '{}' has no field '{}' to filter on", model.name, base_field),
                                 fspan,
                             );
-                            if let Some(best) = closest_match(fname, &names) {
+                            if let Some(best) = closest_match(base_field, &names) {
+                                let repl = format!("{}{}", best, op.suffix());
                                 diag = diag
-                                    .with_hint(format!("Did you mean field '{}'?", best))
-                                    .with_fix(format!("Replace with '{}'", best), fspan, best);
+                                    .with_hint(format!("Did you mean '{}'?", repl))
+                                    .with_fix(format!("Replace with '{}'", repl), fspan, repl);
                             } else {
                                 diag = diag.with_hint(format!(
-                                    "Fields on '{}': {}.",
+                                    "Fields on '{}': {}. Supported suffixes: _gt, _gte, _lt, _lte, _ne, _contains, _in.",
                                     model.name,
                                     names.join(", ")
                                 ));
@@ -3229,13 +3433,54 @@ impl<'a> Checker<'a> {
                                         format!(
                                             "Cannot filter on non-scalar field '{}.{}' of type '{}'",
                                             model.name,
-                                            fname,
+                                            base_field,
                                             f.ty.display()
                                         ),
                                         fspan,
                                     )
                                     .with_hint("Filters support String, Id, Int, Float, Bool, unit enums and Option of those. Load with 'db.all' and '.filter(...)' for complex fields."),
                                 );
+                            } else {
+                                let base_ty = unwrap_option_type(&f.ty);
+                                match op {
+                                    DbFilterOp::Contains => {
+                                        if !matches!(base_ty.name.as_str(), "String" | "Id") {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E0118",
+                                                    "type",
+                                                    format!(
+                                                        "Operator '_contains' on '{}.{}' requires a String field, got '{}'",
+                                                        model.name,
+                                                        base_field,
+                                                        f.ty.display()
+                                                    ),
+                                                    fspan,
+                                                )
+                                                .with_hint("Use '_contains' only on String or Option<String> fields."),
+                                            );
+                                        }
+                                    }
+                                    DbFilterOp::Gt | DbFilterOp::Gte | DbFilterOp::Lt | DbFilterOp::Lte => {
+                                        if base_ty.name == "Bool" {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E0118",
+                                                    "type",
+                                                    format!(
+                                                        "Ordered comparison '{}' cannot be used on Bool field '{}.{}'",
+                                                        op.suffix(),
+                                                        model.name,
+                                                        base_field
+                                                    ),
+                                                    fspan,
+                                                )
+                                                .with_hint("Ordered comparisons (_gt, _gte, _lt, _lte) require Int, Float, or String fields."),
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     }

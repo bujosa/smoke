@@ -43,7 +43,11 @@
       "patterns": [
         {
           "name": "keyword.declaration.aether",
-          "match": "\\b(import|from|as|extern|model|enum|service|view|route|test|fn|let|mut|state|derived|on_mount|render|theme)\\b"
+          "match": "\\b(import|from|as|extern|model|enum|service|view|route|test|fn|let|mut|state|derived|on_mount|on_live|render|theme)\\b"
+        },
+        {
+          "name": "storage.modifier.attribute.aether",
+          "match": "@(index|unique)\\b"
         },
         {
           "name": "keyword.control.aether",
@@ -95,7 +99,7 @@
     },
     "operators": {
       "patterns": [
-        { "name": "keyword.operator.aether", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\?" }
+        { "name": "keyword.operator.aether", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|\\?" }
       ]
     }
   }

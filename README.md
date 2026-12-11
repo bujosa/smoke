@@ -6,7 +6,7 @@
 
 *`.ae` modules → Backend HTTP + RPC + SQLite + Auth (Node/Bun) · Reactive Web App (DOM) · Mobile App (React Native / Expo)*
 
-[![Version](https://img.shields.io/badge/version-0.5.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
+[![Version](https://img.shields.io/badge/version-0.6.0-6366f1?style=flat-square)](https://github.com/bujosa/aether)
 [![Compiler](https://img.shields.io/badge/compiler-Rust-f97316?style=flat-square)](Cargo.toml)
 [![Targets](https://img.shields.io/badge/targets-Backend%20%7C%20Web%20%7C%20Mobile-10b981?style=flat-square)](src/codegen)
 [![Zero Deps](https://img.shields.io/badge/compiler%20deps-0%20crates-0ea5e9?style=flat-square)](Cargo.toml)
@@ -24,6 +24,9 @@ Modern full-stack development forces humans and AI agents to keep **4+ languages
 
 | Pillar | What Aether Gives You |
 |---|---|
+| **Real-Time Live SSE (`v0.6`)** | Declarative `on_live [Model1, Model2] { ... }` in any `view` subscribes to transaction-safe `GET /_aether/events` SSE streams (only committed writes emit; rolled-back transactions stay silent) with auto-reconnect and unmount cleanup on Web & Mobile. |
+| **Indexed & Rich SQL Queries (`v0.6`)** | Declarative `@index` and `@unique` model field attributes plus statically typed `_gt`, `_gte`, `_lt`, `_lte`, `_ne`, `_contains`, `_in`, `order_by`, `limit`, and `offset` compiled to parameterized SQLite and JSON parity. |
+| **AI-Native MCP + Formatter + Full LSP (`v0.6`)** | Zero-dep `aether mcp` stdio server (8 structured tools including `aether_symbol`), canonical `aether fmt [--write|--check]`, and LSP `completion`, `documentSymbol`, and `formatting` wired into `editors/vscode/`. |
 | **Relational SQLite + ACID Tx (`v0.5`)** | One SQLite table per `model` with schema evolution, parameterized `db.where`/`db.first`/`db.count`, ACID `db.transaction` (rollback on `Err` or `?`), strict `db.insert`/`db.upsert`, and validated RPC decoders. |
 | **External Interop (`v0.5`)** | Server `env.get`/`env.require`, typed HTTP `net.get`/`net.post` (+ `net.mock` in tests), `json.encode`/`json.decode`, and effect-tracked `extern fn ... from "./mod.mjs"` FFI across Server/Web/Mobile. |
 | **LSP, VS Code, HMR & Scaffolder (`v0.5`)** | Zero-dep `aether lsp` + `editors/vscode/` extension, live file-watching `aether dev` with SSE HMR + error overlay + `.env`, `aether new`, plus `Link`, `Textarea`, `Spinner`, layout tokens (`E0137`), and module aliases (`import ... as` / `import { ... }`). |
@@ -117,12 +120,14 @@ route "/" -> TodoApp
 | `aether spec` | Prints the compact ~1,000-token 1-page AI-agent reference | `<1ms` |
 | `aether check <file> [--json]` | Checks syntax, types, effects, and boundaries with `suggested_fixes` | `~1ms` |
 | `aether fix <file> [--json]` | Deterministically applies compiler auto-fixes in-place | `~2ms` |
+| `aether fmt <file> [--write\|--check]` | Canonical 2-space comment-preserving formatter | `<1ms` |
 | `aether outline <file> [--json]` | Emits a token-compact map of models, RPC paths, views, and effects | `~1ms` |
 | `aether test <file> [--json]` | Runs inline `test` blocks with isolated DB per test | `~1ms` |
 | `aether build <file> --target all --out dist` | Compiles Backend + Web + Mobile bundles | `~2ms` |
 | `aether dev <file> --port 3123` | Live-reloading full-stack dev server (watcher + `.env` + SSE HMR) | `<50ms` |
 | `aether new <name> [--template ...]` | Scaffolds `fullstack`, `api`, or `minimal` project with `aether.json` | `<10ms` |
-| `aether lsp` | Zero-dependency Language Server Protocol over stdio (`editors/vscode/`) | `<2ms` |
+| `aether lsp` | Zero-dep LSP over stdio (diagnostics, hover, definition, completion, outline, format) | `<2ms` |
+| `aether mcp` | Zero-dep Model Context Protocol stdio server (8 structured AI-agent tools) | `<2ms` |
 
 ---
 
@@ -132,7 +137,7 @@ route "/" -> TodoApp
 # 1. Build the compiler (pure Rust stdlib — builds in ~1s)
 cargo build --release
 
-# 2. Run the compiler test suite (64 Rust tests)
+# 2. Run the compiler test suite (78 Rust tests)
 cargo test
 
 # 3. Check, test, and run the included full-stack apps (Todo + Store)

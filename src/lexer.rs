@@ -14,6 +14,7 @@ pub enum TokenKind {
     State,
     Derived,
     OnMount,
+    OnLive,
     Render,
     Let,
     Mut,
@@ -54,6 +55,7 @@ pub enum TokenKind {
     Arrow,    // ->
     FatArrow, // =>
     Question, // ?
+    At,       // @
 
     // Operators
     Plus,
@@ -61,7 +63,9 @@ pub enum TokenKind {
     Minus,
     MinusEq,
     Star,
+    StarEq,
     Slash,
+    SlashEq,
     Percent,
     Eq,
     EqEq,
@@ -298,6 +302,8 @@ impl<'a> Lexer<'a> {
             (b'.', Some(b'.')) => Some(TokenKind::DotDot),
             (b'+', Some(b'=')) => Some(TokenKind::PlusEq),
             (b'-', Some(b'=')) => Some(TokenKind::MinusEq),
+            (b'*', Some(b'=')) => Some(TokenKind::StarEq),
+            (b'/', Some(b'=')) => Some(TokenKind::SlashEq),
             _ => None,
         };
         if let Some(kind) = two {
@@ -323,6 +329,7 @@ impl<'a> Lexer<'a> {
             b';' => Some(TokenKind::Semi),
             b'.' => Some(TokenKind::Dot),
             b'?' => Some(TokenKind::Question),
+            b'@' => Some(TokenKind::At),
             b'+' => Some(TokenKind::Plus),
             b'-' => Some(TokenKind::Minus),
             b'*' => Some(TokenKind::Star),
@@ -465,6 +472,7 @@ impl<'a> Lexer<'a> {
             "state" => TokenKind::State,
             "derived" => TokenKind::Derived,
             "on_mount" => TokenKind::OnMount,
+            "on_live" => TokenKind::OnLive,
             "render" => TokenKind::Render,
             "let" => TokenKind::Let,
             "mut" => TokenKind::Mut,

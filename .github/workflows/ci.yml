@@ -26,6 +26,8 @@ jobs:
           ./target/release/aether test apps/todo.ae
           ./target/release/aether check apps/shop.ae --json
           ./target/release/aether test apps/shop.ae
+          ./target/release/aether fmt examples/tasks.ae >/dev/null
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/aether mcp | grep -q aether_symbol
           ./target/release/aether build apps/todo.ae --target all --out dist-todo
           node --check dist-todo/server/server.mjs
           node --check dist-todo/web/app.js

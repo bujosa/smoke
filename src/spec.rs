@@ -1,11 +1,11 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r#"# Aether (.ae) v0.5 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r#"# Aether (.ae) v0.6 — AI-Agent Quick Reference
 
 Aether compiles modular `.ae` files into:
-- Backend HTTP + Typed RPC Server (Node/Bun, relational per-model SQLite WAL + auto schema evolution + ACID transactions + validated RPC decoders + HMAC-SHA256 Bearer auth)
-- Reactive Web App (HTML/CSS/JS with keyed VDOM, stateful components, SPA History router, localStorage, motion engine)
-- Mobile App (React Native / Expo `App.tsx` with top-level stateful components & stack router)
+- Backend HTTP + Typed RPC + Live SSE Server (Node/Bun, relational per-model SQLite WAL + `@index`/`@unique` + auto schema evolution + ACID transactions + rich parameterized queries + `/_aether/events` SSE + HMAC-SHA256 Bearer auth)
+- Reactive Web App (HTML/CSS/JS with keyed VDOM, stateful components, `on_live` SSE reactivity, SPA History router, localStorage, motion engine)
+- Mobile App (React Native / Expo `App.tsx` with top-level stateful components, `on_live` hooks & stack router)
 
 ## Core Rules (Read First)
 1. Use `let` (immutable) and `let mut` (mutable) — NEVER `const` or `var` (`E0112` on immutable reassignment).
@@ -28,17 +28,17 @@ Aether compiles modular `.ae` files into:
 ## Top-Level Declarations
 - `import "./models.ae"` (glob), `import "./models.ae" as m` (`m.Product`, `m.Svc.method()`), `import { Product, Cart as C } from "./models.ae"` (selective; `E0040` cycle, `E0041` missing, `E0042` unknown export, `E0045` alias collision).
 - `enum Name { UnitA, PayloadB(Type) }` — `Name.values()` lists unit variants.
-- `model Name { id: String; field: Type [where expr] [= default] }` — models persisted with `db.*` must declare `id: String` (`E0116`); RPC arguments are decoded and `where`-validated automatically.
-- `fn name(a: Type) -> RetType [uses [...]] [requires expr] { ... }` — supports named arguments in any order.
+- `model Name { id: String; @index @unique field: Type [where expr] [= default] }` — models persisted with `db.*` must declare `id: String` (`E0116`); `@index` / `@unique` emit SQLite indexes automatically; RPC arguments are decoded and `where`-validated automatically.
+- `fn name(a: Type) -> RetType [uses [...]] [requires expr] { ... }` — supports named arguments in any order and compound assignments (`+=`, `-=`, `*=`, `/=`).
 - `extern fn name(a: Type) -> RetType from "./mod.mjs" uses [server.x | client.x | shared.x]` — effect-tracked JS/TS FFI (always awaited; `E0308` mixed realms, `E0043` unsafe path).
 - `service Name { fn method(...) -> RetType uses [...] [requires expr] { ... } }` — auto-exposed at `POST /_aether/rpc/Name/method` (GET returns `405`).
-- `view Name(prop: Type, on_act: Action) uses [ui] { state ...; derived ...; on_mount { ... }; fn ...; render { ... Slot() ... } }` — any view may hold local state and accept children via `Slot()`.
+- `view Name(prop: Type, on_act: Action) uses [ui, net] { state ...; derived ...; on_mount { ... }; on_live [Model1, Model2] { ... }; fn ...; render { ... Slot() ... } }` — any view may hold local state, subscribe to real-time DB model commits via `on_live [...]`, and accept children via `Slot()`.
 - `route "/" -> Home` / `route "/product/:id" -> ProductPage` — dynamic `:param` validated against view params (`E0132`).
 - `test "description" { assert cond }` — isolated `:memory:` SQLite, cleared auth, and strict `net.mock` per test.
 
 ## Backend `db`, `env`, `net`, `json` & `auth` APIs
 - **Relational SQLite `db`** (`db.read` / `db.write`, one table per model + auto `ALTER TABLE ADD COLUMN`):
-  - Read (`db.read`): `db.all("M")`, `db.find("M", id) -> Option<M>`, `db.where("M", field: val, ...) -> List<M>`, `db.first("M", field: val, ...) -> Option<M>`, `db.count("M" [, field: val]) -> Int` (`E0117`–`E0119` static filter checks).
+  - Read (`db.read`): `db.all("M")`, `db.find("M", id) -> Option<M>`, `db.where("M", field: val, field_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int) -> List<M>`, `db.first("M", field: val, order_by: ...) -> Option<M>`, `db.count("M" [, field: val, ...]) -> Int` (`E0117`–`E0119` static filter & `order_by` checks).
   - Write (`db.write`): `db.insert("M", rec)` (strict on duplicate id), `db.upsert("M", rec)`, `db.update("M", id, rec)`, `db.delete("M", id) -> Bool`.
   - ACID Transaction (`db.write`): `db.transaction(() => { ... ok(v) }) -> Result<T, E>` (`BEGIN IMMEDIATE`, nested `SAVEPOINT`s, rolls back on `err(...)` or `?`; callback must return `Result` `E0405` and be synchronous `E0306`).
 - **Env (`uses [env]`, server-only):** `env.get(key) -> Option<String>`, `env.require(key) -> Result<String, String>`, `env.set(key, val)` (test-only `E0307`).
@@ -54,13 +54,15 @@ Aether compiles modular `.ae` files into:
 - Controls: `Input`, `Textarea(value: bind s, rows, max_length, placeholder, label, on_submit)`, `Select`, `Button`, `Checkbox`
 - Client helpers (`uses [ui]` / `uses [storage.local]`): `ui.navigate`, `ui.back`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get`, `storage.set`, `storage.remove`
 
-## CLI Workflow
+## CLI & Agent Tooling Workflow
 1. `aether new <name> [--template fullstack|api|minimal]` — Scaffold ready-to-run project with `aether.json` & `AGENTS.md`
 2. `aether check app.ae --json`   — Multi-file check with exact spans & `suggested_fixes`
 3. `aether fix app.ae --json`     — Multi-file deterministic auto-fix
-4. `aether outline app.ae --json` — Compact cross-file symbol/RPC map
-5. `aether test app.ae --json`    — Inline tests on isolated `:memory:` SQLite
-6. `aether dev app.ae --port 3000`— Live file watcher + `.env` + SSE browser hot-reload & error overlay
-7. `aether lsp`                   — Stdio Language Server Protocol (for VS Code / Cursor / Zed)
-8. `aether build app.ae --target all --out dist` — Emit Backend + Web + Mobile
+4. `aether fmt app.ae [--write|--check]` — Canonical 2-space comment-preserving formatter
+5. `aether outline app.ae --json` — Compact cross-file symbol/RPC map
+6. `aether test app.ae --json`    — Inline tests on isolated `:memory:` SQLite
+7. `aether dev app.ae --port 3000`— Live file watcher + `.env` + SSE browser hot-reload & error overlay
+8. `aether lsp`                   — Stdio Language Server Protocol (diagnostics, hover, definition, completion, documentSymbol, formatting, quickfix)
+9. `aether mcp`                   — Stdio Model Context Protocol server exposing 8 structured AI-agent tools
+10. `aether build app.ae --target all --out dist` — Emit Backend + Web + Mobile
 "#;

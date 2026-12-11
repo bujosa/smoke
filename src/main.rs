@@ -7,8 +7,10 @@ use aether::{analyze_file, codegen::{build_program_with_files, test_runner, Buil
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
+use aether::fmt::format_file;
 use aether::json::Json;
 use aether::lsp::run_lsp_stdio;
+use aether::mcp::run_mcp_stdio;
 use aether::outline::{build_outline_json_with_map, render_outline_human_with_map};
 use aether::scaffold::{scaffold_project, ProjectTemplate};
 use aether::spec::AETHER_AGENT_SPEC;
@@ -35,9 +37,11 @@ fn main() {
         "test" => cmd_test(rest),
         "dev" => cmd_dev(rest),
         "new" => cmd_new(rest),
+        "fmt" => cmd_fmt(rest),
         "lsp" => run_lsp_stdio(),
+        "mcp" => run_mcp_stdio(),
         "--version" | "-v" => {
-            println!("aether 0.5.0");
+            println!("aether 0.6.0");
             0
         }
         other => {
@@ -51,19 +55,21 @@ fn main() {
 
 fn print_help() {
     println!(
-        r#"Aether Compiler v0.5.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
+        r#"Aether Compiler v0.6.0 — AI-Agent-First Full-Stack Language (Backend, Web, Mobile)
 
 USAGE:
   aether spec                                                 Print compact 1-page AI-agent language reference
   aether check   <file.ae> [--json]                           Check syntax, types, effects & server/client boundaries
   aether fix     <file.ae> [--json]                           Auto-apply deterministic compiler fixes in-place
+  aether fmt     <file.ae> [--write] [--check]                Format .ae source canonically (2-space, comment-preserving)
   aether outline <file.ae> [--json]                           Print compact semantic map (models, RPCs, views, effects)
   aether build   <file.ae> [--target all|web|server|mobile] [--out dist] [--json]
                                                               Compile to Backend (Node/Bun), Web (DOM), Mobile (React Native)
   aether test    <file.ae> [--json]                           Run inline 'test' blocks
   aether dev     <file.ae> [--port 3000]                      Live-reloading full-stack dev server (watch + SSE HMR)
   aether new     <name> [--template fullstack|api|minimal]    Scaffold a new Aether project
-  aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors"#
+  aether lsp                                                  Start Language Server Protocol (stdio) for VS Code / editors
+  aether mcp                                                  Start Model Context Protocol (MCP) server (stdio) for AI agents"#
     );
 }
 
@@ -374,6 +380,41 @@ fn cmd_new(args: &[String]) -> i32 {
             println!("  aether test app.ae");
             println!("  aether dev app.ae --port 3000");
             0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+fn cmd_fmt(args: &[String]) -> i32 {
+    let Some(file_path) = first_positional(args) else {
+        eprintln!("Usage: aether fmt <file.ae> [--write|-w] [--check]");
+        return 1;
+    };
+    let write = has_flag(args, "--write") || has_flag(args, "-w");
+    let check = has_flag(args, "--check");
+    match format_file(std::path::Path::new(&file_path), write && !check) {
+        Ok(res) => {
+            if check {
+                if res.changed {
+                    eprintln!("Needs formatting: {}", file_path);
+                    1
+                } else {
+                    0
+                }
+            } else if write {
+                if res.changed {
+                    println!("Formatted '{}'.", file_path);
+                } else {
+                    println!("Already formatted: '{}'.", file_path);
+                }
+                0
+            } else {
+                print!("{}", res.formatted);
+                0
+            }
         }
         Err(e) => {
             eprintln!("{}", e);

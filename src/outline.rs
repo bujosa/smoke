@@ -41,6 +41,8 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                         Json::obj(vec![
                             ("name", Json::s(&f.name)),
                             ("type", Json::s(f.ty.display())),
+                            ("indexed", Json::Bool(f.indexed)),
+                            ("unique", Json::Bool(f.unique)),
                             ("has_constraint", Json::Bool(f.constraint.is_some())),
                             ("has_default", Json::Bool(f.default.is_some())),
                         ])
@@ -147,6 +149,15 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                     ),
                     ("states", Json::Arr(states)),
                     ("derived", Json::Arr(deriveds)),
+                    (
+                        "on_live",
+                        Json::Arr(
+                            v.on_live
+                                .iter()
+                                .flat_map(|h| h.models.iter().map(|(m, _)| Json::s(m)))
+                                .collect(),
+                        ),
+                    ),
                     ("actions", Json::Arr(methods)),
                 ]));
             }

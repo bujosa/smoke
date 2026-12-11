@@ -107,6 +107,8 @@ pub struct ModelField {
     pub ty: TypeExpr,
     pub constraint: Option<Expr>,
     pub default: Option<Expr>,
+    pub indexed: bool,
+    pub unique: bool,
     pub span: Span,
 }
 
@@ -115,6 +117,13 @@ pub struct ServiceDecl {
     pub name: String,
     pub name_span: Span,
     pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveHook {
+    pub models: Vec<(String, Span)>,
+    pub body: Block,
     pub span: Span,
 }
 
@@ -129,6 +138,7 @@ pub struct ViewDecl {
     pub states: Vec<StateDecl>,
     pub deriveds: Vec<DerivedDecl>,
     pub on_mount: Option<Block>,
+    pub on_live: Vec<LiveHook>,
     pub methods: Vec<FnDecl>,
     pub render: Vec<UiNode>,
     pub span: Span,
