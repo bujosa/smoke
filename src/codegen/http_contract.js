@@ -1,17 +1,29 @@
 // Shared by the Node/Bun server and the web-standard Edge handler.
 function __ae_parseScalar(raw, kind, name) {
   if (raw == null) throw new Error(`missing required parameter '${name}'`);
-  const s = String(raw);
+  const s = typeof raw === "string" ? raw : String(raw);
   if (kind === "Int") {
-    const n = Number(s);
-    if (!/^-?\d+$/.test(s.trim()) || !Number.isSafeInteger(n)) {
+    let start = 0;
+    let end = s.length;
+    while (start < end && s.charCodeAt(start) <= 32) start++;
+    while (end > start && s.charCodeAt(end - 1) <= 32) end--;
+    let i = start;
+    if (i < end && s.charCodeAt(i) === 45) i++;
+    if (i >= end) throw new Error(`parameter '${name}' must be a safe integer`);
+    for (; i < end; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 48 || c > 57) throw new Error(`parameter '${name}' must be a safe integer`);
+    }
+    const n = Number(start === 0 && end === s.length ? s : s.slice(start, end));
+    if (!Number.isSafeInteger(n)) {
       throw new Error(`parameter '${name}' must be a safe integer`);
     }
     return n;
   }
   if (kind === "Float") {
-    const n = Number(s);
-    if (!s.trim() || !Number.isFinite(n)) throw new Error(`parameter '${name}' must be a number`);
+    const trimmed = s.trim();
+    const n = Number(trimmed);
+    if (!trimmed || !Number.isFinite(n)) throw new Error(`parameter '${name}' must be a number`);
     return n;
   }
   if (kind === "Bool") {

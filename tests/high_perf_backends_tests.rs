@@ -400,3 +400,190 @@ service Catalog {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn c_backend_serves_persistent_sqlite_crud_rest_api() {
+    let api_src = r#"
+model Item {
+  id: String
+  name: String
+  price: Float
+  active: Bool
+}
+
+service Inventory {
+  @post "/items"
+  fn create(id: String, name: String, price: Float) -> Result<Item, String> uses [db.write] {
+    if name.trim().is_empty() {
+      return err("Name cannot be empty")
+    }
+    let rec = Item(id: id, name: name.trim(), price: price, active: true)
+    return ok(db.upsert("Item", rec))
+  }
+
+  @get "/items"
+  fn list() -> List<Item> uses [db.read] {
+    return db.all("Item")
+  }
+
+  @get "/items/:id"
+  fn get(id: String) -> Result<Item, String> uses [db.read] {
+    return db.find("Item", id).ok_or("Item not found")
+  }
+
+  @get "/count"
+  fn count() -> Int uses [db.read] {
+    return db.count("Item")
+  }
+
+  @delete "/items/:id"
+  fn remove(id: String) -> Bool uses [db.write] {
+    return db.delete("Item", id)
+  }
+}
+"#;
+    let res = analyze("inventory.oki", api_src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let dir = temp_dir("c-sqlite");
+    let db_path = dir.join("inventory.db");
+    let arts = build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::C,
+        &dir,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+    assert!(dir.join("c/main.c").is_file());
+    if arts.len() < 2 {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let bin = dir.join("c/main");
+    let port = 24400 + (std::process::id() % 1000);
+
+    // Run 1: create, validate, list, get, 404, count, delete
+    let mut child1 = Command::new(&bin)
+        .env("PORT", port.to_string())
+        .env("ORKALIO_HOST", "127.0.0.1")
+        .env("ORKALIO_DB_PATH", &db_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe1 = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            r#"
+const base = "http://127.0.0.1:{port}";
+async function waitUp() {{
+  for (let i = 0; i < 80; i++) {{
+    try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) return await r.json(); }} catch {{}}
+    await new Promise(r => setTimeout(r, 20));
+  }}
+  throw new Error("C SQLite server timeout");
+}}
+const h = await waitUp();
+if (!h.ok || h.runtime !== "orkalio-native-c11" || h.db !== "sqlite") throw new Error(JSON.stringify(h));
+
+// Validation error -> 400
+const bad = await fetch(base + "/items", {{
+  method: "POST",
+  headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "bad", name: "   ", price: 1.0 }})
+}});
+if (bad.status !== 400) throw new Error("expected 400, got " + bad.status);
+
+// Create two items
+const r1 = await fetch(base + "/items", {{
+  method: "POST",
+  headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "k1", name: "  Espresso  ", price: 4.5 }})
+}});
+if (r1.status !== 200) throw new Error("create k1 failed: " + r1.status);
+const it1 = await r1.json();
+if (it1.id !== "k1" || it1.name !== "Espresso" || it1.price !== 4.5 || it1.active !== true) {{
+  throw new Error("unexpected k1: " + JSON.stringify(it1));
+}}
+
+await fetch(base + "/items", {{
+  method: "POST",
+  headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "k2", name: "Matcha", price: 6.25 }})
+}});
+
+const all = await (await fetch(base + "/items")).json();
+if (all.length !== 2 || all[0].id !== "k1" || all[1].id !== "k2") throw new Error("list: " + JSON.stringify(all));
+
+const one = await (await fetch(base + "/items/k2")).json();
+if (one.name !== "Matcha") throw new Error("get k2: " + JSON.stringify(one));
+
+const miss = await fetch(base + "/items/nope");
+if (miss.status !== 404) throw new Error("expected 404, got " + miss.status);
+
+const del = await (await fetch(base + "/items/k2", {{ method: "DELETE" }})).json();
+if (del !== true) throw new Error("expected delete=true");
+
+const cnt = await (await fetch(base + "/count")).json();
+if (cnt !== 1) throw new Error("expected count=1, got " + cnt);
+console.log("C_SQLITE_PHASE1_OK");
+"#
+        ))
+        .output()
+        .unwrap();
+
+    let _ = child1.kill();
+    let _ = child1.wait();
+    assert!(
+        probe1.status.success(),
+        "C SQLite phase 1 failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&probe1.stdout),
+        String::from_utf8_lossy(&probe1.stderr)
+    );
+    assert!(String::from_utf8_lossy(&probe1.stdout).contains("C_SQLITE_PHASE1_OK"));
+
+    // Run 2: restart binary against the SAME SQLite file and verify persistence
+    let mut child2 = Command::new(&bin)
+        .env("PORT", (port + 1).to_string())
+        .env("ORKALIO_HOST", "127.0.0.1")
+        .env("ORKALIO_DB_PATH", &db_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe2 = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            r#"
+const base = "http://127.0.0.1:{}";
+for (let i = 0; i < 80; i++) {{
+  try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) break; }} catch {{}}
+  await new Promise(r => setTimeout(r, 20));
+}}
+const all = await (await fetch(base + "/items")).json();
+if (all.length !== 1 || all[0].id !== "k1" || all[0].name !== "Espresso") {{
+  throw new Error("persistence failed: " + JSON.stringify(all));
+}}
+console.log("C_SQLITE_PERSIST_OK");
+"#,
+            port + 1
+        ))
+        .output()
+        .unwrap();
+
+    let _ = child2.kill();
+    let _ = child2.wait();
+    assert!(
+        probe2.status.success(),
+        "C SQLite persistence failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&probe2.stdout),
+        String::from_utf8_lossy(&probe2.stderr)
+    );
+    assert!(String::from_utf8_lossy(&probe2.stdout).contains("C_SQLITE_PERSIST_OK"));
+    let _ = fs::remove_dir_all(&dir);
+}

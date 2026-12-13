@@ -3337,21 +3337,36 @@ if (__useBunNative) {
     const body = useGzip ? __aeNodeZlib.gzipSync(Buffer.from(jsonStr, "utf8"), { level: 6 }) : jsonStr;
     const dur = Math.max(0, performance.now() - reqHrStart);
     __aeRecordMetric(method, pathname, status, dur);
-    const hdrs = {
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "DENY",
-      "Referrer-Policy": "strict-origin-when-cross-origin",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    };
-    if (useGzip) {
-      hdrs["Content-Encoding"] = "gzip";
-      hdrs["Vary"] = "Accept-Encoding";
+    let hdrs;
+    if (!useGzip && !extraHdrs && !__aeOrigins) {
+      hdrs = {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "X-Request-Id": reqId,
+        "Server-Timing": `app;dur=${dur.toFixed(2)}`,
+      };
+    } else {
+      hdrs = {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      };
+      if (useGzip) {
+        hdrs["Content-Encoding"] = "gzip";
+        hdrs["Vary"] = "Accept-Encoding";
+      }
+      if (extraHdrs) Object.assign(hdrs, extraHdrs);
+      __aeApplyMetaHeaders(hdrs, __aeOrigins ? webReq.headers.get("origin") : null, reqId, dur);
     }
-    if (extraHdrs) Object.assign(hdrs, extraHdrs);
-    __aeApplyMetaHeaders(hdrs, webReq.headers.get("origin"), reqId, dur);
     if (__aeLogJson) {
       const fwd = (webReq.headers.get("x-forwarded-for") || "").split(",")[0].trim();
       console.log(JSON.stringify({
@@ -3368,6 +3383,50 @@ if (__useBunNative) {
   };
   const __aeBunJson = (webReq, pathname, method, reqHrStart, reqId, status, payload, extraHdrs) =>
     __aeBunRawJson(webReq, pathname, method, reqHrStart, reqId, status, JSON.stringify(payload), extraHdrs);
+
+  const __aeBunFinishRoute = (webReq, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, result, genBefore) => {
+    const { status: outStatus, json: outJson } = __ae_httpResponseJson(r, result);
+    if (cacheKey && outStatus === 200) {
+      __aeMetrics.cacheMisses += 1;
+      __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
+      if (!extraHdrs) extraHdrs = {};
+      extraHdrs["X-Aether-Cache"] = "MISS";
+    }
+    return __aeBunRawJson(webReq, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
+  };
+  const __aeBunHandleErr = (webReq, pathname, method, reqHrStart, reqId, e) => {
+    if (e && e.statusCode === 413) return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, 413, { error: "Request payload exceeds 1 MiB limit" }, null);
+    if (e && (e.statusCode === 401 || e.statusCode === 403)) return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, e.statusCode, { error: e.message || "Unauthorized" }, null);
+    const failure = __ae_dataFailure(e);
+    if (failure) return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, failure.status, { error: failure.message }, null);
+    console.error("[aether] HTTP route error:", e);
+    return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, 500, { error: "Internal server error" }, null);
+  };
+  const __aeBunInvoke = (webReq, rawUrl, pathname, method, reqHrStart, reqId, r, params, reqUser, reqCtx, cacheKey, extraHdrs, rawBody, parsedJson) => {
+    let args;
+    try {
+      args = r.extract(params, r.usesQuery ? new URL(rawUrl) : null, rawBody, parsedJson);
+    } catch (e) {
+      return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, 400, { error: String((e && e.message) || e) }, null);
+    }
+    const genBefore = __aeDbWriteGen;
+    __aeMetrics.restCalls += 1;
+    const svc = __aetherServices[r.service];
+    try {
+      const out = __aeNeedsReqStore
+        ? __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args))
+        : svc[r.fnName](...args);
+      if (out && typeof out.then === "function") {
+        return out.then(
+          (val) => __aeBunFinishRoute(webReq, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, val, genBefore),
+          (e) => __aeBunHandleErr(webReq, pathname, method, reqHrStart, reqId, e)
+        );
+      }
+      return __aeBunFinishRoute(webReq, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, out, genBefore);
+    } catch (e) {
+      return __aeBunHandleErr(webReq, pathname, method, reqHrStart, reqId, e);
+    }
+  };
 
   const __bunSrv = Bun.serve({
     port: PORT,
@@ -3390,7 +3449,7 @@ if (__useBunNative) {
         if (bunServer.upgrade(webReq, { data: { channel: ch } })) return;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
-      // Direct native Bun fast path for declarative HTTP routes (zero EventEmitter/Promise wrapper)
+      // Direct native Bun fast path for declarative HTTP routes (zero EventEmitter/Promise/closure overhead)
       const method = webReq.method;
       if (pathname.charCodeAt(1) !== 95 && __aetherHttpRoutes.length > 0 && method !== "OPTIONS" && !__aeCloudSync.ready) {
         const matched = __ae_matchRoute(__ae_httpTable, pathname, method);
@@ -3442,46 +3501,6 @@ if (__useBunNative) {
                 : __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs);
             }
           }
-          const finishRoute = (result, genBefore) => {
-            const { status: outStatus, json: outJson } = __ae_httpResponseJson(r, result);
-            if (cacheKey && outStatus === 200) {
-              __aeMetrics.cacheMisses += 1;
-              __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
-              if (!extraHdrs) extraHdrs = {};
-              extraHdrs["X-Aether-Cache"] = "MISS";
-            }
-            return __aeBunRawJson(webReq, pathname, method, __reqHrStart, __reqId, outStatus, outJson, extraHdrs);
-          };
-          const handleErr = (e) => {
-            if (e && e.statusCode === 413) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 413, { error: "Request payload exceeds 1 MiB limit" }, null);
-            if (e && (e.statusCode === 401 || e.statusCode === 403)) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, e.statusCode, { error: e.message || "Unauthorized" }, null);
-            const failure = __ae_dataFailure(e);
-            if (failure) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, failure.status, { error: failure.message }, null);
-            console.error("[aether] HTTP route error:", e);
-            return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 500, { error: "Internal server error" }, null);
-          };
-          const invoke = (rawBody, parsedJson) => {
-            let args;
-            try {
-              args = r.extract(matched.params, r.usesQuery ? new URL(rawUrl) : null, rawBody, parsedJson);
-            } catch (e) {
-              return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 400, { error: String((e && e.message) || e) }, null);
-            }
-            const genBefore = __aeDbWriteGen;
-            __aeMetrics.restCalls += 1;
-            const svc = __aetherServices[r.service];
-            try {
-              const out = __aeNeedsReqStore
-                ? __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args))
-                : svc[r.fnName](...args);
-              if (out && typeof out.then === "function") {
-                return out.then((val) => finishRoute(val, genBefore), handleErr);
-              }
-              return finishRoute(out, genBefore);
-            } catch (e) {
-              return handleErr(e);
-            }
-          };
           if (method === "POST" || method === "PUT" || method === "PATCH") {
             return webReq.arrayBuffer().then((ab) => {
               if (ab.byteLength > MAX_BODY_BYTES) {
@@ -3494,10 +3513,10 @@ if (__useBunNative) {
                   return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 400, { error: "Invalid JSON body" }, null);
                 }
               }
-              return invoke(rawBody, parsedJson);
-            }, handleErr);
+              return __aeBunInvoke(webReq, rawUrl, pathname, method, __reqHrStart, __reqId, r, matched.params, reqUser, reqCtx, cacheKey, extraHdrs, rawBody, parsedJson);
+            }, (e) => __aeBunHandleErr(webReq, pathname, method, __reqHrStart, __reqId, e));
           }
-          return invoke("", undefined);
+          return __aeBunInvoke(webReq, rawUrl, pathname, method, __reqHrStart, __reqId, r, matched.params, reqUser, reqCtx, cacheKey, extraHdrs, "", undefined);
         } else if (matched.allowedMethods.length > 0) {
           const __reqHrStart = performance.now();
           const __reqId = __aeNextReqId(webReq.headers.get("x-request-id"));
@@ -3603,7 +3622,148 @@ if (__useBunNative) {
     listen(_p, _host, cb) { if (cb) cb(); },
   };
 } else {
+  const __aeNodeSendDirect = (req, res, pathname, method, reqHrStart, reqId, status, jsonStr, extraHdrs) => {
+    const useGzip = jsonStr.length >= 1024 && __aeAcceptsGzip(req.headers["accept-encoding"]);
+    let body;
+    let byteLen;
+    if (useGzip) {
+      body = __aeNodeZlib.gzipSync(Buffer.from(jsonStr, "utf8"), { level: 6 });
+      byteLen = body.length;
+    } else {
+      body = jsonStr;
+      byteLen = Buffer.byteLength(jsonStr);
+    }
+    const dur = Math.max(0, performance.now() - reqHrStart);
+    __aeRecordMetric(method, pathname, status, dur);
+    let headers;
+    if (!useGzip && !extraHdrs && !__aeOrigins) {
+      headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(byteLen),
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "X-Request-Id": reqId,
+        "Server-Timing": `app;dur=${dur.toFixed(2)}`,
+      };
+    } else {
+      headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(byteLen),
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      };
+      if (useGzip) {
+        headers["Content-Encoding"] = "gzip";
+        headers["Vary"] = "Accept-Encoding";
+      }
+      if (extraHdrs) Object.assign(headers, extraHdrs);
+      __aeApplyMetaHeaders(headers, req.headers.origin, reqId, dur);
+    }
+    res.writeHead(status, headers);
+    res.end(body);
+  };
+  const __aeNodeFinish = (req, res, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, result, genBefore) => {
+    const { status: outStatus, json: outJson } = __ae_httpResponseJson(r, result);
+    if (cacheKey && outStatus === 200) {
+      __aeMetrics.cacheMisses += 1;
+      __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
+      if (!extraHdrs) extraHdrs = {};
+      extraHdrs["X-Aether-Cache"] = "MISS";
+    }
+    __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
+  };
+  const __aeNodeErr = (req, res, pathname, method, reqHrStart, reqId, e) => {
+    if (e && e.statusCode === 413) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 413, '{"error":"Request payload exceeds 1 MiB limit"}', null); return; }
+    if (e && (e.statusCode === 401 || e.statusCode === 403)) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, e.statusCode, JSON.stringify({ error: e.message || "Unauthorized" }), null); return; }
+    const failure = __ae_dataFailure(e);
+    if (failure) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, failure.status, JSON.stringify({ error: failure.message }), null); return; }
+    console.error("[aether] HTTP route error:", e);
+    __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 500, '{"error":"Internal server error"}', null);
+  };
+
   server = __aeNodeHttp.createServer((req, res) => {
+    // Synchronous zero-Promise fast path for GET/DELETE/HEAD REST routes
+    const method = req.method || "GET";
+    if (!__aeCloudSync.ready && !__aeLogJson && __aetherHttpRoutes.length > 0 && (method === "GET" || method === "DELETE" || method === "HEAD")) {
+      const rawUrl = req.url || "/";
+      if (rawUrl.charCodeAt(1) !== 95) {
+        const qIdx = rawUrl.indexOf("?");
+        const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+        const search = qIdx === -1 ? "" : rawUrl.slice(qIdx);
+        if (!__aeOrigins || __aeOriginAllowed(req.headers.origin)) {
+          const matched = __ae_matchRoute(__ae_httpTable, pathname, method);
+          if (matched.route) {
+            const r = matched.route;
+            const reqHrStart = performance.now();
+            const reqId = __aeNextReqId(req.headers["x-request-id"]);
+            const reqUser = (__aeNeedsReqStore || r.auth) ? extractBearerUser(req) : null;
+            if (r.auth === "user" || r.auth === "admin") {
+              if (!reqUser) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 401, '{"error":"No autorizado: token ausente o inválido"}', null); return; }
+              if (r.auth === "admin" && reqUser.role !== "admin") { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 403, '{"error":"Acceso denegado: se requiere rol admin"}', null); return; }
+            }
+            const reqCtx = (r.rateLimit > 0 || __aeNeedsReqStore) ? __ae_reqCtx(req, pathname) : null;
+            let extraHdrs = null;
+            if (r.rateLimit > 0) {
+              const rl = __ae_checkRateLimit(`${reqCtx.ip}:http:${r.method}:${r.path}`, r.rateLimit);
+              if (rl.headers) extraHdrs = Object.assign({}, rl.headers);
+              if (!rl.ok) {
+                __aeMetrics.rateLimited += 1;
+                __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 429, '{"error":"Too Many Requests"}', extraHdrs);
+                return;
+              }
+            }
+            const cacheKey = r.cacheTtl > 0 && method === "GET"
+              ? `http:${pathname}${search}:${reqUser ? reqUser.id + ":" + reqUser.role : "anon"}`
+              : null;
+            if (cacheKey) {
+              const hit = __ae_cacheGet(cacheKey);
+              if (hit) {
+                __aeMetrics.cacheHits += 1;
+                __aeMetrics.restCalls += 1;
+                if (!extraHdrs) extraHdrs = {};
+                extraHdrs["X-Aether-Cache"] = "HIT";
+                __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, hit.status, typeof hit.payload === "string" ? hit.payload : JSON.stringify(hit.payload), extraHdrs);
+                return;
+              }
+            }
+            let args;
+            try {
+              args = r.extract(matched.params, r.usesQuery ? new URL(pathname + search, "http://localhost") : null, "", undefined);
+            } catch (e) {
+              __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 400, JSON.stringify({ error: String((e && e.message) || e) }), null);
+              return;
+            }
+            const genBefore = __aeDbWriteGen;
+            __aeMetrics.restCalls += 1;
+            const svc = __aetherServices[r.service];
+            try {
+              const out = __aeNeedsReqStore
+                ? __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args))
+                : svc[r.fnName](...args);
+              if (out && typeof out.then === "function") {
+                out.then(
+                  (val) => __aeNodeFinish(req, res, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, val, genBefore),
+                  (e) => __aeNodeErr(req, res, pathname, method, reqHrStart, reqId, e)
+                );
+              } else {
+                __aeNodeFinish(req, res, pathname, method, reqHrStart, reqId, r, cacheKey, extraHdrs, out, genBefore);
+              }
+            } catch (e) {
+              __aeNodeErr(req, res, pathname, method, reqHrStart, reqId, e);
+            }
+            return;
+          }
+        }
+      }
+    }
     __aeHandleHttp(req, res).catch(() => {
       if (!res.headersSent) sendJson(res, 500, {error: "Internal server error"});
       else res.end();

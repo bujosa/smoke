@@ -3,9 +3,11 @@
 //! Features:
 //! - Linear per-request bump arena allocator (`AeArena`): 1-cycle reset, zero GC pauses.
 //! - Auto-vectorizable SIMD loops (`restrict`, `-O3`, NEON/AVX2 on host CPU).
+//! - Zero-header `dlopen` SQLite WAL persistence (`uses [db.read, db.write]`) with prepared statements
+//!   and thread-safe mutex locking (`db.save`, `db.get`, `db.all`, `db.delete`, `db.count`, `db.exists`).
 //! - Multi-threaded POSIX HTTP/1.1 keep-alive server (`pthreads`, `TCP_NODELAY`, `SO_REUSEPORT`)
 //!   with compiled JSON writers for `service` programs (`@get`/`@post`/`@put`/`@patch`/`@delete`).
-//! - Standalone ~35 KB CLI binaries for pure `fn main()` console/compute programs.
+//! - Standalone ~35-50 KB binaries for pure `fn main()` console/compute programs and REST/SQLite APIs.
 
 use super::console;
 use crate::ast::{
@@ -18,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const C_LIMIT: &str = "C backend supports pure console programs and stateless HTTP services with Int, Float, Bool, String, List<Int>/List<Float>, model, loops, and JSON. Use --target server or --target console for full runtime features.";
+const C_LIMIT: &str = "C backend supports pure console programs and HTTP/SQLite services with Int, Float, Bool, String, List, Option, Result, model, db.read/db.write, loops, and JSON. Use --target server or --target console for full runtime features.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CTy {
@@ -29,10 +31,27 @@ enum CTy {
     Void,
     ListInt,
     ListFloat,
+    ListModel(String),
     Model(String),
+    Option(Box<CTy>),
+    Result(Box<CTy>),
 }
 
 impl CTy {
+    fn tag_suffix(&self) -> Result<String, &'static str> {
+        match self {
+            CTy::Int => Ok("I64".into()),
+            CTy::Float => Ok("F64".into()),
+            CTy::Bool => Ok("Bool".into()),
+            CTy::Str => Ok("Str".into()),
+            CTy::ListInt => Ok("ListI64".into()),
+            CTy::ListFloat => Ok("ListF64".into()),
+            CTy::ListModel(m) => Ok(format!("ListM_{m}")),
+            CTy::Model(m) => Ok(format!("M_{m}")),
+            _ => Err(C_LIMIT),
+        }
+    }
+
     fn c_type(&self) -> String {
         match self {
             CTy::Int => "int64_t".into(),
@@ -42,7 +61,10 @@ impl CTy {
             CTy::Void => "void".into(),
             CTy::ListInt => "AeListI64".into(),
             CTy::ListFloat => "AeListF64".into(),
+            CTy::ListModel(m) => format!("AeListM_{m}"),
             CTy::Model(n) => format!("M_{n}"),
+            CTy::Option(inner) => format!("AeOpt_{}", inner.tag_suffix().unwrap_or_default()),
+            CTy::Result(inner) => format!("AeRes_{}", inner.tag_suffix().unwrap_or_default()),
         }
     }
 }
@@ -57,8 +79,19 @@ fn map_c_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<CTy, &'s
         "List" => match t.args.first().map(|e| e.name.as_str()) {
             Some("Int") => Ok(CTy::ListInt),
             Some("Float") => Ok(CTy::ListFloat),
+            Some(name) if models.contains_key(name) => Ok(CTy::ListModel(name.to_string())),
             _ => Err(C_LIMIT),
         },
+        "Option" => {
+            let inner = map_c_ty(t.args.first().ok_or(C_LIMIT)?, models)?;
+            let _ = inner.tag_suffix()?;
+            Ok(CTy::Option(Box::new(inner)))
+        }
+        "Result" => {
+            let ok_ty = map_c_ty(t.args.first().ok_or(C_LIMIT)?, models)?;
+            let _ = ok_ty.tag_suffix()?;
+            Ok(CTy::Result(Box::new(ok_ty)))
+        }
         name if models.contains_key(name) => Ok(CTy::Model(name.to_string())),
         _ => Err(C_LIMIT),
     }
@@ -86,6 +119,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     let mut model_order: Vec<&ModelDecl> = Vec::new();
     let mut services: Vec<&ServiceDecl> = Vec::new();
     let mut has_http = false;
+    let mut uses_db = false;
 
     for item in &program.items {
         match item {
@@ -95,7 +129,9 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             }
             Item::Service(s) => {
                 if s.methods.iter().any(|m| {
-                    !m.uses.is_empty()
+                    !m.uses
+                        .iter()
+                        .all(|u| matches!(u.name.as_str(), "db.read" | "db.write"))
                         || !m.requires.is_empty()
                         || !m.ensures.is_empty()
                         || !m.type_params.is_empty()
@@ -104,6 +140,12 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 }) {
                     return Err(C_LIMIT);
                 }
+                if s.methods
+                    .iter()
+                    .any(|m| m.uses.iter().any(|u| u.name.starts_with("db.")))
+                {
+                    uses_db = true;
+                }
                 if s.methods.iter().any(|m| m.http_route.is_some()) {
                     has_http = true;
                 }
@@ -111,13 +153,24 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             }
             Item::Fn(f)
                 if f.extern_from.is_none()
-                    && f.uses.is_empty()
+                    && f.uses
+                        .iter()
+                        .all(|u| matches!(u.name.as_str(), "db.read" | "db.write"))
                     && f.requires.is_empty()
                     && f.ensures.is_empty()
-                    && f.type_params.is_empty() => {}
+                    && f.type_params.is_empty() =>
+            {
+                if f.uses.iter().any(|u| u.name.starts_with("db.")) {
+                    uses_db = true;
+                }
+            }
             Item::Test(_) | Item::Import(_) | Item::Const(_) => {}
             _ => return Err(C_LIMIT),
         }
+    }
+
+    if uses_db && !cfg!(unix) {
+        return Err(C_LIMIT);
     }
 
     let is_console_mode = console::entry(program).is_some() && !has_http;
@@ -126,7 +179,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     }
 
     let mut functions: HashMap<String, (String, CTy)> = HashMap::new();
-    let mut fn_list: Vec<(String, &FnDecl)> = Vec::new();
+    let mut fn_list: Vec<(String, &FnDecl, CTy)> = Vec::new();
     let mut fn_counter = 0usize;
 
     for item in &program.items {
@@ -137,8 +190,8 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             };
             let cname = format!("ae_f{fn_counter}");
             fn_counter += 1;
-            functions.insert(f.name.clone(), (cname.clone(), ret));
-            fn_list.push((cname, f));
+            functions.insert(f.name.clone(), (cname.clone(), ret.clone()));
+            fn_list.push((cname, f, ret));
         }
     }
 
@@ -171,18 +224,39 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     let mut out = String::new();
     out.push_str(C_PRELUDE);
 
-    // Emit model structs & compiled arena JSON writers
+    // Emit model structs, typed containers (List/Option/Result), & compiled arena JSON writers
     for m in &model_order {
         out.push_str("typedef struct {\n");
         for f in &m.fields {
             let ft = map_c_ty(&f.ty, &models)?;
             out.push_str(&format!("  {} f_{};\n", ft.c_type(), f.name));
         }
-        out.push_str(&format!("}} M_{};\n", m.name));
+        let mn = &m.name;
+        out.push_str(&format!("}} M_{mn};\n"));
+        out.push_str(&format!(
+            "typedef struct {{ M_{mn} *data; size_t len; size_t cap; }} AeListM_{mn};\n"
+        ));
+        out.push_str(&format!(
+            "typedef struct {{ bool some; M_{mn} val; }} AeOpt_M_{mn};\n"
+        ));
+        out.push_str(&format!(
+            "typedef struct {{ bool ok; M_{mn} val; const char *err; }} AeRes_M_{mn};\n"
+        ));
+        out.push_str(&format!(
+            "typedef struct {{ bool some; AeListM_{mn} val; }} AeOpt_ListM_{mn};\n"
+        ));
+        out.push_str(&format!(
+            "typedef struct {{ bool ok; AeListM_{mn} val; const char *err; }} AeRes_ListM_{mn};\n"
+        ));
+        out.push_str(&format!(
+            "static inline AeRes_M_{mn} ae_opt_to_res_M_{mn}(AeOpt_M_{mn} o, const char *err) {{ return o.some ? (AeRes_M_{mn}){{ true, o.val, NULL }} : (AeRes_M_{mn}){{ false, o.val, err }}; }}\n"
+        ));
+        out.push_str(&format!(
+            "static inline M_{mn} ae_opt_unwrap_M_{mn}(AeOpt_M_{mn} o, M_{mn} def) {{ return o.some ? o.val : def; }}\n"
+        ));
 
         out.push_str(&format!(
-            "static void ae_json_M_{}(AeStrBuf *b, M_{} v) {{\n  ae_sb_putc(b, '{{');\n",
-            m.name, m.name
+            "static void ae_json_M_{mn}(AeStrBuf *b, M_{mn} v) {{\n  ae_sb_putc(b, '{{');\n"
         ));
         for (i, f) in m.fields.iter().enumerate() {
             if i > 0 {
@@ -198,10 +272,19 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             out.push_str(&emit_c_json_write("b", &format!("v.f_{}", f.name), &ft));
         }
         out.push_str("  ae_sb_putc(b, '}');\n}\n");
+        out.push_str(&format!(
+            "static void ae_json_list_M_{mn}(AeStrBuf *b, AeListM_{mn} xs) {{\n  ae_sb_putc(b, '[');\n  for (size_t i = 0; i < xs.len; ++i) {{ if (i) ae_sb_putc(b, ','); ae_json_M_{mn}(b, xs.data[i]); }}\n  ae_sb_putc(b, ']');\n}}\n"
+        ));
+    }
+
+    // Emit zero-header dlopen SQLite WAL engine + per-model prepared CRUD functions if uses [db.*]
+    if uses_db {
+        out.push_str(C_SQLITE_RUNTIME);
+        out.push_str(&emit_c_sqlite_models(&model_order, &models)?);
     }
 
     // Forward declarations so functions can call each other in any order
-    for (cname, f) in &fn_list {
+    for (cname, f, _) in &fn_list {
         out.push_str(&emit_c_sig(f, cname, &models)?);
         out.push_str(";\n");
     }
@@ -211,21 +294,23 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     }
 
     // Emit function bodies
-    for (cname, f) in &fn_list {
+    for (cname, f, ret) in &fn_list {
         let mut sc = CScope {
             functions: &functions,
             models: &models,
             locals: HashMap::new(),
             next_id: 0,
+            expected_ret: Some(ret.clone()),
         };
         out.push_str(&sc.emit_fn(f, cname, &consts)?);
     }
-    for (_, m, cname, _) in &svc_methods {
+    for (_, m, cname, ret) in &svc_methods {
         let mut sc = CScope {
             functions: &functions,
             models: &models,
             locals: HashMap::new(),
             next_id: 0,
+            expected_ret: Some(ret.clone()),
         };
         out.push_str(&sc.emit_fn(m, cname, &consts)?);
     }
@@ -235,12 +320,17 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         if !main.params.is_empty() || main.return_type.is_some() {
             return Err(C_LIMIT);
         }
+        let db_boot = if uses_db {
+            "  if (!ae_db_open()) { fprintf(stderr, \"SQLite init failed\\n\"); return 1; }\n  ae_db_init_all();\n"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "\nint main(void) {{\n  AeArena arena; ae_arena_init(&arena, 65536);\n  {}(&arena);\n  ae_arena_free(&arena);\n  return 0;\n}}\n",
+            "\nint main(void) {{\n{db_boot}  AeArena arena; ae_arena_init(&arena, 65536);\n  {}(&arena);\n  ae_arena_free(&arena);\n  return 0;\n}}\n",
             functions["main"].0
         ));
     } else {
-        out.push_str(&emit_c_http_server(&svc_methods, &models)?);
+        out.push_str(&emit_c_http_server(&svc_methods, &models, uses_db)?);
     }
 
     Ok(out)
@@ -271,14 +361,215 @@ fn emit_c_json_write(buf: &str, val: &str, ty: &CTy) -> String {
         CTy::Str => format!("  ae_sb_json_str({buf}, {val});\n"),
         CTy::ListInt => format!("  ae_sb_list_i64({buf}, {val});\n"),
         CTy::ListFloat => format!("  ae_sb_list_f64({buf}, {val});\n"),
+        CTy::ListModel(m) => format!("  ae_json_list_M_{m}({buf}, {val});\n"),
         CTy::Model(m) => format!("  ae_json_M_{m}({buf}, {val});\n"),
+        CTy::Option(inner) => format!(
+            "  if (({val}).some) {{\n{}  }} else {{ ae_sb_puts({buf}, \"null\", 4); }}\n",
+            emit_c_json_write(buf, &format!("({val}).val"), inner)
+        ),
+        CTy::Result(inner) => format!(
+            "  if (({val}).ok) {{\n{}  }} else {{ ae_sb_puts({buf}, \"{{\\\"error\\\":\", 9); ae_sb_json_str({buf}, ({val}).err ? ({val}).err : \"Error\"); ae_sb_putc({buf}, '}}'); }}\n",
+            emit_c_json_write(buf, &format!("({val}).val"), inner)
+        ),
         CTy::Void => format!("  ae_sb_puts({buf}, \"null\", 4);\n"),
     }
+}
+
+fn emit_c_sqlite_models(
+    model_order: &[&ModelDecl],
+    models: &HashMap<&str, &ModelDecl>,
+) -> Result<String, &'static str> {
+    let mut out = String::new();
+    let mut init_calls = String::new();
+
+    for m in model_order {
+        let Some(id_field) = m.fields.iter().find(|f| f.name == "id") else {
+            continue;
+        };
+        let id_ty = map_c_ty(&id_field.ty, models)?;
+        if !matches!(id_ty, CTy::Str | CTy::Int) {
+            continue;
+        }
+        let mut cols: Vec<(&str, CTy)> = Vec::new();
+        let mut scalar_ok = true;
+        for f in &m.fields {
+            let ft = map_c_ty(&f.ty, models)?;
+            if !matches!(ft, CTy::Int | CTy::Float | CTy::Bool | CTy::Str) {
+                scalar_ok = false;
+                break;
+            }
+            cols.push((f.name.as_str(), ft));
+        }
+        if !scalar_ok {
+            continue;
+        }
+
+        let mn = &m.name;
+        init_calls.push_str(&format!("  ae_db_init_M_{mn}();\n"));
+
+        // CREATE TABLE SQL
+        let mut ddl_cols = Vec::new();
+        let id_sql_type = if id_ty == CTy::Int { "INTEGER" } else { "TEXT" };
+        ddl_cols.push(format!("\\\"id\\\" {id_sql_type} PRIMARY KEY"));
+        ddl_cols.push("\\\"_seq\\\" INTEGER NOT NULL".to_string());
+        for (cname, cty) in &cols {
+            if *cname == "id" {
+                continue;
+            }
+            let stype = match cty {
+                CTy::Int | CTy::Bool => "INTEGER",
+                CTy::Float => "REAL",
+                CTy::Str => "TEXT",
+                _ => "TEXT",
+            };
+            ddl_cols.push(format!("\\\"{cname}\\\" {stype}"));
+        }
+        let create_sql = format!(
+            "CREATE TABLE IF NOT EXISTS \\\"{mn}\\\" ({})",
+            ddl_cols.join(", ")
+        );
+
+        // SELECT columns in exact model field order
+        let select_cols: Vec<String> = cols.iter().map(|(c, _)| format!("\\\"{c}\\\"")).collect();
+        let select_list = select_cols.join(", ");
+
+        // Prepared statement caches for hot GET and ALL
+        out.push_str(&format!(
+            "static sqlite3_stmt *ae_st_get_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_all_M_{mn} = NULL;\n"
+        ));
+
+        // Init table + sync max _seq
+        out.push_str(&format!(
+            "static void ae_db_init_M_{mn}(void) {{\n  ae_sqlite.exec(ae_db, \"{create_sql}\", NULL, NULL, NULL);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) {{ int64_t mx = ae_sqlite.column_int64(st, 0); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    ae_sqlite.finalize(st);\n  }}\n}}\n"
+        ));
+
+        // Row reader helper
+        out.push_str(&format!(
+            "static M_{mn} ae_db_read_M_{mn}(AeArena *__a, sqlite3_stmt *st) {{\n  M_{mn} r;\n  memset(&r, 0, sizeof(r));\n"
+        ));
+        for (i, (cname, cty)) in cols.iter().enumerate() {
+            match cty {
+                CTy::Int => {
+                    out.push_str(&format!("  r.f_{cname} = ae_sqlite.column_int64(st, {i});\n"))
+                }
+                CTy::Float => out.push_str(&format!(
+                    "  r.f_{cname} = ae_sqlite.column_double(st, {i});\n"
+                )),
+                CTy::Bool => out.push_str(&format!(
+                    "  r.f_{cname} = ae_sqlite.column_int64(st, {i}) != 0;\n"
+                )),
+                CTy::Str => out.push_str(&format!(
+                    "  {{ const unsigned char *t = ae_sqlite.column_text(st, {i}); r.f_{cname} = ae_arena_strdup(__a, t ? (const char*)t : \"\"); }}\n"
+                )),
+                _ => {}
+            }
+        }
+        out.push_str("  return r;\n}\n");
+
+        // SAVE / UPSERT
+        let mut ins_cols = vec!["\\\"id\\\"".to_string(), "\\\"_seq\\\"".to_string()];
+        let mut upd_sets = Vec::new();
+        for (cname, _) in &cols {
+            if *cname == "id" {
+                continue;
+            }
+            ins_cols.push(format!("\\\"{cname}\\\""));
+            upd_sets.push(format!("\\\"{cname}\\\"=excluded.\\\"{cname}\\\""));
+        }
+        let phs = vec!["?"; ins_cols.len()].join(", ");
+        let upsert_sql = if upd_sets.is_empty() {
+            format!(
+                "INSERT INTO \\\"{mn}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
+                ins_cols.join(", ")
+            )
+        } else {
+            format!(
+                "INSERT INTO \\\"{mn}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
+                ins_cols.join(", "),
+                upd_sets.join(", ")
+            )
+        };
+        out.push_str(&format!(
+            "static M_{mn} ae_db_save_M_{mn}(AeArena *__a, M_{mn} rec) {{\n  pthread_mutex_lock(&ae_db_mu);\n  int64_t seq = ++ae_db_seq;\n"
+        ));
+        if id_ty == CTy::Str {
+            out.push_str("  if (!rec.f_id || !*rec.f_id) { char tmp[40]; snprintf(tmp, sizeof(tmp), \"id-%lld\", (long long)seq); rec.f_id = ae_arena_strdup(__a, tmp); }\n");
+        }
+        out.push_str(&format!(
+            "  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"{upsert_sql}\", -1, &st, NULL) == 0 && st) {{\n"
+        ));
+        if id_ty == CTy::Int {
+            out.push_str("    ae_sqlite.bind_int64(st, 1, rec.f_id);\n");
+        } else {
+            out.push_str(
+                "    ae_sqlite.bind_text(st, 1, rec.f_id ? rec.f_id : \"\", -1, AE_SQLITE_TRANSIENT);\n",
+            );
+        }
+        out.push_str("    ae_sqlite.bind_int64(st, 2, seq);\n");
+        let mut bidx = 3usize;
+        for (cname, cty) in &cols {
+            if *cname == "id" {
+                continue;
+            }
+            match cty {
+                CTy::Int => out.push_str(&format!("    ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname});\n")),
+                CTy::Float => out.push_str(&format!("    ae_sqlite.bind_double(st, {bidx}, rec.f_{cname});\n")),
+                CTy::Bool => out.push_str(&format!("    ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname} ? 1 : 0);\n")),
+                CTy::Str => out.push_str(&format!("    ae_sqlite.bind_text(st, {bidx}, rec.f_{cname} ? rec.f_{cname} : \"\", -1, AE_SQLITE_TRANSIENT);\n")),
+                _ => {}
+            }
+            bidx += 1;
+        }
+        out.push_str(
+            "    ae_sqlite.step(st);\n    ae_sqlite.finalize(st);\n  }\n  pthread_mutex_unlock(&ae_db_mu);\n  return rec;\n}\n",
+        );
+
+        // GET by id (cached prepared statement!)
+        let id_c_arg = if id_ty == CTy::Int {
+            "int64_t id"
+        } else {
+            "const char *id"
+        };
+        let bind_id_1 = if id_ty == CTy::Int {
+            "ae_sqlite.bind_int64(st, 1, id);"
+        } else {
+            "ae_sqlite.bind_text(st, 1, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
+        };
+        out.push_str(&format!(
+            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
+        ));
+
+        // ALL rows ordered by _seq ASC (cached prepared statement!)
+        out.push_str(&format!(
+            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_all_M_{mn};\n  if (st) {{\n    while (ae_sqlite.step(st) == 100) {{\n      if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n      tmp[len++] = ae_db_read_M_{mn}(__a, st);\n    }}\n    ae_sqlite.reset(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
+        ));
+
+        // DELETE by id
+        out.push_str(&format!(
+            "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"DELETE FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ?\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ae_sqlite.step(st);\n    ok = ae_sqlite.changes(ae_db) > 0;\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
+        ));
+
+        // COUNT
+        out.push_str(&format!(
+            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
+        ));
+
+        // EXISTS
+        out.push_str(&format!(
+            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
+        ));
+    }
+
+    out.push_str(&format!(
+        "static void ae_db_init_all(void) {{\n{init_calls}}}\n"
+    ));
+    Ok(out)
 }
 
 fn emit_c_http_server(
     svc_methods: &[(&ServiceDecl, &FnDecl, String, CTy)],
     models: &HashMap<&str, &ModelDecl>,
+    uses_db: bool,
 ) -> Result<String, &'static str> {
     let mut dispatch = String::new();
     for (_, m, cname, ret_ty) in svc_methods {
@@ -339,21 +630,53 @@ fn emit_c_http_server(
             call_args.push(var);
         }
 
-        if *ret_ty == CTy::Void {
-            dispatch.push_str(&format!(
-                "    {cname}({});\n    ae_sb_puts(out, \"null\", 4);\n    return 200;\n  }}\n",
-                call_args.join(", ")
-            ));
-        } else {
-            dispatch.push_str(&format!(
-                "    {} __r = {cname}({});\n{}    return 200;\n  }}\n",
-                ret_ty.c_type(),
-                call_args.join(", "),
-                emit_c_json_write("out", "__r", ret_ty)
-            ));
+        match ret_ty {
+            CTy::Void => {
+                dispatch.push_str(&format!(
+                    "    {cname}({});\n    ae_sb_puts(out, \"null\", 4);\n    return 200;\n  }}\n",
+                    call_args.join(", ")
+                ));
+            }
+            CTy::Option(inner) => {
+                dispatch.push_str(&format!(
+                    "    {} __r = {cname}({});\n    if (__r.some) {{\n{}      return 200;\n    }}\n    ae_sb_puts(out, \"{{\\\"error\\\":\\\"Not found\\\"}}\", 21);\n    return 404;\n  }}\n",
+                    ret_ty.c_type(),
+                    call_args.join(", "),
+                    emit_c_json_write("out", "__r.val", inner)
+                ));
+            }
+            CTy::Result(inner) => {
+                dispatch.push_str(&format!(
+                    "    {} __r = {cname}({});\n    if (__r.ok) {{\n{}      return 200;\n    }}\n    ae_sb_puts(out, \"{{\\\"error\\\":\", 9);\n    ae_sb_json_str(out, __r.err ? __r.err : \"Request failed\");\n    ae_sb_putc(out, '}}');\n    return ae_err_status(__r.err);\n  }}\n",
+                    ret_ty.c_type(),
+                    call_args.join(", "),
+                    emit_c_json_write("out", "__r.val", inner)
+                ));
+            }
+            _ => {
+                dispatch.push_str(&format!(
+                    "    {} __r = {cname}({});\n{}    return 200;\n  }}\n",
+                    ret_ty.c_type(),
+                    call_args.join(", "),
+                    emit_c_json_write("out", "__r", ret_ty)
+                ));
+            }
         }
     }
-    Ok(C_HTTP_SERVER.replace("__C_DISPATCH__", &dispatch))
+    let db_init = if uses_db {
+        "  if (!ae_db_open()) { fprintf(stderr, \"[orkalio-native-c11] Failed to open SQLite\\n\"); return 1; }\n  ae_db_init_all();\n"
+    } else {
+        ""
+    };
+    let health_json = if uses_db {
+        "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\",\\\"db\\\":\\\"sqlite\\\"}"
+    } else {
+        "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\"}"
+    };
+    Ok(C_HTTP_SERVER
+        .replace("__C_DISPATCH__", &dispatch)
+        .replace("__C_DB_INIT__", db_init)
+        .replace("__C_HEALTH_JSON__", health_json))
 }
 
 fn emit_c_parse_scalar(var: &str, expr: &str, ty: &CTy) -> Result<String, &'static str> {
@@ -384,6 +707,7 @@ struct CScope<'a> {
     models: &'a HashMap<&'a str, &'a ModelDecl>,
     locals: HashMap<String, (String, CTy)>,
     next_id: usize,
+    expected_ret: Option<CTy>,
 }
 
 impl<'a> CScope<'a> {
@@ -524,7 +848,16 @@ impl<'a> CScope<'a> {
             }
             ExprKind::Bool(b) => Ok((if *b { "true" } else { "false" }.into(), CTy::Bool)),
             ExprKind::Str(s) => Ok((c_escape(s), CTy::Str)),
-            ExprKind::Ident(n) => self.locals.get(n.as_str()).cloned().ok_or(C_LIMIT),
+            ExprKind::Ident(n) => {
+                if n == "none" || n == "None" {
+                    if let Some(CTy::Option(inner)) = &self.expected_ret {
+                        let ot = CTy::Option(inner.clone());
+                        return Ok((format!("(({}){{ .some = false }})", ot.c_type()), ot));
+                    }
+                    return Err(C_LIMIT);
+                }
+                self.locals.get(n.as_str()).cloned().ok_or(C_LIMIT)
+            }
             ExprKind::List(items) => {
                 if items.is_empty() {
                     return Ok(("(AeListI64){NULL, 0, 0}".into(), CTy::ListInt));
@@ -661,6 +994,48 @@ impl<'a> CScope<'a> {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { object, field } = &callee.kind {
                     if let ExprKind::Ident(m) = &object.kind {
+                        if m == "db" {
+                            let model_name = match args.first().map(|a| &a.value.kind) {
+                                Some(ExprKind::Str(mn) | ExprKind::Ident(mn))
+                                    if self.models.contains_key(mn.as_str()) =>
+                                {
+                                    mn.clone()
+                                }
+                                _ => return Err(C_LIMIT),
+                            };
+                            return match field.as_str() {
+                                "save" | "insert" | "upsert" if args.len() == 2 => {
+                                    let (rec, _) = self.expr(&args[1].value)?;
+                                    Ok((
+                                        format!("ae_db_save_M_{model_name}(__a, {rec})"),
+                                        CTy::Model(model_name),
+                                    ))
+                                }
+                                "find" | "get" if args.len() == 2 => {
+                                    let (idv, _) = self.expr(&args[1].value)?;
+                                    Ok((
+                                        format!("ae_db_get_M_{model_name}(__a, {idv})"),
+                                        CTy::Option(Box::new(CTy::Model(model_name))),
+                                    ))
+                                }
+                                "all" if args.len() == 1 => Ok((
+                                    format!("ae_db_all_M_{model_name}(__a)"),
+                                    CTy::ListModel(model_name),
+                                )),
+                                "delete" if args.len() == 2 => {
+                                    let (idv, _) = self.expr(&args[1].value)?;
+                                    Ok((format!("ae_db_delete_M_{model_name}({idv})"), CTy::Bool))
+                                }
+                                "count" if args.len() == 1 => {
+                                    Ok((format!("ae_db_count_M_{model_name}()"), CTy::Int))
+                                }
+                                "exists" if args.len() == 2 => {
+                                    let (idv, _) = self.expr(&args[1].value)?;
+                                    Ok((format!("ae_db_exists_M_{model_name}({idv})"), CTy::Bool))
+                                }
+                                _ => Err(C_LIMIT),
+                            };
+                        }
                         if m == "math" {
                             let mut vals = Vec::new();
                             for a in args {
@@ -691,11 +1066,15 @@ impl<'a> CScope<'a> {
                     }
                     let (obj, ty) = self.expr(object)?;
                     return match (ty, field.as_str()) {
-                        (CTy::ListInt, "len") if args.is_empty() => {
+                        (CTy::ListInt | CTy::ListFloat | CTy::ListModel(_), "len")
+                            if args.is_empty() =>
+                        {
                             Ok((format!("((int64_t)({obj}).len)"), CTy::Int))
                         }
-                        (CTy::ListFloat, "len") if args.is_empty() => {
-                            Ok((format!("((int64_t)({obj}).len)"), CTy::Int))
+                        (CTy::ListInt | CTy::ListFloat | CTy::ListModel(_), "is_empty")
+                            if args.is_empty() =>
+                        {
+                            Ok((format!("(({obj}).len == 0)"), CTy::Bool))
                         }
                         (CTy::ListInt, "sum") if args.is_empty() => {
                             Ok((format!("ae_sum_i64(({obj}).data, ({obj}).len)"), CTy::Int))
@@ -705,6 +1084,31 @@ impl<'a> CScope<'a> {
                         }
                         (CTy::Str, "len") if args.is_empty() => {
                             Ok((format!("((int64_t)strlen({obj}))"), CTy::Int))
+                        }
+                        (CTy::Str, "trim") if args.is_empty() => {
+                            Ok((format!("ae_str_trim(__a, {obj})"), CTy::Str))
+                        }
+                        (CTy::Str, "is_empty") if args.is_empty() => {
+                            Ok((format!("(({obj})[0] == '\\0')"), CTy::Bool))
+                        }
+                        (CTy::Option(_), "is_some") if args.is_empty() => {
+                            Ok((format!("(({obj}).some)"), CTy::Bool))
+                        }
+                        (CTy::Option(_), "is_none") if args.is_empty() => {
+                            Ok((format!("(!({obj}).some)"), CTy::Bool))
+                        }
+                        (CTy::Option(inner), "ok_or") if args.len() == 1 => {
+                            let (msg, _) = self.expr(&args[0].value)?;
+                            let suf = inner.tag_suffix()?;
+                            Ok((
+                                format!("ae_opt_to_res_{suf}({obj}, {msg})"),
+                                CTy::Result(inner),
+                            ))
+                        }
+                        (CTy::Option(inner), "unwrap_or") if args.len() == 1 => {
+                            let (def, _) = self.expr(&args[0].value)?;
+                            let suf = inner.tag_suffix()?;
+                            Ok((format!("ae_opt_unwrap_{suf}({obj}, {def})"), *inner))
                         }
                         _ => Err(C_LIMIT),
                     };
@@ -731,6 +1135,8 @@ impl<'a> CScope<'a> {
                             given
                         } else if let Some(def) = &f.default {
                             self.expr(def)?.0
+                        } else if f.name == "id" && f.ty.name == "String" {
+                            "\"\"".to_string()
                         } else {
                             return Err(C_LIMIT);
                         };
@@ -745,6 +1151,36 @@ impl<'a> CScope<'a> {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.expr(&a.value)?);
+                }
+
+                if (n == "ok" || n == "Ok") && vals.len() == 1 {
+                    let (v, ty) = vals.into_iter().next().unwrap();
+                    let rt = CTy::Result(Box::new(ty));
+                    return Ok((
+                        format!(
+                            "(({}){{ .ok = true, .val = ({v}), .err = NULL }})",
+                            rt.c_type()
+                        ),
+                        rt,
+                    ));
+                }
+                if (n == "err" || n == "Err") && vals.len() == 1 {
+                    let (msg, _) = vals.into_iter().next().unwrap();
+                    if let Some(rt @ CTy::Result(_)) = &self.expected_ret {
+                        return Ok((
+                            format!("(({}){{ .ok = false, .err = ({msg}) }})", rt.c_type()),
+                            rt.clone(),
+                        ));
+                    }
+                    return Err(C_LIMIT);
+                }
+                if (n == "some" || n == "Some") && vals.len() == 1 {
+                    let (v, ty) = vals.into_iter().next().unwrap();
+                    let ot = CTy::Option(Box::new(ty));
+                    return Ok((
+                        format!("(({}){{ .some = true, .val = ({v}) }})", ot.c_type()),
+                        ot,
+                    ));
                 }
 
                 if n == "print" && vals.len() == 1 {
@@ -762,7 +1198,7 @@ impl<'a> CScope<'a> {
                 if n == "len" && vals.len() == 1 {
                     return match vals[0].1 {
                         CTy::Str => Ok((format!("((int64_t)strlen({}))", vals[0].0), CTy::Int)),
-                        CTy::ListInt | CTy::ListFloat => {
+                        CTy::ListInt | CTy::ListFloat | CTy::ListModel(_) => {
                             Ok((format!("((int64_t)({}).len)", vals[0].0), CTy::Int))
                         }
                         _ => Err(C_LIMIT),
@@ -815,7 +1251,7 @@ pub fn build_c(program: &Program, out_dir: &Path) -> Result<Vec<PathBuf>, String
         }
         cmd.arg(&c_path).arg("-o").arg(&bin_path).arg("-lm");
         if cfg!(unix) {
-            cmd.arg("-pthread");
+            cmd.arg("-pthread").arg("-ldl");
         }
         let output = cmd
             .output()
@@ -867,6 +1303,43 @@ static inline void *ae_arena_alloc(AeArena *a, size_t n) {
 
 typedef struct { int64_t *data; size_t len; size_t cap; } AeListI64;
 typedef struct { double  *data; size_t len; size_t cap; } AeListF64;
+typedef struct { bool some; int64_t val; } AeOpt_I64;
+typedef struct { bool some; double  val; } AeOpt_F64;
+typedef struct { bool some; bool    val; } AeOpt_Bool;
+typedef struct { bool some; const char *val; } AeOpt_Str;
+typedef struct { bool ok; int64_t val; const char *err; } AeRes_I64;
+typedef struct { bool ok; double  val; const char *err; } AeRes_F64;
+typedef struct { bool ok; bool    val; const char *err; } AeRes_Bool;
+typedef struct { bool ok; const char *val; const char *err; } AeRes_Str;
+typedef struct { bool ok; AeListI64 val; const char *err; } AeRes_ListI64;
+typedef struct { bool ok; AeListF64 val; const char *err; } AeRes_ListF64;
+
+static inline AeRes_I64  ae_opt_to_res_I64(AeOpt_I64 o, const char *e)   { return o.some ? (AeRes_I64){true, o.val, NULL}  : (AeRes_I64){false, 0, e}; }
+static inline AeRes_F64  ae_opt_to_res_F64(AeOpt_F64 o, const char *e)   { return o.some ? (AeRes_F64){true, o.val, NULL}  : (AeRes_F64){false, 0.0, e}; }
+static inline AeRes_Bool ae_opt_to_res_Bool(AeOpt_Bool o, const char *e) { return o.some ? (AeRes_Bool){true, o.val, NULL} : (AeRes_Bool){false, false, e}; }
+static inline AeRes_Str  ae_opt_to_res_Str(AeOpt_Str o, const char *e)   { return o.some ? (AeRes_Str){true, o.val, NULL}  : (AeRes_Str){false, "", e}; }
+static inline int64_t     ae_opt_unwrap_I64(AeOpt_I64 o, int64_t d)       { return o.some ? o.val : d; }
+static inline double      ae_opt_unwrap_F64(AeOpt_F64 o, double d)        { return o.some ? o.val : d; }
+static inline bool        ae_opt_unwrap_Bool(AeOpt_Bool o, bool d)        { return o.some ? o.val : d; }
+static inline const char *ae_opt_unwrap_Str(AeOpt_Str o, const char *d)   { return o.some ? o.val : d; }
+
+static inline const char *ae_arena_strdup(AeArena *a, const char *s) {
+  if (!s) return "";
+  size_t n = strlen(s) + 1;
+  char *p = (char*)ae_arena_alloc(a, n);
+  memcpy(p, s, n);
+  return p;
+}
+static inline const char *ae_str_trim(AeArena *a, const char *s) {
+  if (!s) return "";
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+  size_t len = strlen(s);
+  while (len > 0 && (s[len-1] == ' ' || s[len-1] == '\t' || s[len-1] == '\r' || s[len-1] == '\n')) --len;
+  char *out = (char*)ae_arena_alloc(a, len + 1);
+  if (len) memcpy(out, s, len);
+  out[len] = '\0';
+  return out;
+}
 
 static inline AeListI64 ae_list_i64_from(AeArena *a, const int64_t *src, size_t n) {
   int64_t *p = (int64_t*)ae_arena_alloc(a, n * sizeof(int64_t));
@@ -974,6 +1447,101 @@ static inline void ae_sb_list_f64(AeStrBuf *b, AeListF64 xs) {
   for (size_t i = 0; i < xs.len; ++i) { if (i) ae_sb_putc(b, ','); ae_sb_f64(b, xs.data[i]); }
   ae_sb_putc(b, ']');
 }
+static inline int ae_err_status(const char *msg) {
+  if (!msg) return 400;
+  char low[256];
+  size_t i = 0;
+  for (; msg[i] && i + 1 < sizeof(low); ++i) {
+    char c = msg[i];
+    low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+  }
+  low[i] = '\0';
+  if (strstr(low, "not found") || strstr(low, "no encontrad")) return 404;
+  if (strstr(low, "unauthorized") || strstr(low, "no autorizado")) return 401;
+  if (strstr(low, "forbidden") || strstr(low, "denegado")) return 403;
+  return 400;
+}
+"#;
+
+const C_SQLITE_RUNTIME: &str = r#"
+#include <dlfcn.h>
+#include <pthread.h>
+#include <sys/stat.h>
+
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+typedef void (*ae_sqlite_destructor)(void*);
+#define AE_SQLITE_TRANSIENT ((ae_sqlite_destructor)-1)
+
+static struct {
+  int (*open)(const char*, sqlite3**);
+  int (*close)(sqlite3*);
+  int (*exec)(sqlite3*, const char*, int(*)(void*,int,char**,char**), void*, char**);
+  int (*prepare_v2)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
+  int (*step)(sqlite3_stmt*);
+  int (*reset)(sqlite3_stmt*);
+  int (*clear_bindings)(sqlite3_stmt*);
+  int (*finalize)(sqlite3_stmt*);
+  int (*bind_text)(sqlite3_stmt*, int, const char*, int, ae_sqlite_destructor);
+  int (*bind_int64)(sqlite3_stmt*, int, int64_t);
+  int (*bind_double)(sqlite3_stmt*, int, double);
+  const unsigned char *(*column_text)(sqlite3_stmt*, int);
+  int64_t (*column_int64)(sqlite3_stmt*, int);
+  double (*column_double)(sqlite3_stmt*, int);
+  int (*changes)(sqlite3*);
+} ae_sqlite;
+
+static sqlite3 *ae_db = NULL;
+static pthread_mutex_t ae_db_mu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t ae_db_seq = 0;
+
+#define AE_LOAD_SYM(h, dst, sym) do { \
+  void *_sym_p = dlsym((h), (sym)); \
+  if (!_sym_p) return false; \
+  memcpy(&(dst), &_sym_p, sizeof(dst)); \
+} while (0)
+
+static bool ae_db_open(void) {
+  if (ae_db) return true;
+  const char *libs[] = {
+    "/usr/lib/libsqlite3.dylib",
+    "libsqlite3.dylib",
+    "libsqlite3.so.0",
+    "libsqlite3.so",
+    NULL
+  };
+  void *h = NULL;
+  for (int i = 0; libs[i] && !h; ++i) h = dlopen(libs[i], RTLD_LAZY);
+  if (!h) return false;
+  AE_LOAD_SYM(h, ae_sqlite.open, "sqlite3_open");
+  AE_LOAD_SYM(h, ae_sqlite.close, "sqlite3_close");
+  AE_LOAD_SYM(h, ae_sqlite.exec, "sqlite3_exec");
+  AE_LOAD_SYM(h, ae_sqlite.prepare_v2, "sqlite3_prepare_v2");
+  AE_LOAD_SYM(h, ae_sqlite.step, "sqlite3_step");
+  AE_LOAD_SYM(h, ae_sqlite.reset, "sqlite3_reset");
+  AE_LOAD_SYM(h, ae_sqlite.clear_bindings, "sqlite3_clear_bindings");
+  AE_LOAD_SYM(h, ae_sqlite.finalize, "sqlite3_finalize");
+  AE_LOAD_SYM(h, ae_sqlite.bind_text, "sqlite3_bind_text");
+  AE_LOAD_SYM(h, ae_sqlite.bind_int64, "sqlite3_bind_int64");
+  AE_LOAD_SYM(h, ae_sqlite.bind_double, "sqlite3_bind_double");
+  AE_LOAD_SYM(h, ae_sqlite.column_text, "sqlite3_column_text");
+  AE_LOAD_SYM(h, ae_sqlite.column_int64, "sqlite3_column_int64");
+  AE_LOAD_SYM(h, ae_sqlite.column_double, "sqlite3_column_double");
+  AE_LOAD_SYM(h, ae_sqlite.changes, "sqlite3_changes");
+
+  const char *mem = getenv("AETHER_DB_MEMORY");
+  const char *dbp = getenv("ORKALIO_DB_PATH");
+  if (!dbp || !*dbp) dbp = getenv("AETHER_DB_PATH");
+  if (mem && strcmp(mem, "1") == 0) {
+    dbp = ":memory:";
+  } else if (!dbp || !*dbp) {
+    mkdir(".aether-data", 0755);
+    dbp = ".aether-data/orkalio-c.db";
+  }
+  if (ae_sqlite.open(dbp, &ae_db) != 0 || !ae_db) return false;
+  ae_sqlite.exec(ae_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+  return true;
+}
 "#;
 
 const C_HTTP_SERVER: &str = r#"
@@ -1077,7 +1645,7 @@ static int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const
   while (plen > 1 && raw_path[plen - 1] == '/') raw_path[--plen] = '\0';
   const char *path = raw_path;
   if (strcmp(path, "/_aether/health") == 0 || strcmp(path, "/_orkalio/health") == 0) {
-    const char *h = "{\"ok\":true,\"runtime\":\"orkalio-native-c11\"}";
+    const char *h = "__C_HEALTH_JSON__";
     ae_sb_puts(out, h, strlen(h));
     return 200;
   }
@@ -1167,7 +1735,7 @@ done:
 
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
-  const char *host = getenv("ORKALIO_HOST");
+__C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
   if (!host || !*host) host = "127.0.0.1";
   const char *port_s = getenv("PORT");
   int port = (port_s && *port_s) ? atoi(port_s) : 3000;

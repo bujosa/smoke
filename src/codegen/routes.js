@@ -1,14 +1,14 @@
-// Build once per application. Static routes dispatch in O(1); dynamic routes group by length.
+// Build once per application. Static routes dispatch in O(1); dynamic routes use a zero-split segment Trie.
 const __aeEmptyParams = Object.freeze(Object.create(null));
 const __aeEmptyAllowed = Object.freeze([]);
 
 function __ae_normStaticPath(raw) {
-  let s = String(raw || "/");
-  const q = s.indexOf("?");
-  if (q !== -1) s = s.slice(0, q);
-  const h = s.indexOf("#");
-  if (h !== -1) s = s.slice(0, h);
+  let s = typeof raw === "string" ? raw : String(raw || "/");
   let end = s.length;
+  const q = s.indexOf("?");
+  if (q !== -1) end = q;
+  const h = s.indexOf("#");
+  if (h !== -1 && h < end) end = h;
   while (end > 1 && s.charCodeAt(end - 1) === 47) end--;
   return end === s.length ? s : s.slice(0, end);
 }
@@ -18,21 +18,60 @@ function __ae_routeParts(path) {
   return clean.length > 1 ? clean.slice(1).split("/") : [];
 }
 
+function __ae_makeTrieNode() {
+  return { statics: null, param: null, byMethod: null, methods: null, viewRoute: null };
+}
+
+function __ae_insertTrie(root, parts, route) {
+  let node = root;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.charCodeAt(0) === 58) { // ':'
+      const name = part.slice(1);
+      if (!node.param) node.param = { name, next: __ae_makeTrieNode() };
+      node = node.param.next;
+    } else {
+      if (!node.statics) node.statics = new Map();
+      let next = node.statics.get(part);
+      if (!next) {
+        next = __ae_makeTrieNode();
+        node.statics.set(part, next);
+      }
+      node = next;
+    }
+  }
+  if (route.method) {
+    if (!node.byMethod) {
+      node.byMethod = new Map();
+      node.methods = [];
+    }
+    if (!node.byMethod.has(route.method)) {
+      node.byMethod.set(route.method, route);
+      node.methods.push(route.method);
+    }
+  } else if (!node.viewRoute) {
+    node.viewRoute = route;
+  }
+}
+
 function __ae_routeTable(routes) {
-  const byLength = new Map();
   const staticByMethod = new Map();
   const staticByPath = new Map();
   const staticAllowed = new Map();
+  const trie = __ae_makeTrieNode();
   let hasDynamic = false;
   let fallback = routes[0];
-  for (const route of routes) {
+  for (let i = 0; i < routes.length; i++) {
+    const route = routes[i];
     const parts = __ae_routeParts(route.path);
     if (!parts.length) fallback = route;
-    if (!byLength.has(parts.length)) byLength.set(parts.length, []);
-    byLength.get(parts.length).push({route, parts});
-    const isDynamic = parts.some(p => p.startsWith(":"));
+    let isDynamic = false;
+    for (let j = 0; j < parts.length; j++) {
+      if (parts[j].charCodeAt(0) === 58) { isDynamic = true; break; }
+    }
     if (isDynamic) {
       hasDynamic = true;
+      __ae_insertTrie(trie, parts, route);
     } else {
       const keyPath = "/" + parts.join("/");
       if (route.method) {
@@ -47,50 +86,84 @@ function __ae_routeTable(routes) {
       } else if (!staticByPath.has(keyPath)) {
         staticByPath.set(keyPath, route);
       }
+      __ae_insertTrie(trie, parts, route);
     }
   }
-  for (const group of byLength.values()) {
-    group.sort((a, b) => {
-      for (let i = 0; i < a.parts.length; i++) {
-        const diff = Number(a.parts[i].startsWith(":")) - Number(b.parts[i].startsWith(":"));
-        if (diff) return diff;
+  return { trie, fallback, staticByMethod, staticByPath, staticAllowed, hasDynamic };
+}
+
+function __ae_trieWalk(node, clean, pos, len, hasPct, method, params, allowedOut) {
+  if (pos > len) {
+    if (method !== null) {
+      if (node.byMethod) {
+        const hit = node.byMethod.get(method);
+        if (hit) return hit;
+        if (allowedOut && node.methods) {
+          for (let i = 0; i < node.methods.length; i++) {
+            const m = node.methods[i];
+            if (!allowedOut.includes(m)) allowedOut.push(m);
+          }
+        }
       }
-      return 0;
-    });
+      return null;
+    }
+    return node.viewRoute || null;
   }
-  return {byLength, fallback, staticByMethod, staticByPath, staticAllowed, hasDynamic};
+  let slash = clean.indexOf("/", pos);
+  const segEnd = slash === -1 ? len : slash;
+  const nextPos = slash === -1 ? len + 1 : slash + 1;
+  let seg = clean.slice(pos, segEnd);
+  if (hasPct && seg.indexOf("%") !== -1) {
+    try { seg = decodeURIComponent(seg); } catch (_) {}
+  }
+  if (node.statics) {
+    const child = node.statics.get(seg);
+    if (child) {
+      const hit = __ae_trieWalk(child, clean, nextPos, len, hasPct, method, params, allowedOut);
+      if (hit) return hit;
+    }
+  }
+  if (node.param && seg.length > 0) {
+    const pName = node.param.name;
+    const prev = params[pName];
+    params[pName] = seg;
+    const hit = __ae_trieWalk(node.param.next, clean, nextPos, len, hasPct, method, params, allowedOut);
+    if (hit) return hit;
+    if (prev === undefined) delete params[pName];
+    else params[pName] = prev;
+  }
+  return null;
 }
 
 function __ae_matchRoute(table, pathname, method = null) {
   const clean = __ae_normStaticPath(pathname);
-  if (clean.indexOf("%") === -1) {
+  const hasPct = clean.indexOf("%") !== -1;
+  if (!hasPct) {
     if (method !== null) {
       const exact = table.staticByMethod.get(method + " " + clean);
-      if (exact) return {route: exact, params: __aeEmptyParams, allowedMethods: __aeEmptyAllowed};
+      if (exact) return { route: exact, params: __aeEmptyParams, allowedMethods: __aeEmptyAllowed };
       if (!table.hasDynamic) {
-        return {route: null, params: __aeEmptyParams, allowedMethods: table.staticAllowed.get(clean) || __aeEmptyAllowed};
+        return { route: null, params: __aeEmptyParams, allowedMethods: table.staticAllowed.get(clean) || __aeEmptyAllowed };
       }
     } else {
       const exact = table.staticByPath.get(clean);
-      if (exact) return {route: exact, params: __aeEmptyParams};
+      if (exact) return { route: exact, params: __aeEmptyParams };
+      if (!table.hasDynamic) return table.fallback ? { route: table.fallback, params: __aeEmptyParams } : null;
     }
   }
-  const actual = (clean.length > 1 ? clean.slice(1).split("/") : []).map(part => {
-    try { return decodeURIComponent(part); } catch { return part; }
-  });
-  const allowedMethods = [];
-  for (const {route, parts} of table.byLength.get(actual.length) || []) {
-    if (!parts.every((part, i) => part.startsWith(":") ? actual[i] !== "" : part === actual[i])) continue;
-    if (method !== null && route.method !== method) {
-      if (!allowedMethods.includes(route.method)) allowedMethods.push(route.method);
-      continue;
-    }
-    const params = Object.create(null);
-    for (let i = 0; i < parts.length; i++) {
-      if (parts[i].startsWith(":")) params[parts[i].slice(1)] = actual[i];
-    }
-    return {route, params, allowedMethods};
+  const params = Object.create(null);
+  const len = clean.length;
+  const startPos = len > 1 ? 1 : len + 1;
+  const hit = __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, params, null);
+  if (hit) {
+    return method !== null
+      ? { route: hit, params, allowedMethods: __aeEmptyAllowed }
+      : { route: hit, params };
   }
-  if (method !== null) return {route: null, params: __aeEmptyParams, allowedMethods};
-  return table.fallback ? {route: table.fallback, params: __aeEmptyParams} : null;
+  if (method !== null) {
+    const allowedMethods = [];
+    __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, Object.create(null), allowedMethods);
+    return { route: null, params: __aeEmptyParams, allowedMethods };
+  }
+  return table.fallback ? { route: table.fallback, params: __aeEmptyParams } : null;
 }
