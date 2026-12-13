@@ -433,9 +433,9 @@ fn emit_c_sqlite_models(
         let select_cols: Vec<String> = cols.iter().map(|(c, _)| format!("\\\"{c}\\\"")).collect();
         let select_list = select_cols.join(", ");
 
-        // Prepared statement caches for hot GET and ALL
+        // Prepared statement caches (thread-local lock-free WAL readers + writer cache)
         out.push_str(&format!(
-            "static sqlite3_stmt *ae_st_get_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_all_M_{mn} = NULL;\n"
+            "static _Thread_local sqlite3_stmt *ae_tls_get_M_{mn} = NULL;\nstatic _Thread_local sqlite3_stmt *ae_tls_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_get_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_save_M_{mn} = NULL;\n"
         ));
 
         // Init table + sync max _seq
@@ -496,7 +496,7 @@ fn emit_c_sqlite_models(
             out.push_str("  if (!rec.f_id || !*rec.f_id) { char tmp[40]; snprintf(tmp, sizeof(tmp), \"id-%lld\", (long long)seq); rec.f_id = ae_arena_strdup(__a, tmp); }\n");
         }
         out.push_str(&format!(
-            "  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"{upsert_sql}\", -1, &st, NULL) == 0 && st) {{\n"
+            "  if (!ae_st_save_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"{upsert_sql}\", -1, &ae_st_save_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_save_M_{mn};\n  if (st) {{\n"
         ));
         if id_ty == CTy::Int {
             out.push_str("    ae_sqlite.bind_int64(st, 1, rec.f_id);\n");
@@ -521,10 +521,10 @@ fn emit_c_sqlite_models(
             bidx += 1;
         }
         out.push_str(
-            "    ae_sqlite.step(st);\n    ae_sqlite.finalize(st);\n  }\n  pthread_mutex_unlock(&ae_db_mu);\n  return rec;\n}\n",
+            "    ae_sqlite.step(st);\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }\n  pthread_mutex_unlock(&ae_db_mu);\n  return rec;\n}\n",
         );
 
-        // GET by id (cached prepared statement!)
+        // GET by id (lock-free thread-local mmap WAL reader + cached prepared statement!)
         let id_c_arg = if id_ty == CTy::Int {
             "int64_t id"
         } else {
@@ -536,12 +536,12 @@ fn emit_c_sqlite_models(
             "ae_sqlite.bind_text(st, 1, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
         };
         out.push_str(&format!(
-            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
+            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_get_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_tls_get_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_get_M_{mn};\n    if (st) {{\n      {bind_id_1}\n      if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n      ae_sqlite.reset(st);\n      ae_sqlite.clear_bindings(st);\n    }}\n    return out;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
         ));
 
-        // ALL rows ordered by _seq ASC (cached prepared statement!)
+        // ALL rows ordered by _seq ASC (lock-free thread-local mmap WAL reader!)
         out.push_str(&format!(
-            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_all_M_{mn};\n  if (st) {{\n    while (ae_sqlite.step(st) == 100) {{\n      if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n      tmp[len++] = ae_db_read_M_{mn}(__a, st);\n    }}\n    ae_sqlite.reset(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
+            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_all_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_tls_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n  }} else {{\n    pthread_mutex_lock(&ae_db_mu);\n    if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_st_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n    pthread_mutex_unlock(&ae_db_mu);\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
         ));
 
         // DELETE by id
@@ -549,14 +549,14 @@ fn emit_c_sqlite_models(
             "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"DELETE FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ?\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ae_sqlite.step(st);\n    ok = ae_sqlite.changes(ae_db) > 0;\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
         ));
 
-        // COUNT
+        // COUNT (lock-free reader when on WAL disk)
         out.push_str(&format!(
-            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
+            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n      if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n      ae_sqlite.finalize(st);\n    }}\n    return c;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
         ));
 
-        // EXISTS
+        // EXISTS (lock-free reader when on WAL disk)
         out.push_str(&format!(
-            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
+            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ex = (ae_sqlite.step(st) == 100);\n      ae_sqlite.finalize(st);\n    }}\n    return ex;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
         ));
     }
 
@@ -1269,6 +1269,9 @@ pub fn build_c(program: &Program, out_dir: &Path) -> Result<Vec<PathBuf>, String
 }
 
 const C_PRELUDE: &str = r#"/* Generated by Orkalio C11 + LLVM backend (Arena Allocator + SIMD + Multi-Core HTTP) */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdbool.h>
@@ -1369,9 +1372,25 @@ static inline const char *ae_str_cat(AeArena *a, const char *x, const char *y) {
   memcpy(out + lx, y, ly + 1);
   return out;
 }
+static inline size_t ae_fmt_u64(char *dst, uint64_t v) {
+  char rev[24];
+  size_t n = 0;
+  do { rev[n++] = (char)('0' + (v % 10u)); v /= 10u; } while (v);
+  for (size_t i = 0; i < n; ++i) dst[i] = rev[n - 1 - i];
+  return n;
+}
+static inline size_t ae_fmt_i64(char *dst, int64_t v) {
+  if (v < 0) {
+    dst[0] = '-';
+    uint64_t u = (uint64_t)(-(v + 1)) + 1u;
+    return 1 + ae_fmt_u64(dst + 1, u);
+  }
+  return ae_fmt_u64(dst, (uint64_t)v);
+}
 static inline const char *ae_i64_to_str(AeArena *a, int64_t v) {
-  char *out = (char*)ae_arena_alloc(a, 32);
-  snprintf(out, 32, "%lld", (long long)v);
+  char *out = (char*)ae_arena_alloc(a, 24);
+  size_t n = ae_fmt_i64(out, v);
+  out[n] = '\0';
   return out;
 }
 static inline const char *ae_f64_to_str(AeArena *a, double v) {
@@ -1409,10 +1428,15 @@ static inline void ae_sb_puts(AeStrBuf *b, const char *s, size_t n) {
   b->len += n;
   b->data[b->len] = '\0';
 }
+static inline void ae_sb_u64(AeStrBuf *b, uint64_t v) {
+  ae_sb_reserve(b, 24);
+  b->len += ae_fmt_u64(b->data + b->len, v);
+  b->data[b->len] = '\0';
+}
 static inline void ae_sb_i64(AeStrBuf *b, int64_t v) {
-  char tmp[32];
-  int n = snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
-  ae_sb_puts(b, tmp, (size_t)n);
+  ae_sb_reserve(b, 24);
+  b->len += ae_fmt_i64(b->data + b->len, v);
+  b->data[b->len] = '\0';
 }
 static inline void ae_sb_f64(AeStrBuf *b, double v) {
   if (!isfinite(v)) { ae_sb_puts(b, "null", 4); return; }
@@ -1425,16 +1449,23 @@ static inline void ae_sb_bool(AeStrBuf *b, bool v) {
 }
 static inline void ae_sb_json_str(AeStrBuf *b, const char *s) {
   ae_sb_putc(b, '"');
-  for (const unsigned char *p = (const unsigned char*)s; *p; ++p) {
-    switch (*p) {
-      case '"':  ae_sb_puts(b, "\\\"", 2); break;
-      case '\\': ae_sb_puts(b, "\\\\", 2); break;
-      case '\n': ae_sb_puts(b, "\\n", 2); break;
-      case '\r': ae_sb_puts(b, "\\r", 2); break;
-      case '\t': ae_sb_puts(b, "\\t", 2); break;
-      default:   ae_sb_putc(b, (char)*p); break;
+  const unsigned char *p = (const unsigned char*)s;
+  const unsigned char *run = p;
+  for (; *p; ++p) {
+    if (*p == '"' || *p == '\\' || *p < 0x20) {
+      if (p > run) ae_sb_puts(b, (const char*)run, (size_t)(p - run));
+      switch (*p) {
+        case '"':  ae_sb_puts(b, "\\\"", 2); break;
+        case '\\': ae_sb_puts(b, "\\\\", 2); break;
+        case '\n': ae_sb_puts(b, "\\n", 2); break;
+        case '\r': ae_sb_puts(b, "\\r", 2); break;
+        case '\t': ae_sb_puts(b, "\\t", 2); break;
+        default:   break;
+      }
+      run = p + 1;
     }
   }
+  if (p > run) ae_sb_puts(b, (const char*)run, (size_t)(p - run));
   ae_sb_putc(b, '"');
 }
 static inline void ae_sb_list_i64(AeStrBuf *b, AeListI64 xs) {
@@ -1494,6 +1525,21 @@ static struct {
 static sqlite3 *ae_db = NULL;
 static pthread_mutex_t ae_db_mu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t ae_db_seq = 0;
+static char ae_db_path_buf[512];
+static bool ae_db_is_mem = false;
+static _Thread_local sqlite3 *ae_tls_reader_db = NULL;
+
+static inline sqlite3 *ae_db_reader(void) {
+  if (ae_db_is_mem) return NULL;
+  if (!ae_tls_reader_db) {
+    if (ae_sqlite.open(ae_db_path_buf, &ae_tls_reader_db) == 0 && ae_tls_reader_db) {
+      ae_sqlite.exec(ae_tls_reader_db, "PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+    } else {
+      ae_tls_reader_db = NULL;
+    }
+  }
+  return ae_tls_reader_db;
+}
 
 #define AE_LOAD_SYM(h, dst, sym) do { \
   void *_sym_p = dlsym((h), (sym)); \
@@ -1538,14 +1584,19 @@ static bool ae_db_open(void) {
     mkdir(".aether-data", 0755);
     dbp = ".aether-data/orkalio-c.db";
   }
+  ae_db_is_mem = (strcmp(dbp, ":memory:") == 0);
+  snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), "%s", dbp);
   if (ae_sqlite.open(dbp, &ae_db) != 0 || !ae_db) return false;
-  ae_sqlite.exec(ae_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+  ae_sqlite.exec(ae_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
   return true;
 }
 "#;
 
 const C_HTTP_SERVER: &str = r#"
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <pthread.h>
 #include <arpa/inet.h>
@@ -1553,6 +1604,13 @@ const C_HTTP_SERVER: &str = r#"
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <ctype.h>
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/event.h>
+#define AE_USE_KQUEUE 1
+#elif defined(__linux__)
+#include <sys/epoll.h>
+#define AE_USE_EPOLL 1
+#endif
 
 static int ae_hex_val(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -1561,7 +1619,8 @@ static int ae_hex_val(char c) {
   return -1;
 }
 
-static const char *ae_url_decode(AeArena *a, const char *s) {
+static inline const char *ae_url_decode(AeArena *a, const char *s) {
+  if (!strchr(s, '%') && !strchr(s, '+')) return s;
   size_t len = strlen(s);
   char *out = (char*)ae_arena_alloc(a, len + 1);
   size_t j = 0;
@@ -1637,21 +1696,22 @@ static const char *ae_json_field(AeArena *a, const char *body, const char *key) 
   return NULL;
 }
 
-static int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const char *body, AeStrBuf *out) {
+static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const char *body, AeStrBuf *out) {
   char *q = strchr(raw_path, '?');
   const char *query = "";
   if (q) { *q = '\0'; query = q + 1; }
   size_t plen = strlen(raw_path);
   while (plen > 1 && raw_path[plen - 1] == '/') raw_path[--plen] = '\0';
   const char *path = raw_path;
-  if (strcmp(path, "/_aether/health") == 0 || strcmp(path, "/_orkalio/health") == 0) {
+  if (path[1] == '_' && (strcmp(path, "/_aether/health") == 0 || strcmp(path, "/_orkalio/health") == 0)) {
     const char *h = "__C_HEALTH_JSON__";
     ae_sb_puts(out, h, strlen(h));
     return 200;
   }
   char seg_buf[512];
-  strncpy(seg_buf, path, sizeof(seg_buf) - 1);
-  seg_buf[sizeof(seg_buf) - 1] = '\0';
+  size_t cpy = plen < sizeof(seg_buf) - 1 ? plen : sizeof(seg_buf) - 1;
+  memcpy(seg_buf, path, cpy);
+  seg_buf[cpy] = '\0';
   const char *segs[32];
   int nsegs = 0;
   char *sp = seg_buf;
@@ -1669,67 +1729,190 @@ __C_DISPATCH__
   return 404;
 }
 
-static void *ae_conn_worker(void *arg) {
-  int fd = (int)(intptr_t)arg;
-  int one = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeStrBuf *json) {
+  if (status == 200) {
+    static const char h200[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\nContent-Length: ";
+    ae_sb_puts(resp, h200, sizeof(h200) - 1);
+  } else if (status == 404) {
+    static const char h404[] = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\nContent-Length: ";
+    ae_sb_puts(resp, h404, sizeof(h404) - 1);
+  } else if (status == 400) {
+    static const char h400[] = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\nContent-Length: ";
+    ae_sb_puts(resp, h400, sizeof(h400) - 1);
+  } else {
+    char tmp[64];
+    int n = snprintf(tmp, sizeof(tmp), "HTTP/1.1 %d Error\r\n", status);
+    ae_sb_puts(resp, tmp, (size_t)n);
+    static const char hcom[] = "Content-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\nContent-Length: ";
+    ae_sb_puts(resp, hcom, sizeof(hcom) - 1);
+  }
+  ae_sb_u64(resp, (uint64_t)json->len);
+  ae_sb_puts(resp, "\r\n\r\n", 4);
+  ae_sb_puts(resp, json->data, json->len);
+}
+
+static inline char *ae_find_hdr_end(char *buf, size_t len) {
+  if (len < 4) return NULL;
+  char *p = buf;
+  char *end = buf + len - 3;
+  while ((p = (char*)memchr(p, '\r', (size_t)(end - p))) != NULL) {
+    if (p[1] == '\n' && p[2] == '\r' && p[3] == '\n') return p;
+    ++p;
+  }
+  return NULL;
+}
+
+static inline bool ae_flush_all(int fd, const char *data, size_t len) {
+  size_t sent = 0;
+  while (sent < len) {
+    ssize_t w = send(fd, data + sent, len - sent, 0);
+    if (w > 0) {
+      sent += (size_t)w;
+      continue;
+    }
+    if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfd = { fd, POLLOUT, 0 };
+      if (poll(&pfd, 1, 1000) <= 0) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+typedef struct {
+  int fd;
+  size_t filled;
+  char rbuf[16384];
+} AeConn;
+
+typedef struct {
+  int evfd;
+  int id;
+} AeWorker;
+
+static inline bool ae_process_conn(AeConn *c, AeArena *arena, AeStrBuf *json_out, AeStrBuf *resp_out) {
+  resp_out->len = 0;
+  size_t consumed = 0;
+  for (;;) {
+    size_t avail = c->filled - consumed;
+    char *req = c->rbuf + consumed;
+    char *hdr_end = ae_find_hdr_end(req, avail);
+    if (!hdr_end) break;
+    size_t hdr_len = (size_t)(hdr_end - req);
+    char *sp1 = (char*)memchr(req, ' ', hdr_len);
+    if (!sp1) return false;
+    char *tstart = sp1 + 1;
+    char *sp2 = (char*)memchr(tstart, ' ', (size_t)(hdr_end - tstart));
+    if (!sp2) return false;
+
+    size_t content_len = 0;
+    if (req[0] == 'P') {
+      req[hdr_len] = '\0';
+      const char *cl = strstr(sp2 + 1, "Content-Length:");
+      if (!cl) cl = strstr(sp2 + 1, "content-length:");
+      if (cl) content_len = (size_t)strtoull(cl + 15, NULL, 10);
+      req[hdr_len] = '\r';
+    }
+    size_t total = hdr_len + 4 + content_len;
+    if (avail < total) break;
+
+    *sp1 = '\0';
+    *sp2 = '\0';
+    char saved_ch = req[total];
+    req[total] = '\0';
+    const char *body = req + hdr_len + 4;
+
+    ae_arena_reset(arena);
+    json_out->len = 0;
+    int status = ae_dispatch(arena, req, tstart, body, json_out);
+    ae_append_http_resp(resp_out, status, json_out);
+
+    req[total] = saved_ch;
+    consumed += total;
+  }
+  if (consumed > 0) {
+    if (c->filled > consumed) memmove(c->rbuf, c->rbuf + consumed, c->filled - consumed);
+    c->filled -= consumed;
+  }
+  if (resp_out->len > 0) {
+    return ae_flush_all(c->fd, resp_out->data, resp_out->len);
+  }
+  return true;
+}
+
+static void *ae_reactor_worker(void *arg) {
+  AeWorker *w = (AeWorker*)arg;
   AeArena arena;
   ae_arena_init(&arena, 65536);
   AeStrBuf json_out, resp_out;
-  ae_sb_init(&json_out, 512);
-  ae_sb_init(&resp_out, 1024);
+  ae_sb_init(&json_out, 1024);
+  ae_sb_init(&resp_out, 16384);
 
-  char buf[16384];
-  size_t filled = 0;
+#if defined(AE_USE_KQUEUE)
+  struct kevent events[128];
   for (;;) {
-    ssize_t n = recv(fd, buf + filled, sizeof(buf) - 1 - filled, 0);
-    if (n <= 0) break;
-    filled += (size_t)n;
-    buf[filled] = '\0';
-    for (;;) {
-      char *hdr_end = strstr(buf, "\r\n\r\n");
-      if (!hdr_end) break;
-      size_t hdr_len = (size_t)(hdr_end - buf);
-      char method[16] = {0}, target[1024] = {0};
-      sscanf(buf, "%15s %1023s", method, target);
-      size_t content_len = 0;
-      const char *cl = strstr(buf, "Content-Length:");
-      if (!cl) cl = strstr(buf, "content-length:");
-      if (cl && cl < hdr_end) content_len = (size_t)strtoull(cl + 15, NULL, 10);
-      size_t total = hdr_len + 4 + content_len;
-      if (filled < total) break;
-      char saved_ch = buf[total];
-      buf[total] = '\0';
-      const char *body = buf + hdr_len + 4;
-
-      ae_arena_reset(&arena);
-      json_out.len = 0;
-      resp_out.len = 0;
-      int status = ae_dispatch(&arena, method, target, body, &json_out);
-      const char *reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "Error";
-      char head[256];
-      int hlen = snprintf(head, sizeof(head),
-        "HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %zu\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n",
-        status, reason, json_out.len);
-      ae_sb_puts(&resp_out, head, (size_t)hlen);
-      ae_sb_puts(&resp_out, json_out.data, json_out.len);
-      size_t sent = 0;
-      while (sent < resp_out.len) {
-        ssize_t w = send(fd, resp_out.data + sent, resp_out.len - sent, 0);
-        if (w <= 0) goto done;
-        sent += (size_t)w;
+    int nev = kevent(w->evfd, NULL, 0, events, 128, NULL);
+    if (nev <= 0) continue;
+    for (int i = 0; i < nev; ++i) {
+      AeConn *c = (AeConn*)events[i].udata;
+      if (!c) continue;
+      bool dead = (events[i].flags & EV_EOF) != 0;
+      for (;;) {
+        if (c->filled >= sizeof(c->rbuf) - 1) break;
+        ssize_t n = recv(c->fd, c->rbuf + c->filled, sizeof(c->rbuf) - 1 - c->filled, 0);
+        if (n > 0) {
+          c->filled += (size_t)n;
+          if (!ae_process_conn(c, &arena, &json_out, &resp_out)) { dead = true; break; }
+        } else if (n == 0) {
+          dead = true;
+          break;
+        } else {
+          if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+          dead = true;
+          break;
+        }
       }
-      buf[total] = saved_ch;
-      if (filled > total) memmove(buf, buf + total, filled - total);
-      filled -= total;
-      buf[filled] = '\0';
+      if (dead) {
+        close(c->fd);
+        free(c);
+      }
     }
   }
-done:
-  free(json_out.data);
-  free(resp_out.data);
-  ae_arena_free(&arena);
-  close(fd);
+#elif defined(AE_USE_EPOLL)
+  struct epoll_event events[128];
+  for (;;) {
+    int nev = epoll_wait(w->evfd, events, 128, -1);
+    if (nev <= 0) continue;
+    for (int i = 0; i < nev; ++i) {
+      AeConn *c = (AeConn*)events[i].data.ptr;
+      if (!c) continue;
+      bool dead = (events[i].events & (EPOLLERR | EPOLLHUP)) != 0;
+      for (;;) {
+        if (c->filled >= sizeof(c->rbuf) - 1) break;
+        ssize_t n = recv(c->fd, c->rbuf + c->filled, sizeof(c->rbuf) - 1 - c->filled, 0);
+        if (n > 0) {
+          c->filled += (size_t)n;
+          if (!ae_process_conn(c, &arena, &json_out, &resp_out)) { dead = true; break; }
+        } else if (n == 0) {
+          dead = true;
+          break;
+        } else {
+          if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+          dead = true;
+          break;
+        }
+      }
+      if (dead) {
+        epoll_ctl(w->evfd, EPOLL_CTL_DEL, c->fd, NULL);
+        close(c->fd);
+        free(c);
+      }
+    }
+  }
+#else
+  (void)w;
+#endif
   return NULL;
 }
 
@@ -1739,6 +1922,26 @@ __C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
   if (!host || !*host) host = "127.0.0.1";
   const char *port_s = getenv("PORT");
   int port = (port_s && *port_s) ? atoi(port_s) : 3000;
+
+  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+  int nworkers = (ncpu > 0 && ncpu <= 16) ? (int)ncpu : (ncpu > 16 ? 16 : 4);
+  const char *w_env = getenv("ORKALIO_WORKERS");
+  if (w_env && atoi(w_env) > 0 && atoi(w_env) <= 32) nworkers = atoi(w_env);
+
+  AeWorker workers[32];
+  for (int i = 0; i < nworkers; ++i) {
+    workers[i].id = i;
+#if defined(AE_USE_KQUEUE)
+    workers[i].evfd = kqueue();
+#elif defined(AE_USE_EPOLL)
+    workers[i].evfd = epoll_create1(0);
+#else
+    workers[i].evfd = -1;
+#endif
+    pthread_t th;
+    pthread_create(&th, NULL, ae_reactor_worker, &workers[i]);
+    pthread_detach(th);
+  }
 
   int srv = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
@@ -1752,21 +1955,36 @@ __C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
   addr.sin_port = htons((uint16_t)port);
   inet_pton(AF_INET, host, &addr.sin_addr);
   if (bind(srv, (struct sockaddr*)&addr, sizeof(addr)) != 0) { perror("bind"); return 1; }
-  if (listen(srv, 1024) != 0) { perror("listen"); return 1; }
+  if (listen(srv, 4096) != 0) { perror("listen"); return 1; }
   socklen_t alen = sizeof(addr);
   getsockname(srv, (struct sockaddr*)&addr, &alen);
-  printf("[orkalio-native-c11] Listening at http://%s:%d\n", host, ntohs(addr.sin_port));
+  printf("[orkalio-native-c11] Listening at http://%s:%d (%d reactor workers)\n", host, ntohs(addr.sin_port), nworkers);
   fflush(stdout);
 
+  unsigned rr = 0;
   for (;;) {
     int cfd = accept(srv, NULL, NULL);
     if (cfd < 0) continue;
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&th, &attr, ae_conn_worker, (void*)(intptr_t)cfd);
-    pthread_attr_destroy(&attr);
+    int fl = fcntl(cfd, F_GETFL, 0);
+    if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    AeConn *c = (AeConn*)malloc(sizeof(AeConn));
+    if (!c) { close(cfd); continue; }
+    c->fd = cfd;
+    c->filled = 0;
+    AeWorker *w = &workers[(rr++) % (unsigned)nworkers];
+#if defined(AE_USE_KQUEUE)
+    struct kevent ev;
+    EV_SET(&ev, cfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, c);
+    if (kevent(w->evfd, &ev, 1, NULL, 0, NULL) < 0) { close(cfd); free(c); }
+#elif defined(AE_USE_EPOLL)
+    struct epoll_event ev;
+    ev.events = EPOLLIN;
+    ev.data.ptr = c;
+    if (epoll_ctl(w->evfd, EPOLL_CTL_ADD, cfd, &ev) < 0) { close(cfd); free(c); }
+#else
+    close(cfd); free(c);
+#endif
   }
   return 0;
 }
