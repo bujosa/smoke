@@ -83,3 +83,32 @@ fn unsupported_programs_do_not_fall_back_or_replace_a_previous_binary() {
         assert_eq!(fs::read(app.executable()).unwrap(), before);
     }
 }
+
+#[test]
+fn loops_arithmetic_and_conditionals_compile_to_native_executables() {
+    Project::new().expect(
+        r#"
+fn sum_mod(n: Int) -> Int {
+  let mut acc = 0
+  let mut i = 1
+  while i <= n {
+    acc = (acc + (i * 3)) % 1000000007
+    i = i + 1
+  }
+  return acc
+}
+fn classify(x: Int) -> String {
+  if x > 100 { "big" } else { "small" }
+}
+fn main() {
+  let mut range_sum = 0
+  for k in 1..=5 {
+    range_sum = range_sum + k
+  }
+  let s = sum_mod(100)
+  print("{s} {range_sum} {classify(s)}")
+}
+"#,
+        "15150 15 big\n",
+    );
+}
