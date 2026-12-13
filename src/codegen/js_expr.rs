@@ -1259,6 +1259,12 @@ pub fn emit_enums_js(program: &Program) -> String {
                 }
             }
             entries.push(format!("  values: () => [{}]", unit_vals.join(", ")));
+            if e.variants.iter().all(|v| v.payload.is_none()) {
+                entries.push(format!(
+                    "  parse: (raw) => {{ const __s = String(raw); return [{}].includes(__s) ? {{ _tag: \"Some\", value: __s }} : {{ _tag: \"None\" }}; }}",
+                    unit_vals.join(", ")
+                ));
+            }
             out.push_str(&format!(
                 "const {} = Object.freeze({{\n{}\n}});\n",
                 e.name,
@@ -2861,7 +2867,10 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             return format!("String({}).toUpperCase()", obj_js);
                         }
                         "to_string" if args.is_empty() => {
-                            return format!("String({})", obj_js);
+                            return format!(
+                                "((__v) => (__v && typeof __v === \"object\" && typeof __v._tag === \"string\") ? __v._tag : String(__v))({})",
+                                obj_js
+                            );
                         }
                         "replace" if args.len() == 2 => {
                             return format!(

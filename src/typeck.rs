@@ -754,7 +754,7 @@ impl TypeChecker {
                         }
                         let action = match (tag.as_str(), prop.name.as_deref()) {
                             ("Checkbox", Some("on_change")) => Some(Ty::Action(vec![Ty::Bool])),
-                            ("Tabs", Some("on_change"))
+                            ("Tabs" | "Select", Some("on_change"))
                             | ("FileUpload", Some("on_upload" | "on_error")) => {
                                 Some(Ty::Action(vec![Ty::Str]))
                             }
@@ -1214,30 +1214,7 @@ impl TypeChecker {
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 if let ExprKind::Str(lit) = &prop.value.kind {
-                    let allowed: Option<&[&str]> = match (tag, pname) {
-                        ("Particles", "kind") => Some(&["snow", "rain", "sparks", "stars"]),
-                        ("Shader", "kind") => Some(&["aurora", "ocean", "plasma"]),
-                        ("Landscape", "sky") => Some(&["aurora", "dawn", "night"]),
-                        ("Landscape", "terrain") => Some(&["fjord", "islands", "open"]),
-                        ("Solid", "kind") => Some(&["crystal", "cube", "diamond", "torus"]),
-                        ("Motion", "effect") => Some(crate::theme::MOTION_EFFECTS),
-                        (_, "width") => Some(&["auto", "full", "sm", "md", "lg"]),
-                        (_, "radius") => Some(&["none", "sm", "md", "lg", "full"]),
-                        (_, "hide_on") => Some(&["mobile", "desktop"]),
-                        ("Column" | "Row" | "Card", "tone") => {
-                            Some(&["default", "muted", "accent", "success", "warning", "danger"])
-                        }
-                        ("Avatar", "tone") => {
-                            Some(&["neutral", "accent", "success", "warning", "danger"])
-                        }
-                        ("Link", "variant") => Some(&["default", "muted", "button"]),
-                        ("Spinner" | "Avatar", "size") => Some(&["sm", "md", "lg"]),
-                        ("Input", "kind") => Some(&[
-                            "text", "password", "email", "number", "search", "tel", "url", "date",
-                        ]),
-                        _ => None,
-                    };
-                    if let Some(opts) = allowed {
+                    if let Some(opts) = crate::checker::ui_prop_allowed_values(tag, pname) {
                         if !opts.contains(&lit.as_str()) {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -2451,10 +2428,25 @@ impl TypeChecker {
                         }
                         return Ty::Unknown;
                     }
-                    // Enum constructor or Enum.values()
+                    // Enum constructor, Enum.values(), or Enum.parse(text)
                     if let Some(ed) = self.enums.get(root).cloned() {
                         if field == "values" {
                             return Ty::List(Box::new(Ty::Enum(ed.name)));
+                        }
+                        if field == "parse" {
+                            if let Some(arg0) = args.first() {
+                                let actual = self.infer_expr(&arg0.value, env);
+                                self.expect_type(
+                                    &Ty::Str,
+                                    &actual,
+                                    arg0.value.span,
+                                    &format!("argument of '{}.parse'", ed.name),
+                                );
+                            }
+                            for a in args.iter().skip(1) {
+                                self.infer_expr(&a.value, env);
+                            }
+                            return Ty::Option(Box::new(Ty::Enum(ed.name)));
                         }
                         if let Some(ev) = ed.variants.iter().find(|v| v.name == *field) {
                             if let (Some(payload_te), Some(arg0)) = (&ev.payload, args.first()) {
@@ -3580,6 +3572,17 @@ impl TypeChecker {
                 }
                 Ty::Str
             }
+            Ty::Enum(_) => {
+                for a in args {
+                    self.infer_expr(&a.value, env);
+                }
+                if method != "to_string" {
+                    self.emit_unknown_method(obj_ty, method, &["to_string"], method_span);
+                    return Ty::Unknown;
+                }
+                self.method_arity(method, method_span, args.len(), 0, 0);
+                Ty::Str
+            }
             Ty::Result(inner, _) | Ty::Option(inner) => {
                 let valid = if matches!(obj_ty, Ty::Option(_)) {
                     OPTION_METHODS
@@ -3681,12 +3684,7 @@ impl TypeChecker {
                 self.emit_unknown_method(obj_ty, method, &["with"], method_span);
                 Ty::Unknown
             }
-            Ty::Channel(_)
-            | Ty::Routine(_)
-            | Ty::Void
-            | Ty::Enum(_)
-            | Ty::Action(_)
-            | Ty::Param(_, _) => {
+            Ty::Channel(_) | Ty::Routine(_) | Ty::Void | Ty::Action(_) | Ty::Param(_, _) => {
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }

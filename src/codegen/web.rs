@@ -31,6 +31,7 @@ fn html_escape(s: &str) -> String {
 struct StaticSeoMeta {
     page_title: Option<String>,
     theme: Option<String>,
+    lang: Option<String>,
     heading: Option<String>,
     description: Option<String>,
 }
@@ -58,6 +59,8 @@ fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
                             meta.page_title = extract_str_lit(&p.value);
                         } else if name == "theme" && meta.theme.is_none() {
                             meta.theme = extract_str_lit(&p.value);
+                        } else if name == "lang" && meta.lang.is_none() {
+                            meta.lang = extract_str_lit(&p.value);
                         }
                     }
                 }
@@ -149,9 +152,10 @@ pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
         "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M16 6l8.5 20h-4.1l-1.8-4.5h-5.2L11.6 26H7.5L16 6zm0 7.1l-1.7 4.6h3.4L16 13.1z' fill='%23fff'/%3E%3C/svg%3E"
     };
 
+    let lang_esc = html_escape(seo.lang.as_deref().unwrap_or("en"));
     let html = format!(
         r#"<!DOCTYPE html>
-<html lang="es" data-theme="{theme}" data-ae-theme="{theme}" data-ae-scheme="{scheme}">
+<html lang="{lang}" data-theme="{theme}" data-ae-theme="{theme}" data-ae-scheme="{scheme}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -173,6 +177,7 @@ pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
 </body>
 </html>
 "#,
+        lang = lang_esc,
         theme = html_escape(theme),
         scheme = if dark { "dark" } else { "light" },
         title = title_esc,
@@ -1115,6 +1120,13 @@ fn emit_element_web(
                     emit_expr(title_expr, ctx)
                 ));
             }
+            if let Some(lang_expr) = get_prop(props, "lang") {
+                out.push_str(&format!(
+                    "{}if (typeof document !== \"undefined\" && document.documentElement) document.documentElement.lang = String({});\n",
+                    indent,
+                    emit_expr(lang_expr, ctx)
+                ));
+            }
             out.push_str(&format!(
                 "{indent}{target}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{__pageTheme_{my_id}}}` }}, {children_arg}, {node_args}));\n"
             ));
@@ -1419,19 +1431,44 @@ fn emit_element_web(
                 ),
                 None => "null".to_string(),
             };
-            let (val_js, on_change_js) = match get_prop(props, "value") {
-                Some(Expr {
-                    kind: ExprKind::Bind(state_name),
-                    ..
-                }) => (
+            let user_on_change = get_prop(props, "on_change").map(|e| emit_expr(e, ctx));
+            let (val_js, on_change_js) = match (get_prop(props, "value"), user_on_change) {
+                (
+                    Some(Expr {
+                        kind: ExprKind::Bind(state_name),
+                        ..
+                    }),
+                    Some(cb),
+                ) => (
+                    format!("state.{}", state_name),
+                    format!(
+                        "(e) => {{ const __v = e.target.value; state.{} = __v; __ae_schedule(); ({})(__v); }}",
+                        state_name, cb
+                    ),
+                ),
+                (
+                    Some(Expr {
+                        kind: ExprKind::Bind(state_name),
+                        ..
+                    }),
+                    None,
+                ) => (
                     format!("state.{}", state_name),
                     format!(
                         "(e) => {{ state.{} = e.target.value; __ae_schedule(); }}",
                         state_name
                     ),
                 ),
-                Some(e) => (emit_expr(e, ctx), "null".to_string()),
-                None => ("\"\"".to_string(), "null".to_string()),
+                (Some(e), Some(cb)) => (
+                    emit_expr(e, ctx),
+                    format!("(e) => {{ ({})(e.target.value); }}", cb),
+                ),
+                (Some(e), None) => (emit_expr(e, ctx), "null".to_string()),
+                (None, Some(cb)) => (
+                    "\"\"".to_string(),
+                    format!("(e) => {{ ({})(e.target.value); }}", cb),
+                ),
+                (None, None) => ("\"\"".to_string(), "null".to_string()),
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"select\", {{ className: \"ae-select\", value: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {}, onKeyDown: {} }}, ({}).map((opt) => __ae_h(\"option\", {{ value: String(opt), selected: String(opt) === String({}) }}, [String(opt)])), {}));\n",
@@ -2622,6 +2659,7 @@ body {
 .ae-stat-label { font-size: 13px; font-weight: 500; color: var(--muted); }
 .ae-dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
 .ae-dot-neutral { background: var(--muted); }
+.ae-dot-info { background: #0284c7; }
 .ae-dot-accent { background: var(--accent); }
 .ae-dot-warning { background: var(--warning); }
 .ae-dot-success { background: var(--success); }
@@ -2671,12 +2709,14 @@ body {
   white-space: nowrap;
 }
 .ae-badge-neutral { background: var(--badge-neutral-bg, #EEF1EB); color: var(--badge-neutral-fg, #53645B); }
+.ae-badge-info { background: #E0F2FE; color: #075985; }
 .ae-badge-accent { background: var(--badge-accent-bg, #E3F1EC); color: var(--badge-accent-fg, #14634C); }
 .ae-badge-success { background: #E3F1EC; color: #14634C; }
 .ae-badge-warning { background: #FFF1D2; color: #6E4A0D; }
 .ae-badge-danger { background: #FBE9E6; color: #8B302B; }
 
 :root[data-ae-scheme="dark"] .ae-badge-neutral { background: var(--badge-neutral-bg, rgba(148, 163, 184, 0.16)); color: var(--badge-neutral-fg, #cbd5e1); }
+:root[data-ae-scheme="dark"] .ae-badge-info { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
 :root[data-ae-scheme="dark"] .ae-badge-accent { background: var(--badge-accent-bg, rgba(99, 102, 241, 0.2)); color: var(--badge-accent-fg, #c7d2fe); }
 :root[data-ae-scheme="dark"] .ae-badge-success { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
 :root[data-ae-scheme="dark"] .ae-badge-warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
@@ -2811,9 +2851,14 @@ body {
 }
 .ae-banner-msg { flex: 1 1 200px; }
 .ae-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ae-banner-error { background: #FBE9E6; border-color: #E7B8B2; color: #8B302B; }
-.ae-banner-info { background: #E3F1EC; border-color: #B4D7CB; color: #14634C; }
+.ae-banner-error, .ae-banner-danger { background: #FBE9E6; border-color: #E7B8B2; color: #8B302B; }
+.ae-banner-warning { background: #FFF1D2; border-color: #E5C882; color: #6E4A0D; }
+.ae-banner-info { background: #E0F2FE; border-color: #BAE6FD; color: #075985; }
 .ae-banner-success { background: #E3F1EC; border-color: #B4D7CB; color: #14634C; }
+:root[data-ae-scheme="dark"] .ae-banner-error, :root[data-ae-scheme="dark"] .ae-banner-danger { background: rgba(244, 63, 94, 0.16); border-color: rgba(244, 63, 94, 0.35); color: #fda4af; }
+:root[data-ae-scheme="dark"] .ae-banner-warning { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.35); color: #fcd34d; }
+:root[data-ae-scheme="dark"] .ae-banner-info { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+:root[data-ae-scheme="dark"] .ae-banner-success { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.35); color: #6ee7b7; }
 
 .ae-empty {
   text-align: center;

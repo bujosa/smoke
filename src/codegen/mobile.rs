@@ -1316,16 +1316,42 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     let focus = focus_ref(props, ctx, "ref");
                     let grow = opt_rn(props, "grow", ctx, "true");
                     let on_submit = opt_rn(props, "on_submit", &handler_ctx, "undefined");
-                    let (val, onchange) = match get_prop(props, "value") {
-                        Some(Expr {
-                            kind: ExprKind::Bind(name),
-                            ..
-                        }) => (
+                    let user_on_change =
+                        get_prop(props, "on_change").map(|e| emit_expr(e, &handler_ctx));
+                    let (val, onchange) = match (get_prop(props, "value"), user_on_change) {
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            Some(cb),
+                        ) => (
+                            format!("snap.{}", name),
+                            format!(
+                                "(v: string) => {{ state.{} = v; __ae_sync(); ({})(v); }}",
+                                name, cb
+                            ),
+                        ),
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            None,
+                        ) => (
                             format!("snap.{}", name),
                             format!("(v: string) => {{ state.{} = v; __ae_sync(); }}", name),
                         ),
-                        Some(e) => (emit_expr(e, ctx), "() => {}".to_string()),
-                        None => ("\"\"".to_string(), "() => {}".to_string()),
+                        (Some(e), Some(cb)) => (
+                            emit_expr(e, ctx),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (Some(e), None) => (emit_expr(e, ctx), "() => {}".to_string()),
+                        (None, Some(cb)) => (
+                            "\"\"".to_string(),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (None, None) => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
                         "{}<TextInput{}{} style={{[__ae_styles.input, ({}) && {{ flex: 1 }}, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong, color: __ae_palette.text }}, ({}) && __ae_styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{__ae_palette.muted}} accessibilityLabel={{{}}} secureTextEntry={{({}) === \"password\"}} keyboardType={{({}) === \"email\" ? \"email-address\" : ({}) === \"number\" ? \"numeric\" : ({}) === \"tel\" ? \"phone-pad\" : ({}) === \"url\" ? \"url\" : \"default\"}} autoCapitalize={{(({}) === \"email\" || ({}) === \"password\" || ({}) === \"url\") ? \"none\" : \"sentences\"}} editable={{!Boolean({})}} onSubmitEditing={{{}}} />\n",
@@ -1337,16 +1363,42 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     let label = opt_rn(props, "label", ctx, "undefined");
                     let disabled = opt_rn(props, "disabled", ctx, "false");
                     let focus = focus_ref(props, ctx, "triggerRef");
-                    let (val, onchange) = match get_prop(props, "value") {
-                        Some(Expr {
-                            kind: ExprKind::Bind(name),
-                            ..
-                        }) => (
+                    let user_on_change =
+                        get_prop(props, "on_change").map(|e| emit_expr(e, &handler_ctx));
+                    let (val, onchange) = match (get_prop(props, "value"), user_on_change) {
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            Some(cb),
+                        ) => (
+                            format!("snap.{}", name),
+                            format!(
+                                "(v: string) => {{ state.{} = v; __ae_sync(); ({})(v); }}",
+                                name, cb
+                            ),
+                        ),
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            None,
+                        ) => (
                             format!("snap.{}", name),
                             format!("(v: string) => {{ state.{} = v; __ae_sync(); }}", name),
                         ),
-                        Some(e) => (emit_expr(e, ctx), "() => {}".to_string()),
-                        None => ("\"\"".to_string(), "() => {}".to_string()),
+                        (Some(e), Some(cb)) => (
+                            emit_expr(e, ctx),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (Some(e), None) => (emit_expr(e, ctx), "() => {}".to_string()),
+                        (None, Some(cb)) => (
+                            "\"\"".to_string(),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (None, None) => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
                         "{}<AetherSelect{}{} value={{{}}} options={{{}}} onChange={{{}}} label={{{}}} disabled={{Boolean({})}} theme={{__ae_palette}} />\n",
@@ -1421,16 +1473,42 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     let focus = focus_ref(props, ctx, "ref");
                     let max_length = opt_rn(props, "max_length", ctx, "undefined");
                     let on_submit = opt_rn(props, "on_submit", &handler_ctx, "undefined");
-                    let (val, onchange) = match get_prop(props, "value") {
-                        Some(Expr {
-                            kind: ExprKind::Bind(name),
-                            ..
-                        }) => (
+                    let user_on_change =
+                        get_prop(props, "on_change").map(|e| emit_expr(e, &handler_ctx));
+                    let (val, onchange) = match (get_prop(props, "value"), user_on_change) {
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            Some(cb),
+                        ) => (
+                            format!("snap.{}", name),
+                            format!(
+                                "(v: string) => {{ state.{} = v; __ae_sync(); ({})(v); }}",
+                                name, cb
+                            ),
+                        ),
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            None,
+                        ) => (
                             format!("snap.{}", name),
                             format!("(v: string) => {{ state.{} = v; __ae_sync(); }}", name),
                         ),
-                        Some(e) => (emit_expr(e, ctx), "() => {}".to_string()),
-                        None => ("\"\"".to_string(), "() => {}".to_string()),
+                        (Some(e), Some(cb)) => (
+                            emit_expr(e, ctx),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (Some(e), None) => (emit_expr(e, ctx), "() => {}".to_string()),
+                        (None, Some(cb)) => (
+                            "\"\"".to_string(),
+                            format!("(v: string) => {{ ({})(v); }}", cb),
+                        ),
+                        (None, None) => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
                         "{}<TextInput{} multiline numberOfLines={{Number({}) || 3}} maxLength={{{}}} textAlignVertical=\"top\"{} style={{[__ae_styles.textarea, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong, color: __ae_palette.text }}, ({}) && __ae_styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{__ae_palette.muted}} accessibilityLabel={{{}}} editable={{!Boolean({})}} onSubmitEditing={{{}}} />\n",

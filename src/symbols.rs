@@ -537,7 +537,12 @@ impl SymbolIndex {
                 out.push((
                     "values".to_string(),
                     "method",
-                    format!("{}.values() -> List<String>", q),
+                    format!("{}.values() -> List<{}>", q, q),
+                ));
+                out.push((
+                    "parse".to_string(),
+                    "method",
+                    format!("{}.parse(text: String) -> Option<{}>", q, q),
                 ));
             }
             out.sort_by(|a, b| a.0.cmp(&b.0));

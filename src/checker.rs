@@ -11,7 +11,7 @@ pub(crate) const BUILTIN_TYPES: &[&str] = &[
 
 /// Built-in UI tags and the property names accepted by the checker.
 pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
-    ("Page", &["title", "theme", "class", "key"]),
+    ("Page", &["title", "theme", "lang", "class", "key"]),
     (
         "Column",
         &[
@@ -223,6 +223,7 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "label",
             "disabled",
             "control_id",
+            "on_change",
             "on_cancel",
             "class",
             "key",
@@ -258,6 +259,85 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Allowed literal string tokens for UI component properties (single source of truth
+/// shared by type checking, `help ui`, and MCP `ui`).
+pub fn ui_prop_allowed_values(tag: &str, prop: &str) -> Option<&'static [&'static str]> {
+    match (tag, prop) {
+        ("Particles", "kind") => Some(&["snow", "rain", "sparks", "stars"]),
+        ("Shader", "kind") => Some(&["aurora", "ocean", "plasma"]),
+        ("Landscape", "sky") => Some(&["aurora", "dawn", "night"]),
+        ("Landscape", "terrain") => Some(&["fjord", "islands", "open"]),
+        ("Solid", "kind") => Some(&["crystal", "cube", "diamond", "torus"]),
+        ("Motion", "effect") => Some(crate::theme::MOTION_EFFECTS),
+        (_, "width") => Some(&["auto", "full", "sm", "md", "lg"]),
+        (_, "radius") => Some(&["none", "sm", "md", "lg", "full"]),
+        (_, "hide_on") => Some(&["mobile", "desktop"]),
+        ("Column" | "Row" | "Card", "tone") => {
+            Some(&["default", "muted", "accent", "success", "warning", "danger"])
+        }
+        ("Badge" | "Stat" | "Avatar" | "Chart", "tone") => {
+            Some(&["neutral", "info", "accent", "success", "warning", "danger"])
+        }
+        ("Banner", "tone") => Some(&["info", "success", "warning", "error", "danger"]),
+        ("Button", "variant") => Some(&["primary", "secondary", "ghost", "danger", "nav"]),
+        ("Button", "size") => Some(&["sm", "md", "lg"]),
+        ("Card", "variant") => Some(&["default", "elevated", "list", "item", "product", "sidebar"]),
+        ("Link", "variant") => Some(&["default", "muted", "button"]),
+        ("Spinner" | "Avatar" | "Price", "size") => Some(&["sm", "md", "lg"]),
+        ("Row", "align") => Some(&["start", "center", "end", "stretch", "baseline"]),
+        ("Row", "justify") => Some(&["start", "center", "end", "between", "around", "evenly"]),
+        ("Row", "compact") => Some(&["wrap", "stack", "keep"]),
+        ("Input", "kind") => Some(&[
+            "text", "password", "email", "number", "search", "tel", "url", "date",
+        ]),
+        ("Chart", "kind") => Some(&["bar", "line", "area"]),
+        _ => None,
+    }
+}
+
+/// Human/LLM-readable type label for a UI component property.
+pub fn ui_prop_type_name(tag: &str, prop: &str) -> &'static str {
+    match (tag, prop) {
+        ("Checkbox", "on_change") => "Action<Bool>",
+        ("Tabs" | "Select", "on_change") | ("FileUpload", "on_upload" | "on_error") => {
+            "Action<String>"
+        }
+        ("Button", "on_click" | "on_long_press" | "on_cancel")
+        | ("Image", "on_click")
+        | ("Modal", "on_close")
+        | ("Input" | "Textarea", "on_submit" | "on_cancel")
+        | ("Select", "on_cancel") => "Action",
+        ("Tabs", "items") | ("Table", "columns") | ("Chart", "labels") | ("Select", "options") => {
+            "List<String>"
+        }
+        ("Chart", "values") => "List<Float>",
+        ("Table", "rows") => "List<List<String>>",
+        ("Motion" | "Solid" | "Landscape" | "Canvas", "paused")
+        | ("Landscape", "village")
+        | (
+            _,
+            "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open"
+            | "copyable",
+        ) => "Bool",
+        (
+            "Circle" | "Rect" | "Line",
+            "x" | "y" | "x1" | "y1" | "x2" | "y2" | "radius" | "width" | "height" | "weight",
+        )
+        | ("Particles", "wind" | "gravity" | "speed" | "size")
+        | ("Shader", "field" | "speed" | "intensity")
+        | ("Solid", "speed")
+        | ("Shape", "weight") => "Float",
+        (
+            _,
+            "gap" | "padding" | "columns" | "height" | "width" | "cents" | "rows" | "max_length"
+            | "duration" | "delay" | "amount" | "fps" | "time" | "seed" | "count" | "opacity"
+            | "particles" | "wind" | "intensity" | "speed",
+        )
+        | ("ProgressBar", "value" | "max") => "Int",
+        _ => "String",
+    }
+}
 
 const KNOWN_EFFECTS: &[&str] = &[
     "db",
@@ -1719,13 +1799,14 @@ impl<'a> Checker<'a> {
                     if !matches!(
                         param.ty.name.as_str(),
                         "String" | "Id" | "Int" | "Float" | "Bool"
-                    ) {
+                    ) && !self.is_unit_enum(&param.ty.name)
+                    {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0138",
                                 "http",
                                 format!(
-                                    "Route parameter ':{}' on '{}.{}' must have a scalar type (String, Id, Int, Float, or Bool), found '{}'",
+                                    "Route parameter ':{}' on '{}.{}' must have a scalar or unit enum type, found '{}'",
                                     pp, service.name, method.name, param.ty.display()
                                 ),
                                 param.ty.span,
@@ -1745,22 +1826,34 @@ impl<'a> Checker<'a> {
                 if !matches!(
                     inner.name.as_str(),
                     "String" | "Id" | "Int" | "Float" | "Bool"
-                ) {
+                ) && !self.is_unit_enum(&inner.name)
+                {
+                    let hint = if self.enums.contains_key(&inner.name) {
+                        "Payload enums require a JSON body (@post, @put, or @patch), or accept Option<String> in query parameters."
+                    } else {
+                        "Use @post, @put, or @patch to accept JSON models or lists in the request body."
+                    };
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0138",
                             "http",
                             format!(
-                                "Query parameter '{}' on '{} {}' must be scalar or Option<scalar>, found '{}'",
+                                "Query parameter '{}' on '{} {}' must be scalar, unit enum, or Option<...>, found '{}'",
                                 p.name, route.method, route.path, p.ty.display()
                             ),
                             p.ty.span,
                         )
-                        .with_hint("Use @post, @put, or @patch to accept JSON models or lists in the request body."),
+                        .with_hint(hint),
                     );
                 }
             }
         }
+    }
+
+    fn is_unit_enum(&self, name: &str) -> bool {
+        self.enums.get(name).is_some_and(|ed| {
+            !ed.variants.is_empty() && ed.variants.iter().all(|v| v.payload.is_none())
+        })
     }
 
     fn check_worker(&mut self, service: &ServiceDecl, method: &FnDecl) {
@@ -4746,7 +4839,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
 
-                    // Enum variant constructor or Enum.values()
+                    // Enum variant constructor, Enum.values(), or Enum.parse(text)
                     if let Some(ed) = self.enums.get(root).cloned() {
                         if field == "values" {
                             if !args.is_empty() {
@@ -4763,6 +4856,43 @@ impl<'a> Checker<'a> {
                                     )
                                     .with_hint(format!(
                                         "Call '{}.values()' with no arguments.",
+                                        ed.name
+                                    )),
+                                );
+                            }
+                            return;
+                        }
+                        if field == "parse" {
+                            for arg in args {
+                                self.check_expr(&arg.value, scope, ctx, state_names, effects);
+                            }
+                            if ed.variants.iter().any(|v| v.payload.is_some()) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0122",
+                                        "type",
+                                        format!(
+                                            "'{}.parse()' is only available on unit enums (without payload variants)",
+                                            ed.name
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint("Use json.decode or a match block for enums that carry payloads."),
+                                );
+                            } else if args.len() != 1 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        format!(
+                                            "'{}.parse()' expects 1 argument (String), got {}",
+                                            ed.name,
+                                            args.len()
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Call '{}.parse(text)' with a String value.",
                                         ed.name
                                     )),
                                 );

@@ -1524,12 +1524,21 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
             let mut arg_exprs = Vec::new();
             for p in &m.params {
                 if path_set.contains(p.name.as_str()) {
-                    arg_exprs.push(format!(
-                        "__ae_parseScalar(params[{}], {}, {})",
-                        escape_str(&p.name),
-                        escape_str(&p.ty.name),
-                        escape_str(&p.name)
-                    ));
+                    if ctx.enums.contains_key(&p.ty.name) {
+                        arg_exprs.push(format!(
+                            "__ae_decode_{}(params[{}], {})",
+                            p.ty.name,
+                            escape_str(&p.name),
+                            escape_str(&p.name)
+                        ));
+                    } else {
+                        arg_exprs.push(format!(
+                            "__ae_parseScalar(params[{}], {}, {})",
+                            escape_str(&p.name),
+                            escape_str(&p.ty.name),
+                            escape_str(&p.name)
+                        ));
+                    }
                 } else if raw_body_only {
                     arg_exprs.push("rawBody".to_string());
                 } else if single_complex_body && p.name == non_path[0].name {
@@ -1558,9 +1567,20 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                                 .first()
                                 .map(|t| t.name.as_str())
                                 .unwrap_or("String");
+                        if ctx.enums.contains_key(inner_name) {
+                            arg_exprs.push(format!(
+                                "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? None : some(__ae_decode_{inner_name}(__q, {k})); }})())"
+                            ));
+                        } else {
+                            arg_exprs.push(format!(
+                                "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? None : some(__ae_parseScalar(__q, {}, {k})); }})())",
+                                escape_str(inner_name)
+                            ));
+                        }
+                    } else if ctx.enums.contains_key(&p.ty.name) {
                         arg_exprs.push(format!(
-                            "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? None : some(__ae_parseScalar(__q, {}, {k})); }})())",
-                            escape_str(inner_name)
+                            "__ae_decode_{}(url.searchParams.get({k}), {k})",
+                            p.ty.name
                         ));
                     } else {
                         arg_exprs.push(format!(

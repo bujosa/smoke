@@ -115,20 +115,20 @@ Place model, api and page together. CRUD assigns id: String and creates TaskApi.
 
 ## Declarations
 - `import "./m.ae"` | `import "pkg"` | `import "pkg/sub"` | `import "pkg" as p` | `import { A, B as C } from "pkg"` — bare imports resolve via `aether.json` dependencies with compile-time capability sandboxing (`E0309` enforces package `permissions`).
-- `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`.
+- `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`. Unit enums (no payload variants) also provide `E.parse(text: String) -> Option<E>`, `val.to_string() -> String`, and work directly as `@get`/`@delete` path or query parameters (`Option<E>` for optional query params).
 - `model M { id: String; @ref(Parent, cascade) @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `@ref(Target[, restrict|cascade|set_null])` enforces SQLite & JSON FKs; `rec.with(f: v)` updates immutably.
 - `fn f(a: T) -> R [uses [...]] [requires expr] { ... }` | `extern fn f(...) -> R from "./mod.mjs" uses [...]`
 - `service S { @get "/api/x/:id" @cache 30 @rate_limit 120 fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete`), auto OpenAPI 3.1 (`/_aether/openapi.json` + `/_aether/docs`), a JSON body that fills the parameters by name (`{"title": "Tea"}` for `fn add(title: String)`; a lone `body: String` parameter receives the raw body), sliding-window `@rate_limit N` (429), DB-write-invalidated `@cache N` (X-Aether-Cache), and background jobs (`@every`/`@cron`).
-- `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} on_channel "room" (msg: String) {} fn act() { optimistic { ... } } render { ... Slot() ... } }` (`E0310` restricts `optimistic` to views; auto-rolls back state on `Err`).
+- `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} on_channel "room" (msg: String) {} fn act() uses [net] { optimistic { ... } } render { ... Slot() ... } }` (`E0310` restricts `optimistic` to views; auto-rolls back state on `Err`).
 - `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`). Call a service method as `S.method(args)`, in tests too. A failed `assert a == b` reports both values.
 
-- Literal route segments win over parameters. Avoid equivalent paths such as `/items/:id` and `/items/:slug`. Use `Option<T>` for optional query parameters.
+- Literal route segments win over parameters. Avoid equivalent paths such as `/items/:id` and `/items/:slug`. `@get`/`@delete` query parameters accept scalars (`String`, `Id`, `Int`, `Float`, `Bool`), unit enums, or `Option<...>` of those; use `@post`/`@put`/`@patch` for models, lists, or payload enums.
 - `test --json` puts output in each case's optional `logs`. `verify --json` checks, tests, then builds. Check the exit status and parse stdout once.
 
 ## Backend APIs
 - `db` (`db.read`/`db.write`): `db.all("M")`, `db.find("M", id)->Option<M>`, `db.exists("M", id)->Bool`, `db.search("M", query [, limit, offset])->List<M>`, `db.children("Child", "fk", parent_id)->List<Child>`, `db.parent("Parent", fk_id)->Option<Parent>`, `db.where("M", f: v, f_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int)->List<M>`, `db.first(...)`, `db.count(...)`, `db.insert("M", r)->M` (strict), `db.upsert("M", r)->M`, `db.update("M", id, r)->M`, `db.patch("M", id, f: v, ...)->Option<M>`, `db.delete("M", id)->Bool`, `db.delete_where("M", f: v, ...)->Int`, `db.transaction(() => { ... ok(v) })`; optional zero-dep Turso/LibSQL HTTP cloud sync via `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
 - `auth`: `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.hash_password(pwd)`, `auth.verify_password(pwd, hash)`, `auth.hmac_sha256(secret, payload)`, `auth.timing_safe_eq(a, b)` (`uses [secrets]`); `auth.user`, `auth.admin`; `auth.act_as(id, role)` (test-only).
-- REST unwraps the outer `Option` (404 for None) and `Result`. Model constraints apply to copies and writes (400), duplicate unique values return 409. Edge development sessions live for up to 24h on a single isolate and require a fresh sign-in after restarts.
+- REST unwraps outer `Option` (404 for None) and `Result`, and serializes nested `Option<T>` fields as plain JSON values or `null` (matching OpenAPI 3.1). Model constraints apply to copies and writes (400), duplicate unique values return 409. Edge development sessions live for up to 24h on a single isolate and require a fresh sign-in after restarts.
 - `http` (server-only): `http.header(name)->Option<String>`, `http.cookie(name)->Option<String>`, `http.method()`, `http.path()`, `http.ip()`; `http.set_header(k, v)` (test-only).
 - `queue` (`db.read`/`db.write`) & `@worker "topic" @retries 3`: `queue.enqueue(topic, payload)->String`, `queue.pending(topic)->Int`, `queue.dead_letters(topic)->Int`, `queue.drain()->Int`, `queue.retry(jobId)->Bool`. Reads need db.read. Other operations need db.write. Use one worker per topic taking zero arguments or one String. @retries sets the total attempt limit (default 3). E0143 invalid topic/signature, E0144 duplicate topic.
 - Enqueue a record ID in the same db.transaction as the record. On a file-backed server, SQLite keeps pending jobs, dead letters and completed counts across restarts. Delivery may repeat. Make effects idempotent. After exhaustion, retry a dead job once per replay by its job ID. GET /_aether/queues reports counts, storage and topics. JSON, :memory: and edge queues are volatile. In tests and edge call queue.drain() explicitly outside transactions.
@@ -141,14 +141,57 @@ Place model, api and page together. CRUD assigns id: String and creates TaskApi.
 - `realtime` (`uses [net]`, Server/Web/Mobile): `realtime.publish(channel, payload)->Bool`, `realtime.presence(channel)->Int`; WebSocket endpoint `GET /_aether/ws?channel=<name>` + `on_channel "room" (msg: String) {}`.
 - `ai` (`uses [ai]`, Server/Edge): `ai.complete(prompt [, system, model, temperature, max_tokens])->Result<String,String>`, `ai.stream(prompt [, channel, on_token, system, model])->Result<String,String>` (live SSE/WS token streaming), `ai.extract("Model", prompt [, system, model, temperature])->Result<Model,String>` (input JSON Schema via `aether_schema`, runtime `where` validation), `ai.embed(text [, model])->Result<List<Float>,String>`, `ai.cosine(a, b)->Float` (pure universal), `ai.mock(pattern, response)` (test-only).
 - Media & Observability: `POST /_aether/upload` (raw/JSON/multipart) + `GET /_aether/files/:key` (immutable ETag); automatic `X-Request-Id`, `Server-Timing: app;dur=...`, and `GET /_aether/metrics` (Prometheus text or `?format=json`).
-- Universal: `len`, `uid()`, `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `time.wait(ms)`, `time.now()`, `time.iso()`, `rand.int(a, b)`, `rand.float()`, `rand.bool()`, `rand.uuid()`, `rand.pick(xs)`, `log.info/warn/error`.
+- Pure universal built-ins (no `uses`): `len`, `uid()`, `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `crypto.uuid()`, `crypto.sha256`, `crypto.base64_encode/decode`, `ai.cosine`. Effectful universal namespaces: `time.wait(ms)`/`time.now()`/`time.iso()` (`uses [time]`), `rand.int(a, b)`/`rand.float()`/`rand.bool()`/`rand.uuid()`/`rand.pick(xs)` (`uses [rand]`), `log.info/warn/error` (`uses [log]`).
 
 ## UI Primitives & Tokens
+Complete `view` + `render` pattern (methods declare their own `uses [...]`; `state` updates directly; `for`/`if`/`else` work inside `render`; `Heading`/`Subheading`/`Text` accept positional text, while `Badge`/`Banner` take `text:`):
+```aether
+view Board uses [ui, net] {
+  state items: List<Item> = []
+  state filter: String = "All"
+  state title: String = ""
+  state error: String = ""
+  derived count = items.len()
+
+  fn reload() uses [net] { items = Items.list(filter) }
+  fn add() uses [net] {
+    match Items.create(title) {
+      Ok(_) => { title = "" error = "" reload() }
+      Err(msg) => { error = msg }
+    }
+  }
+  on_mount { reload() }
+  on_live [Item] { reload() }
+
+  render {
+    Page(title: "Board", lang: "en", theme: "focus") {
+      Column(gap: 16, width: "md") {
+        Heading("Board ({count})")
+        if error != "" { Banner(text: error, tone: "error") }
+        Row(gap: 8, align: "end") {
+          Input(value: bind title, label: "Title", placeholder: "New item", grow: true, on_submit: add)
+          Select(value: bind filter, label: "Filter", options: ["All", "Open", "Done"], on_change: (_) => reload())
+          Button(label: "Add", variant: "primary", on_click: add)
+        }
+        for item in items {
+          Card(key: item.id, padding: 12) {
+            Row(justify: "between", align: "center") {
+              Text(item.name)
+              Badge(text: "Active", tone: "success")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+route "/" -> Board
+```
 - Shared themes use `theme Aurora { primary: "#55368A" background: "#F8F6FC" font: "serif" spacing: 18 radius: 16 motion: "rise" duration: 520 }`. Apply with `Page(theme: "Aurora")` or `page Home(theme: "Aurora")`. Other optional fields are `on_primary`, `text`, `muted`, `surface`, `border`, `font_size` and `title_size`. Colors are #RRGGBB. Wrap the elements to animate in `Motion()`. Explicit component options win. See `context --json` for theme names.
 - For web and desktop use a local bare CSS import, e.g. `import "./theme.css"`, and `Heading("Hello", class: "hero")`. Built-in elements except Slot accept `class: String`, including conditional strings. Compact lists accept `page Home(class: "tasks") { ... }`. CSS is global in first-import order after the base styles. Use local UTF-8 files under the entry directory. No CSS preprocessing or asset copying. Native mobile uses themes and component props.
-- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark|docs|ocean")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
-- Display (20): `CodeBlock(code, lang?, title?, copyable?)`, `Chart(kind: "bar|line|area", title?, labels, values, tone?)`, `Accordion(title, open?) { ... }`, `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading(text, control_id?)`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
-- Controls (7): `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button(label, accessibility_label?, on_click, on_long_press?)`, `Checkbox`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`, `FileUpload(label?, accept?, on_upload: (url) => ..., on_error: (message) => ...)`
+- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone: "default|muted|accent|success|warning|danger"`, `hide_on: "mobile|desktop"`): `Page(title, lang?: "en", theme: "focus|store|dark|docs|ocean")`, `Column`, `Row(align: "start|center|end|stretch|baseline", justify: "start|center|end|between|around|evenly", compact: "wrap|stack|keep")`, `Grid`, `Split`, `Card(variant: "default|elevated|list|item|product|sidebar")`, `Divider`, `Slot`
+- Display (20): `CodeBlock(code, lang?, title?, copyable?)`, `Chart(kind: "bar|line|area", title?, labels, values, tone?)`, `Accordion(title, open?) { ... }`, `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price(cents, size: "sm|md|lg")`, `SpecRow`, `Heading(text, control_id?)`, `Subheading`, `Text`, `Badge(text, tone: "neutral|info|accent|success|warning|danger")`, `Stat(label, value, tone: "neutral|info|accent|success|warning|danger")`, `ProgressBar`, `Banner(text, tone: "info|success|warning|error|danger")`, `EmptyState`, `Splash`, `Modal`
+- Controls (7): `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select(value: bind s, options: List<String>, label?, on_change?: (v) => ...)`, `Button(label, variant: "primary|secondary|ghost|danger|nav", size: "sm|md|lg", accessibility_label?, on_click, on_long_press?)`, `Checkbox(checked: bind b, label, on_change?: (b) => ...)`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`, `FileUpload(label?, accept?, on_upload: (url) => ..., on_error: (message) => ...)`
 - Animated drawing: `aether new animation orbit` then `aether verify`. Inside `Canvas(width: 960, height: 540, fps: 30, duration: 8000) { Circle(x: 60 + 840 * progress, y: 270, radius: 40) }` each frame binds `progress` (0..1), `seconds` (Float) and `frame_ms` (Int). Use Rect, Circle, Line, Shape, Shader(kind: "aurora"|"plasma"|"ocean") and Particles(kind: "snow"|"rain"|"stars"|"sparks"). Put buttons outside Canvas. Set `paused` or seek with `time` in ms.
 - Inside Canvas, `Shader(field: 0.5 + 0.5 * math.sin(6 * u + seconds), color: "#161642", accent: "#59F6CE")` mixes two colors. Normalized pixel coordinates u and v start at the top left. Supports numeric variables, + - * /, abs, min, max, math.pi(), math.sin, math.cos, math.sqrt, math.lerp and math.atan2. Preset props kind, speed and intensity cannot be combined with field.
 - `aether video app.ae --out clip.mp4` runs trusted local code with one unconditional Canvas or Landscape in the root view. Renders initial state without controls. Optional `--audio track.mp3` uses a local audio track, trimmed or padded with silence to match the drawing and encoded as AAC. Silent by default. Requires Node, FFmpeg with libx264, and `npm install --prefix target/render --no-save @napi-rs/canvas@0.1.100`. Never overwrites existing files.
@@ -171,7 +214,7 @@ From the project root, use `aether help --json` for commands, options and exampl
 - Offline library registry: `aether pkg publish utils --registry registry` and `aether add utils --registry registry --version 0.1.0`. Dependencies must come from the same registry and are pinned by version and integrity. Verify the entire graph with `aether pkg audit --locked` before building.
 - For Expo, build, then run `npm install`, `npm run typecheck` and `npm start` in `dist/mobile`. Use Expo Go for SDK 52. Set `EXPO_PUBLIC_ORKALIO_API_URL` before starting Expo for a physical device or a custom server port. Never put secrets in public variables.
 - Every check is always on: numeric narrowing (an `Int` never takes a `Float`), list and map literals of one type, and callback parameter types. Division of two numbers yields Float. Use floor, ceil or round to choose an Int deliberately. `--strict` (MCP `strict: true`) is still accepted and changes nothing.
-- `aether spec --core` (MCP `aether_spec` with `core: true`) prints only the language: syntax, rules, lambdas and concurrency.
+- Modular references: `aether spec --core` (language only), `--fullstack` (rules + services + DB + UI views without animation/video/CLI), `--service` (rules + services + backend APIs), or `--ui` (views + UI primitives + themes + animation). MCP `aether_spec` accepts `section: "core"|"fullstack"|"service"|"ui"|"full"` (or `core: true`). Inspect exact prop types & allowed tokens with `aether help ui Button --json` or MCP `aether_ui`.
 - Inspect with `aether context [--json]`, `outline --json` and `check --json`. Review diagnostics before `fix --json` or `fmt --write`, which edit files. Verify with `test --json` and `build --target all|web|server|mobile|edge|console|desktop [--minify]`.
 - Use `aether schema --model Note` (MCP `aether_schema`), `openapi`, `migrate [--from old.ae] [--dialect sqlite|postgres] [--out path] [--json]` or `aether sdk --lang ts|python`.
 - Extend a project with `aether generate crud Product --dry-run` (also model, service, view). Run again without --dry-run to add a new file and its import. Check, test, then build with `aether verify --minify`.
@@ -191,5 +234,62 @@ pub fn core() -> String {
     let (title, rest) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
     format!(
         "{title}\n\nThe language only. For UI components, backend APIs, the CLI and MCP tools read the full reference with `aether spec`.\n\n{rest}\n"
+    )
+}
+
+fn spec_title() -> &'static str {
+    AETHER_AGENT_SPEC
+        .lines()
+        .next()
+        .unwrap_or("# Aether (.ae) — AI-Agent Quick Reference")
+}
+
+fn spec_section(heading: &str) -> &'static str {
+    let marker = format!("\n## {heading}\n");
+    let Some(start) = AETHER_AGENT_SPEC.find(&marker) else {
+        return "";
+    };
+    let slice = &AETHER_AGENT_SPEC[start + 1..];
+    match slice[3..].find("\n## ") {
+        Some(end) => &slice[..end + 3],
+        None => slice,
+    }
+}
+
+/// Backend/API slice: core rules, declarations, and backend APIs (without UI, animation, or CLI).
+pub fn service() -> String {
+    format!(
+        "{}\n\nBackend & service reference (core rules + declarations + backend APIs). Use `aether spec` for UI, animation and CLI.\n\n{}\n\n{}\n\n{}\n",
+        spec_title(),
+        spec_section("Core Rules"),
+        spec_section("Declarations"),
+        spec_section("Backend APIs"),
+    )
+}
+
+/// UI slice: reactive views, themes, CSS, layout/display/control primitives, and animation/3D.
+pub fn ui() -> String {
+    format!(
+        "{}\n\nUI & view reference (reactive views, primitives, tokens, themes and animation). Use `aether spec --core` for language syntax.\n\n{}\n",
+        spec_title(),
+        spec_section("UI Primitives & Tokens"),
+    )
+}
+
+/// Full-stack slice: core rules, declarations, backend APIs, and core UI views/layout/controls
+/// (omitting Canvas/Shaders/MP4/3D/Landscape and CLI/MCP catalogues for smaller agent prompts).
+pub fn fullstack() -> String {
+    let ui_all = spec_section("UI Primitives & Tokens");
+    let ui_core = ui_all
+        .split("\n- Animated drawing:")
+        .next()
+        .unwrap_or(ui_all);
+    format!(
+        "{}\n\nFull-stack reference (core rules + services + backend APIs + reactive views & UI controls). Use `aether spec --ui` for animation/3D or `aether spec` for the full reference.\n\n{}\n\n{}\n\n{}\n\n{}\n",
+        spec_title(),
+        spec_section("Core Rules"),
+        spec_section("Declarations"),
+        spec_section("Backend APIs"),
+        ui_core,
     )
 }

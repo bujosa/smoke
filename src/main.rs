@@ -64,6 +64,12 @@ fn main() {
         "spec" => {
             let text = if rest.has("--core") {
                 aether::spec::core()
+            } else if rest.has("--fullstack") {
+                aether::spec::fullstack()
+            } else if rest.has("--service") {
+                aether::spec::service()
+            } else if rest.has("--ui") {
+                aether::spec::ui()
             } else {
                 AETHER_AGENT_SPEC.to_string()
             };

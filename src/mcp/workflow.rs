@@ -1,7 +1,7 @@
 //! Project workflows shared by both MCP command names.
 use super::{bool_prop, req_str, str_prop, tool_schema};
 use crate::brand::Brand;
-use crate::checker::UI_COMPONENTS;
+use crate::checker::{ui_prop_allowed_values, ui_prop_type_name, UI_COMPONENTS};
 use crate::generate::{generate, KINDS};
 use crate::json::Json;
 use crate::json_parse::JsonVal;
@@ -196,12 +196,27 @@ pub(super) fn run(tool: &str, args: Option<&JsonVal>, brand: Brand) -> Result<St
                 .iter()
                 .filter(|(tag, _)| query.map_or(true, |q| tag.eq_ignore_ascii_case(q)))
                 .map(|(tag, props)| {
+                    let details: Vec<(String, Json)> = props
+                        .iter()
+                        .map(|p| {
+                            let mut fields =
+                                vec![("type".to_string(), Json::s(ui_prop_type_name(tag, p)))];
+                            if let Some(vals) = ui_prop_allowed_values(tag, p) {
+                                fields.push((
+                                    "values".to_string(),
+                                    Json::Arr(vals.iter().map(|v| Json::s(*v)).collect()),
+                                ));
+                            }
+                            ((*p).to_string(), Json::Obj(fields))
+                        })
+                        .collect();
                     Json::obj(vec![
                         ("name", Json::s(*tag)),
                         (
                             "props",
                             Json::Arr(props.iter().map(|p| Json::s(*p)).collect()),
                         ),
+                        ("prop_details", Json::Obj(details)),
                     ])
                 })
                 .collect();

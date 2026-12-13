@@ -177,8 +177,11 @@ fn tools_manifest(brand: Brand) -> Json {
     Json::Arr(vec![
         tool_schema(brand,
             "aether_spec",
-            "Read the Aether language rules and the CLI and MCP workflow for agents. Pass core: true for the language alone.",
-            vec![("core", bool_prop("Return only the language: syntax, rules, lambdas and concurrency"))],
+            "Read the Aether language rules and the CLI and MCP workflow for agents. Pass section ('core', 'fullstack', 'service', 'ui', or 'full') or core: true for a smaller slice.",
+            vec![
+                ("core", bool_prop("Return only the language: syntax, rules, lambdas and concurrency")),
+                ("section", str_prop("Optional slice: 'core', 'fullstack', 'service', 'ui', or 'full'")),
+            ],
             vec![],
         ),
         tool_schema(brand,
@@ -348,8 +351,25 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>, brand: Brand) -> Result<Str
     match name {
         "aether_examples" | "aether_new" | "aether_plan" | "aether_generate" | "aether_ui"
         | "aether_build" | "aether_verify" => workflow::run(name, args, brand),
-        "aether_spec" if workflow::flag(args, "core")? => Ok(brand.text(&crate::spec::core())),
-        "aether_spec" => Ok(brand.text(AETHER_AGENT_SPEC)),
+        "aether_spec" => {
+            let text = if workflow::flag(args, "core")? {
+                crate::spec::core()
+            } else {
+                match args.and_then(|v| v.get("section")).and_then(|v| v.as_str()) {
+                    None | Some("full") => AETHER_AGENT_SPEC.to_string(),
+                    Some("core") => crate::spec::core(),
+                    Some("fullstack") => crate::spec::fullstack(),
+                    Some("service") => crate::spec::service(),
+                    Some("ui") => crate::spec::ui(),
+                    Some(other) => {
+                        return Err(format!(
+                            "Unknown spec section '{other}'. Choose core, fullstack, service, ui, or full."
+                        ));
+                    }
+                }
+            };
+            Ok(brand.text(&text))
+        }
         "aether_check" => {
             let file = req_str(args, "file")?;
             let res = crate::analyze_file_with_mode(file, workflow::flag(args, "strict")?)?;

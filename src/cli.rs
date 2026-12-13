@@ -1,7 +1,7 @@
 //! One command catalog drives help, option validation and project entry selection.
 use super::brand;
 use aether::{
-    checker::{closest_match, UI_COMPONENTS},
+    checker::{closest_match, ui_prop_allowed_values, ui_prop_type_name, UI_COMPONENTS},
     json_parse::parse_json,
     project::{build_target, discover},
     scaffold::{templates_json, STARTERS},
@@ -99,7 +99,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
             &["--out file.tar.gz", "--dry-run", "--json"], "pkg pack --dry-run"),
     ]),
     (["Editors and agents", "Editores y agentes"], &[
-        command("spec", Nothing, "Read the language reference", "Consulta la referencia del lenguaje", &["--core"], "spec --core"),
+        command("spec", Nothing, "Read the language reference", "Consulta la referencia del lenguaje", &["--core", "--fullstack", "--service", "--ui"], "spec --fullstack"),
         command("context", Project, "Summarize the project for an agent", "Resume el proyecto para un agente", JSON, "context --json"),
         command("lsp", Nothing, "Start the editor server over stdio", "Inicia el servidor del editor por stdio", &[], "lsp"),
         command("mcp", Nothing, "Start the MCP server over stdio", "Inicia el servidor MCP por stdio", &[], "mcp"),
@@ -175,12 +175,27 @@ fn ui_help(component: Option<&str>, language: usize, json: bool) -> Result<(), S
     if json {
         let components = items
             .map(|(tag, props)| {
+                let details: Vec<(String, Json)> = props
+                    .iter()
+                    .map(|prop| {
+                        let mut fields =
+                            vec![("type".to_string(), Json::s(ui_prop_type_name(tag, prop)))];
+                        if let Some(vals) = ui_prop_allowed_values(tag, prop) {
+                            fields.push((
+                                "values".to_string(),
+                                Json::Arr(vals.iter().map(|v| Json::s(*v)).collect()),
+                            ));
+                        }
+                        ((*prop).to_string(), Json::Obj(fields))
+                    })
+                    .collect();
                 Json::obj(vec![
                     ("name", Json::s(*tag)),
                     (
                         "props",
                         Json::Arr(props.iter().map(|prop| Json::s(*prop)).collect()),
                     ),
+                    ("prop_details", Json::Obj(details)),
                 ])
             })
             .collect();
@@ -190,10 +205,20 @@ fn ui_help(component: Option<&str>, language: usize, json: bool) -> Result<(), S
         );
     } else if component.is_some() {
         for (name, props) in items {
+            let formatted: Vec<String> = props
+                .iter()
+                .map(|prop| {
+                    if let Some(vals) = ui_prop_allowed_values(name, prop) {
+                        format!("{prop}: \"{}\"", vals.join("\" | \""))
+                    } else {
+                        format!("{prop}: {}", ui_prop_type_name(name, prop))
+                    }
+                })
+                .collect();
             println!(
                 "{name}\n{}\n  {}",
                 ["Accepted properties", "Propiedades disponibles"][language],
-                props.join(", ")
+                formatted.join("\n  ")
             );
             if *name == "Page" {
                 let example = [
@@ -356,6 +381,30 @@ fn command_help(cmd: &Command, language: usize) {
                 [
                     "the language only, without UI, APIs and tools",
                     "solo el lenguaje, sin interfaz, APIs ni herramientas"
+                ][language]
+            );
+        } else if *opt == "--fullstack" {
+            println!(
+                "    {opt} ({})",
+                [
+                    "core rules, services, backend APIs and UI views (without animation/CLI)",
+                    "reglas, servicios, APIs de backend y vistas UI (sin animación ni CLI)"
+                ][language]
+            );
+        } else if *opt == "--service" {
+            println!(
+                "    {opt} ({})",
+                [
+                    "core rules, declarations and backend APIs (without UI or CLI)",
+                    "reglas, declaraciones y APIs de backend (sin UI ni CLI)"
+                ][language]
+            );
+        } else if *opt == "--ui" {
+            println!(
+                "    {opt} ({})",
+                [
+                    "views, UI primitives, prop tokens, themes and animation",
+                    "vistas, componentes UI, tokens de props, temas y animación"
                 ][language]
             );
         } else if opt.starts_with("--model ") {
