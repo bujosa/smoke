@@ -1,4 +1,4 @@
-name: Aether CI
+name: Orkalio CI
 
 on:
   push:
@@ -11,13 +11,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting and compiler warnings
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run Rust compiler test suite
-        run: cargo test
+      - name: Run compiler tests with Node.js
+        run: AETHER_TEST_RUNTIME=node cargo test
+      - uses: oven-sh/setup-bun@v2
+      - name: Check generated applications with Bun
+        run: AETHER_TEST_RUNTIME=bun cargo test --test quality_tests --test toco_tests --test task_groups
       - name: Build release compiler
-        run: cargo build --release
+        run: cargo build --release --bins
+      - name: Check the generated notes and file uploads
+        run: |
+          npm install --prefix "$RUNNER_TEMP/notes-ui" --ignore-scripts --no-audit --no-fund --no-save jsdom@26.1.0
+          NODE_PATH="$RUNNER_TEMP/notes-ui/node_modules" node --test tests/css_web.cjs tests/simple_web.cjs tests/notes_web.cjs tests/uploads_web.cjs tests/solid_web.cjs tests/solid_torus.cjs tests/private_uploads.mjs tests/registro.mjs tests/tiendas.mjs tests/checkout.mjs tests/task_groups.mjs
+      - name: Verify animation export and decoded frames
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          npm install --prefix target/render --ignore-scripts --no-audit --no-fund --no-save @napi-rs/canvas@0.1.100
+          NODE_PATH="$PWD/target/render/node_modules" node --test tests/film_clock.cjs tests/film_field.cjs tests/film_effects.cjs tests/film_loop.cjs
+          node scripts/check-video.mjs
+      - name: Verify the complete MCP workflow
+        run: |
+          AETHER_TEST_RUNTIME=node node scripts/check-mcp.mjs
+          node scripts/eval-agents.mjs --reference
+          node scripts/check-examples.mjs
+          node scripts/check-hello.mjs 250 8 node
+          node scripts/check-hello.mjs 250 8 bun
       - name: Check & test example Aether apps
         run: |
           ./target/release/aether check examples/tasks.ae
@@ -46,11 +75,43 @@ jobs:
           ! grep -q "node:" dist-shop-edge/edge/worker.mjs
           bash scripts/pack-vsix.sh /tmp/aether-ci.vsix
           node --check editors/vscode/extension.js
-          for tmpl in fullstack api minimal; do
-            ./target/release/aether new "/tmp/ci-aether-$tmpl" --template "$tmpl"
-            ./target/release/aether check "/tmp/ci-aether-$tmpl/app.ae"
-            ./target/release/aether test "/tmp/ci-aether-$tmpl/app.ae"
+          node --check editors/vscode/commands.js
+          node --test tests/editor_commands.cjs
+          ./target/release/orkalio help new --es
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/orkalio mcp | grep -q orkalio_generate
+          compiler="$PWD/target/release/orkalio"
+          starters="$(mktemp -d)"
+          "$compiler" build apps/ai-studio.ae --target mobile --strict --minify --out "$starters/studio"
+          (
+            cd "$starters/studio/mobile"
+            npm install --ignore-scripts --no-audit --no-fund
+            npm run typecheck
+          )
+          for tmpl in fullstack simple endpoint api web mobile edge worker minimal console routines package; do
+            "$compiler" new "$tmpl" "$starters/ci-orkalio-$tmpl"
+            (
+              cd "$starters/ci-orkalio-$tmpl"
+              "$compiler" check
+              "$compiler" test
+              if [ "$tmpl" = package ]; then
+                "$compiler" pkg pack
+              else
+                "$compiler" build --minify
+                if [ "$tmpl" = mobile ] || [ "$tmpl" = fullstack ] || [ "$tmpl" = simple ]; then
+                  cd dist/mobile
+                  npm install --ignore-scripts --no-audit --no-fund
+                  npm run typecheck
+                fi
+              fi
+            )
           done
-          ./target/release/aether new /tmp/ci-aether-pkg --template package
-          ./target/release/aether check /tmp/ci-aether-pkg/src/lib.ae
-          ./target/release/aether test /tmp/ci-aether-pkg/src/lib.ae
+
+  native-console:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --test native_console

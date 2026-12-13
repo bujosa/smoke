@@ -22,6 +22,7 @@ use crate::span::{FileMap, Span};
 use crate::symbols::{completion_context_at, ident_at_offset, CompletionContext, SymbolIndex};
 
 pub struct LspServer {
+    brand: crate::brand::Brand,
     workspace_root: Option<PathBuf>,
     overlays: HashMap<PathBuf, String>,
     /// Per-entry set of URIs that have had diagnostics published, so analyzing one
@@ -45,6 +46,7 @@ impl Default for LspServer {
 impl LspServer {
     pub fn new() -> Self {
         Self {
+            brand: crate::brand::Brand::default(),
             workspace_root: None,
             overlays: HashMap::new(),
             published_uris: HashMap::new(),
@@ -109,7 +111,7 @@ impl LspServer {
                     (
                         "serverInfo",
                         Json::obj(vec![
-                            ("name", Json::s("aether-lsp")),
+                            ("name", Json::s(format!("{}-lsp", self.brand.binary()))),
                             ("version", Json::s(env!("CARGO_PKG_VERSION"))),
                         ]),
                     ),
@@ -169,7 +171,9 @@ impl LspServer {
                 {
                     if let Some(path) = uri_to_path(uri) {
                         let canon = fs::canonicalize(&path).unwrap_or(path);
-                        if let Some(text) = params.and_then(|p| p.get("text")).and_then(|v| v.as_str()) {
+                        if let Some(text) =
+                            params.and_then(|p| p.get("text")).and_then(|v| v.as_str())
+                        {
                             self.overlays.insert(canon.clone(), text.to_string());
                         }
                         return (self.reanalyze_and_publish(&canon), false);
@@ -324,7 +328,7 @@ impl LspServer {
                 ("range", lsp_range(sl, sc, el, ec)),
                 ("severity", Json::n(sev)),
                 ("code", Json::s(&diag.code)),
-                ("source", Json::s("aether")),
+                ("source", Json::s(self.brand.binary())),
                 ("message", Json::s(msg)),
             ]));
         }
@@ -352,11 +356,11 @@ impl LspServer {
         notifications
     }
 
-    fn lookup_symbol_at_params(&mut self, params: Option<&JsonVal>) -> Option<crate::symbols::SymbolInfo> {
-        let uri = params?
-            .get("textDocument")?
-            .get("uri")?
-            .as_str()?;
+    fn lookup_symbol_at_params(
+        &mut self,
+        params: Option<&JsonVal>,
+    ) -> Option<crate::symbols::SymbolInfo> {
+        let uri = params?.get("textDocument")?.get("uri")?.as_str()?;
         let pos = params?.get("position")?;
         let line = pos.get("line")?.as_u32()?;
         let character = pos.get("character")?.as_u32()?;
@@ -464,7 +468,10 @@ impl LspServer {
                 let overlaps_range = !(el < req_start_line || sl > req_end_line);
                 if overlaps_range {
                     actions.push(Json::obj(vec![
-                        ("title", Json::s(format!("Aether: {}", fix.title))),
+                        (
+                            "title",
+                            Json::s(format!("{}: {}", self.brand.title(), fix.title)),
+                        ),
                         ("kind", Json::s("quickfix")),
                         ("isPreferred", Json::Bool(true)),
                         (
@@ -492,7 +499,13 @@ impl LspServer {
             }
             if non_overlapping.len() >= 2 {
                 actions.push(Json::obj(vec![
-                    ("title", Json::s("Aether: Fix all auto-fixable issues in file")),
+                    (
+                        "title",
+                        Json::s(format!(
+                            "{}: Fix all auto-fixable issues in file",
+                            self.brand.title()
+                        )),
+                    ),
                     ("kind", Json::s("quickfix")),
                     (
                         "edit",
@@ -612,7 +625,13 @@ impl LspServer {
             return Json::Arr(Vec::new());
         };
 
-        let make_sym = |name: &str, detail: &str, kind: usize, span: Span, sel_span: Span, children: Vec<Json>| -> Option<Json> {
+        let make_sym = |name: &str,
+                        detail: &str,
+                        kind: usize,
+                        span: Span,
+                        sel_span: Span,
+                        children: Vec<Json>|
+         -> Option<Json> {
             let (fe, local) = files.resolve_entry(span);
             if fe.abs_path.as_deref() != Some(canon.as_path()) {
                 return None;
@@ -673,7 +692,9 @@ impl LspServer {
                             make_sym(&m.name, &det, 6, m.span, m.name_span, Vec::new())
                         })
                         .collect();
-                    if let Some(s) = make_sym(&sv.name, "service", 5, sv.span, sv.name_span, children) {
+                    if let Some(s) =
+                        make_sym(&sv.name, "service", 5, sv.span, sv.name_span, children)
+                    {
                         symbols.push(s);
                     }
                 }
@@ -685,17 +706,23 @@ impl LspServer {
                             .as_ref()
                             .map(|t| format!("state: {}", t.display()))
                             .unwrap_or_else(|| "state".to_string());
-                        if let Some(c) = make_sym(&st.name, &det, 13, st.span, st.name_span, Vec::new()) {
+                        if let Some(c) =
+                            make_sym(&st.name, &det, 13, st.span, st.name_span, Vec::new())
+                        {
                             children.push(c);
                         }
                     }
                     for d in &v.deriveds {
-                        if let Some(c) = make_sym(&d.name, "derived", 14, d.span, d.name_span, Vec::new()) {
+                        if let Some(c) =
+                            make_sym(&d.name, "derived", 14, d.span, d.name_span, Vec::new())
+                        {
                             children.push(c);
                         }
                     }
                     for m in &v.methods {
-                        if let Some(c) = make_sym(&m.name, "action", 6, m.span, m.name_span, Vec::new()) {
+                        if let Some(c) =
+                            make_sym(&m.name, "action", 6, m.span, m.name_span, Vec::new())
+                        {
                             children.push(c);
                         }
                     }
@@ -704,7 +731,11 @@ impl LspServer {
                     }
                 }
                 Item::Fn(f) => {
-                    let det = if f.extern_from.is_some() { "extern fn" } else { "fn" };
+                    let det = if f.extern_from.is_some() {
+                        "extern fn"
+                    } else {
+                        "fn"
+                    };
                     if let Some(s) = make_sym(&f.name, det, 12, f.span, f.name_span, Vec::new()) {
                         symbols.push(s);
                     }
@@ -712,6 +743,11 @@ impl LspServer {
                 Item::Route(r) => {
                     let lbl = format!("route \"{}\" -> {}", r.path, r.view_name);
                     if let Some(s) = make_sym(&lbl, "route", 7, r.span, r.view_span, Vec::new()) {
+                        symbols.push(s);
+                    }
+                }
+                Item::Const(c) => {
+                    if let Some(s) = make_sym(&c.name, "let", 14, c.span, c.name_span, Vec::new()) {
                         symbols.push(s);
                     }
                 }
@@ -767,20 +803,16 @@ pub fn discover_entry_file(file_path: &Path, workspace_root: Option<&Path>) -> P
     let canon = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
     let mut cur = canon.parent();
     while let Some(dir) = cur {
-        let cfg = dir.join("aether.json");
+        let cfg = crate::package::manifest_path(dir);
         if cfg.is_file() {
-            if let Ok(raw) = fs::read_to_string(&cfg) {
-                if let Ok(val) = parse_json(&raw) {
-                    if let Some(entry_rel) = val.get("entry").and_then(|v| v.as_str()) {
-                        let candidate = dir.join(entry_rel);
-                        if candidate.is_file() {
-                            return fs::canonicalize(&candidate).unwrap_or(candidate);
-                        }
-                    }
+            if let Ok(manifest) = crate::package::load_manifest(&cfg) {
+                let candidate = dir.join(&manifest.entry);
+                if candidate.is_file() {
+                    return fs::canonicalize(&candidate).unwrap_or(candidate);
                 }
             }
         }
-        if workspace_root.map_or(false, |r| dir == r) {
+        if workspace_root == Some(dir) {
             break;
         }
         cur = dir.parent();
@@ -799,7 +831,10 @@ pub fn discover_entry_file(file_path: &Path, workspace_root: Option<&Path>) -> P
             if let Ok(rd) = fs::read_dir(&dir) {
                 let mut candidates: Vec<PathBuf> = rd
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ae"))
+                    .filter(|p| {
+                        crate::brand::Brand::from_source(p)
+                            .is_some_and(|b| b != crate::brand::Brand::OrcaPreview)
+                    })
                     .collect();
                 candidates.sort();
                 for cand in candidates {
@@ -808,7 +843,11 @@ pub fn discover_entry_file(file_path: &Path, workspace_root: Option<&Path>) -> P
                         continue;
                     }
                     if let Ok(src) = fs::read_to_string(&cand_canon) {
-                        if src.contains("import ") && src.contains(fname) {
+                        let implicit = canon
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|stem| src.contains(&format!("/{stem}\"")));
+                        if src.contains("import ") && (src.contains(fname) || implicit) {
                             return cand_canon;
                         }
                     }
@@ -824,11 +863,17 @@ fn lsp_range(sl: u32, sc: u32, el: u32, ec: u32) -> Json {
     Json::obj(vec![
         (
             "start",
-            Json::obj(vec![("line", Json::n(sl as usize)), ("character", Json::n(sc as usize))]),
+            Json::obj(vec![
+                ("line", Json::n(sl as usize)),
+                ("character", Json::n(sc as usize)),
+            ]),
         ),
         (
             "end",
-            Json::obj(vec![("line", Json::n(el as usize)), ("character", Json::n(ec as usize))]),
+            Json::obj(vec![
+                ("line", Json::n(el as usize)),
+                ("character", Json::n(ec as usize)),
+            ]),
         ),
     ])
 }
@@ -841,57 +886,22 @@ fn id_to_json(id: Option<&JsonVal>) -> Json {
     }
 }
 
-fn json_compact(j: &Json) -> String {
-    let mut out = String::new();
-    write_compact(j, &mut out);
-    out
-}
-
-fn write_compact(j: &Json, out: &mut String) {
-    match j {
-        Json::Null => out.push_str("null"),
-        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Num(n) => out.push_str(&n.to_string()),
-        Json::Str(s) => out.push_str(&crate::json::escape_str(s)),
-        Json::Arr(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_compact(item, out);
-            }
-            out.push(']');
-        }
-        Json::Obj(entries) => {
-            out.push('{');
-            for (i, (k, v)) in entries.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&crate::json::escape_str(k));
-                out.push(':');
-                write_compact(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
 fn rpc_response(id: Option<&JsonVal>, result: Json) -> String {
-    json_compact(&Json::obj(vec![
+    Json::obj(vec![
         ("jsonrpc", Json::s("2.0")),
         ("id", id_to_json(id)),
         ("result", result),
-    ]))
+    ])
+    .to_compact()
 }
 
 fn rpc_notification(method: &str, params: Json) -> String {
-    json_compact(&Json::obj(vec![
+    Json::obj(vec![
         ("jsonrpc", Json::s("2.0")),
         ("method", Json::s(method)),
         ("params", params),
-    ]))
+    ])
+    .to_compact()
 }
 
 pub fn path_to_uri(path: &Path) -> String {
@@ -986,11 +996,18 @@ pub fn write_lsp_message<W: Write>(writer: &mut W, payload: &str) -> io::Result<
 }
 
 pub fn run_lsp_stdio() -> i32 {
+    run_lsp_for(crate::brand::Brand::default())
+}
+
+pub fn run_lsp_for(brand: crate::brand::Brand) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    let mut server = LspServer::new();
+    let mut server = LspServer {
+        brand,
+        ..LspServer::new()
+    };
 
     loop {
         match read_lsp_message(&mut reader) {

@@ -88,6 +88,90 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// Source-like spelling for diagnostics, so messages show `','` instead of `Comma`.
+    pub fn describe(&self) -> String {
+        use TokenKind::*;
+        let text = match self {
+            Ident(name) => return format!("'{name}'"),
+            IntLit(n) => return format!("'{n}'"),
+            FloatLit(n) => return format!("'{n}'"),
+            StringLit(_) | RawStringLit(_) => return "a string".into(),
+            Eof => return "the end of the file".into(),
+            Import => "import",
+            Model => "model",
+            Enum => "enum",
+            Service => "service",
+            View => "view",
+            Route => "route",
+            Fn => "fn",
+            State => "state",
+            Derived => "derived",
+            OnMount => "on_mount",
+            OnLive => "on_live",
+            OnChannel => "on_channel",
+            Optimistic => "optimistic",
+            Render => "render",
+            Let => "let",
+            Mut => "mut",
+            If => "if",
+            Else => "else",
+            Match => "match",
+            For => "for",
+            In => "in",
+            While => "while",
+            Break => "break",
+            Continue => "continue",
+            Return => "return",
+            Uses => "uses",
+            Requires => "requires",
+            Ensures => "ensures",
+            Where => "where",
+            Test => "test",
+            Assert => "assert",
+            Bind => "bind",
+            True => "true",
+            False => "false",
+            LParen => "(",
+            RParen => ")",
+            LBrace => "{",
+            RBrace => "}",
+            LBracket => "[",
+            RBracket => "]",
+            Comma => ",",
+            Colon => ":",
+            Semi => ";",
+            Dot => ".",
+            DotDot => "..",
+            DotDotEq => "..=",
+            Arrow => "->",
+            FatArrow => "=>",
+            Question => "?",
+            At => "@",
+            Plus => "+",
+            PlusEq => "+=",
+            Minus => "-",
+            MinusEq => "-=",
+            Star => "*",
+            StarEq => "*=",
+            Slash => "/",
+            SlashEq => "/=",
+            Percent => "%",
+            Eq => "=",
+            EqEq => "==",
+            Bang => "!",
+            BangEq => "!=",
+            Lt => "<",
+            LtEq => "<=",
+            Gt => ">",
+            GtEq => ">=",
+            AndAnd => "&&",
+            OrOr => "||",
+        };
+        format!("'{text}'")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Token {
     pub kind: TokenKind,
@@ -102,6 +186,8 @@ pub struct Lexer<'a> {
     pos: usize,
     base_offset: usize,
     pub diagnostics: Vec<Diagnostic>,
+    /// The token just read was 'var', which stands for 'let mut'.
+    var_keyword: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -116,6 +202,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             base_offset,
             diagnostics: Vec::new(),
+            var_keyword: false,
         }
     }
 
@@ -142,7 +229,16 @@ impl<'a> Lexer<'a> {
             if let Some(mut tok) = self.next_token() {
                 tok.newline_before = pending_newline;
                 pending_newline = false;
+                let end = tok.span.end;
                 tokens.push(tok);
+                if std::mem::take(&mut self.var_keyword) {
+                    tokens.push(Token {
+                        kind: TokenKind::Mut,
+                        span: Span::new(end, end),
+                        newline_before: false,
+                        has_escapes: false,
+                    });
+                }
             }
         }
         (tokens, self.diagnostics)
@@ -248,18 +344,16 @@ impl<'a> Lexer<'a> {
         }
 
         // Three-char LLM anti-habit operators: === and !==
-        if b == b'=' && self.peek_next() == Some(b'=') && self.bytes.get(self.pos + 2) == Some(&b'=') {
+        if b == b'='
+            && self.peek_next() == Some(b'=')
+            && self.bytes.get(self.pos + 2) == Some(&b'=')
+        {
             self.pos += 3;
             let span = self.mk_span(start, self.pos);
             self.diagnostics.push(
-                Diagnostic::error(
-                    "E0033",
-                    "ai-habit",
-                    "Aether uses '==' for strict equality instead of '==='",
-                    span,
-                )
-                .with_hint("Equality in Aether is always strict; use '=='.")
-                .with_fix("Replace '===' with '=='", span, "=="),
+                Diagnostic::error("E0033", "ai-habit", "Use '==' instead of '==='", span)
+                    .with_hint("Equality is always strict.")
+                    .with_fix("Replace '===' with '=='", span, "=="),
             );
             return Some(Token {
                 kind: TokenKind::EqEq,
@@ -268,18 +362,16 @@ impl<'a> Lexer<'a> {
                 has_escapes: false,
             });
         }
-        if b == b'!' && self.peek_next() == Some(b'=') && self.bytes.get(self.pos + 2) == Some(&b'=') {
+        if b == b'!'
+            && self.peek_next() == Some(b'=')
+            && self.bytes.get(self.pos + 2) == Some(&b'=')
+        {
             self.pos += 3;
             let span = self.mk_span(start, self.pos);
             self.diagnostics.push(
-                Diagnostic::error(
-                    "E0033",
-                    "ai-habit",
-                    "Aether uses '!=' for strict inequality instead of '!=='",
-                    span,
-                )
-                .with_hint("Inequality in Aether is always strict; use '!='.")
-                .with_fix("Replace '!==' with '!='", span, "!="),
+                Diagnostic::error("E0033", "ai-habit", "Use '!=' instead of '!=='", span)
+                    .with_hint("Inequality is always strict.")
+                    .with_fix("Replace '!==' with '!='", span, "!="),
             );
             return Some(Token {
                 kind: TokenKind::BangEq,
@@ -290,7 +382,10 @@ impl<'a> Lexer<'a> {
         }
 
         // Three-char range inclusive: ..=
-        if b == b'.' && self.peek_next() == Some(b'.') && self.bytes.get(self.pos + 2) == Some(&b'=') {
+        if b == b'.'
+            && self.peek_next() == Some(b'.')
+            && self.bytes.get(self.pos + 2) == Some(&b'=')
+        {
             self.pos += 3;
             return Some(Token {
                 kind: TokenKind::DotDotEq,
@@ -308,7 +403,7 @@ impl<'a> Lexer<'a> {
                 Diagnostic::error(
                     "E0035",
                     "ai-habit",
-                    "Aether uses '.' instead of '::' for enum variants and member access",
+                    "Use '.' instead of '::' for enum variants and member access",
                     span,
                 )
                 .with_hint("Write 'Enum.Variant' using a dot ('.') instead of '::'.")
@@ -510,7 +605,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let mut is_float = false;
-        if self.peek() == Some(b'.') && self.peek_next().map_or(false, |c| c.is_ascii_digit()) {
+        if self.peek() == Some(b'.') && self.peek_next().is_some_and(|c| c.is_ascii_digit()) {
             is_float = true;
             self.pos += 1;
             while let Some(b) = self.peek() {
@@ -584,28 +679,22 @@ impl<'a> Lexer<'a> {
             // LLM Anti-Habit Diagnostics with deterministic auto-fixes!
             "const" => {
                 self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0030",
-                        "ai-habit",
-                        "Aether uses 'let' (immutable by default) instead of 'const'",
-                        span,
-                    )
-                    .with_hint("Bindings in Aether are immutable by default; use 'let' (or 'let mut' for mutable).")
-                    .with_fix("Replace 'const' with 'let'", span, "let"),
+                    Diagnostic::error("E0030", "ai-habit", "Use 'let' instead of 'const'", span)
+                        .with_hint(
+                            "A 'let' value cannot be reassigned. Write 'let mut' for one that can.",
+                        )
+                        .with_fix("Replace 'const' with 'let'", span, "let"),
                 );
                 TokenKind::Let
             }
             "var" => {
                 self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0030",
-                        "ai-habit",
-                        "Aether uses 'let mut' instead of 'var'",
-                        span,
-                    )
-                    .with_hint("Use 'let mut' for mutable local variables.")
-                    .with_fix("Replace 'var' with 'let mut'", span, "let mut"),
+                    Diagnostic::error("E0030", "ai-habit", "Use 'let mut' instead of 'var'", span)
+                        .with_hint("Use 'let mut' for mutable local variables.")
+                        .with_fix("Replace 'var' with 'let mut'", span, "let mut"),
                 );
+                // Read the rest as the corrected 'let mut', so one mistake gives one message.
+                self.var_keyword = true;
                 TokenKind::Let
             }
             "function" | "def" => {
@@ -613,11 +702,15 @@ impl<'a> Lexer<'a> {
                     Diagnostic::error(
                         "E0031",
                         "ai-habit",
-                        format!("Aether uses 'fn' instead of '{}'", text),
+                        format!("Use 'fn' instead of '{}'", text),
                         span,
                     )
                     .with_hint("Declare functions with 'fn name(...) -> Type { ... }'.")
-                    .with_fix(format!("Replace '{}' with 'fn'", text), span, "fn"),
+                    .with_fix(
+                        format!("Replace '{}' with 'fn'", text),
+                        span,
+                        "fn",
+                    ),
                 );
                 TokenKind::Fn
             }
@@ -633,10 +726,13 @@ impl<'a> Lexer<'a> {
                     Diagnostic::error(
                         "E0032",
                         "ai-habit",
-                        format!("Aether handles async/RPC automatically — remove '{}'", text),
+                        format!(
+                            "Remove '{}'. Calls wait for their result automatically",
+                            text
+                        ),
                         span,
                     )
-                    .with_hint("Aether has no function coloring: call backend services directly without 'async' or 'await'.")
+                    .with_hint("Call the function directly. The compiler works out where to wait.")
                     .with_fix(format!("Remove '{}'", text), fix_span, ""),
                 );
                 return None;
@@ -646,11 +742,15 @@ impl<'a> Lexer<'a> {
                     Diagnostic::error(
                         "E0034",
                         "ai-habit",
-                        format!("Aether has no '{}' — use Option (Some(x) / None)", text),
+                        format!("There is no '{}'. Use none for a missing value", text),
                         span,
                     )
-                    .with_hint("Replace null/undefined with 'None' or an empty value.")
-                    .with_fix(format!("Replace '{}' with 'None'", text), span, "None"),
+                    .with_hint("A value that may be missing has type Option<T>. Write some(value) or none.")
+                    .with_fix(
+                        format!("Replace '{}' with 'none'", text),
+                        span,
+                        "none",
+                    ),
                 );
                 TokenKind::Ident("None".to_string())
             }

@@ -1,0 +1,18 @@
+
+.ae-motion { animation-fill-mode: both; min-width: 0; }
+@keyframes ae-motion-rise { from { opacity: 0; transform: translateY(var(--ae-distance)); } to { opacity: 1; transform: none; } }
+@keyframes ae-motion-slide { from { opacity: 0; transform: translateX(var(--ae-distance)); } to { opacity: 1; transform: none; } }
+@keyframes ae-motion-flip { from { opacity: .3; transform: perspective(900px) rotateY(-58deg); } to { opacity: 1; transform: none; } }
+@keyframes ae-motion-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ae-motion-bounce { from { transform: translateY(calc(-1 * var(--ae-distance))); } to { transform: translateY(0); } }
+@keyframes ae-motion-spring { from { transform: translateY(var(--ae-distance)); } to { transform: translateY(0); } }
+@keyframes ae-motion-pop { 0% { opacity: 0; transform: scale(.82); } 65% { opacity: 1; transform: scale(1.045); } 100% { opacity: 1; transform: none; } }
+@keyframes ae-motion-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(calc(-1 * var(--ae-distance))); } }
+@keyframes ae-motion-drift { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(var(--ae-distance)); } }
+@keyframes ae-motion-sway { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(var(--ae-turn)); } }
+@keyframes ae-motion-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+@keyframes ae-motion-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(var(--ae-zoom)); } }
+@keyframes ae-motion-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .18; } }
+@media (prefers-reduced-motion: reduce) {
+  .ae-motion { animation: none !important; }
+}

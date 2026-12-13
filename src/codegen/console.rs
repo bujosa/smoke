@@ -1,0 +1,163 @@
+//! Console entry points are explicit in the entry module. Imports never start an app.
+use crate::ast::{Expr, ExprKind, FnDecl, Item, Program, Stmt};
+use crate::checker::{effect_realm, EffectRealm};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// Runs the program. A failed `?`, `unwrap` or `assert` ends it with one clear line
+/// and exit code 1. `ORKALIO_DEBUG=1` adds the JavaScript trace.
+const ENTRY_JS: &str = r#"
+try {
+  await main();
+} catch (__e) {
+  const __bail = __e && __e.__aeBail === true;
+  if (!__bail && !(__e instanceof Error)) throw __e;
+  const __why = !__bail ? __e.message
+    : __e.v && __e.v._tag === "Err" ? __ae_show(__e.v.error, false)
+    : "a value is missing (none)";
+  console.error("error: " + __why);
+  if (!__bail && process.env.ORKALIO_DEBUG) console.error(__e.stack);
+  process.exitCode = 1;
+}
+"#;
+
+pub fn entry(program: &Program) -> Option<&FnDecl> {
+    let root = program.modules.first();
+    program.items.iter().find_map(|item| match item {
+        Item::Fn(f)
+            if f.name == "main"
+                && root.map_or(true, |m| {
+                    (m.span.start..m.span.end).contains(&f.name_span.start)
+                }) =>
+        {
+            Some(f.as_ref())
+        }
+        _ => None,
+    })
+}
+
+pub fn is_console(program: &Program) -> bool {
+    entry(program).is_some()
+        && !program
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::View(_) | Item::Service(_)))
+}
+
+// A program made solely of literal print calls has no runtime dependencies.
+// Restrict this fast path to the whole program so it cannot skip any contracts.
+fn literal_lines(program: &Program) -> Option<Vec<&str>> {
+    let f = entry(program)?;
+    if program.items.len() != 1
+        || !f.params.is_empty()
+        || f.extern_from.is_some()
+        || !f.uses.is_empty()
+        || !f.requires.is_empty()
+        || !f.ensures.is_empty()
+        || f.body.stmts.is_empty()
+    {
+        return None;
+    }
+    f.body
+        .stmts
+        .iter()
+        .map(|stmt| {
+            let Stmt::Expr(Expr {
+                kind: ExprKind::Call { callee, args },
+                ..
+            }) = stmt
+            else {
+                return None;
+            };
+            if !matches!(&callee.kind, ExprKind::Ident(name) if name=="print") || args.len() != 1 {
+                return None;
+            }
+            match &args[0].value.kind {
+                ExprKind::Str(s) => Some(s.as_str()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub fn emit(program: &Program, local: bool) -> Result<String, String> {
+    if let Some(lines) = literal_lines(program) {
+        let mut source = String::new();
+        for line in lines {
+            source.push_str("console.log(");
+            source.push_str(&crate::json::escape_str(line));
+            source.push_str(");\n");
+        }
+        return Ok(source);
+    }
+    let main = entry(program)
+        .ok_or("Add print(\"Hello, world!\") or fn main() { ... } to the entry file.")?;
+    if !main.params.is_empty() || main.extern_from.is_some() {
+        return Err("Console entry must be a local fn main() with no parameters.".to_string());
+    }
+    if main.uses.iter().any(|e| {
+        matches!(
+            effect_realm(&e.name),
+            EffectRealm::ClientOnly | EffectRealm::MobileOnly
+        )
+    }) {
+        return Err("A console entry cannot use browser or mobile capabilities.".into());
+    }
+    let mut code = if program.items.iter().any(|i| {
+        matches!(i, Item::Service(_))
+            || matches!(i, Item::Fn(f) if f.uses.iter().any(|e| e.name=="server.tasks" || !e.name.starts_with("server.")))
+    }) {
+        super::test_runner::emit_module(program, local)
+    } else {
+        use super::js_expr::*;
+        let ctx = EmitCtx {
+            extern_file_urls: local,
+            ..EmitCtx::from_program(program)
+        };
+        let mut source = String::from(CORE_RUNTIME_JS);
+        source.push_str(&emit_enums_js(program));
+        source.push_str(&emit_models_js(program, &ctx));
+        source.push_str(&emit_shared_fns_js(program, &ctx));
+        source
+    };
+    code.push_str(ENTRY_JS);
+    Ok(code)
+}
+
+pub fn run(program: &Program) -> Result<i32, String> {
+    if let Some(lines) = literal_lines(program) {
+        let mut stdout = std::io::stdout().lock();
+        for line in lines {
+            writeln!(stdout, "{line}").map_err(|e| e.to_string())?;
+        }
+        return Ok(0);
+    }
+    let source = emit(program, true)?;
+    let mut cmd = if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let mut node = Command::new("node");
+        node.arg("--input-type=module");
+        node
+    } else {
+        Command::new("bun")
+    };
+    // The program is Orkalio. Keep Node's notices about its own experimental
+    // modules out of the output unless the caller asked for them.
+    if std::env::var_os("NODE_NO_WARNINGS").is_none() {
+        cmd.env("NODE_NO_WARNINGS", "1");
+    }
+    let mut child = cmd
+        .arg("-")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not start Node.js or Bun: {e}"))?;
+    let sent = child.stdin.take().unwrap().write_all(source.as_bytes());
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        sent.map_err(|e| e.to_string())?;
+    }
+    Ok(status.code().unwrap_or(1))
+}

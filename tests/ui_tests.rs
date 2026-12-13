@@ -2,6 +2,61 @@ use aether::analyze;
 use aether::codegen::{build_program, BuildTarget};
 
 #[test]
+fn route_patterns_reject_unreachable_or_ambiguous_screens() {
+    for (declaration, code) in [
+        (
+            r#"route "/items/:id" -> Item route "/items/:slug/" -> Other"#,
+            "E0051",
+        ),
+        (r#"route "/items/:id/:id" -> Item"#, "E0132"),
+        (r#"route "/items/:" -> Empty"#, "E0132"),
+        (r#"route "/items//new" -> Empty"#, "E0132"),
+        (r#"route "items" -> Empty"#, "E0132"),
+        (r#"route "/items?new=true" -> Empty"#, "E0132"),
+        (
+            r#"service API { @get "/items/:" fn list() -> String { "ok" } }"#,
+            "E0138",
+        ),
+        (
+            r#"service API { @get "/items#form" fn list() -> String { "ok" } }"#,
+            "E0138",
+        ),
+    ] {
+        let source = format!(
+            r#"
+view Item(id: String) {{ render {{ Text(id) }} }}
+view Other(slug: String) {{ render {{ Text(slug) }} }}
+view Empty() {{ render {{ Text("items") }} }}
+{declaration}"#
+        );
+        let output = analyze("app.oki", source);
+        assert!(
+            output.diagnostics.iter().any(|d| d.code == code),
+            "{declaration}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn css_class_requires_a_single_string_and_an_element() {
+    for (node, code) in [
+        (r#"Heading("Text", class: true)"#, "E0111"),
+        (r#"Text("Text", class: "a", class: "b")"#, "E0131"),
+        (r#"Slot(class: "slot")"#, "E0131"),
+        (r#"Heading("Text", style: "color: red")"#, "E0131"),
+    ] {
+        let src = format!("view Demo() uses [ui] {{ render {{ {node} }} }}");
+        let output = analyze("app.oki", src);
+        assert!(
+            output.diagnostics.iter().any(|d| d.code == code),
+            "{node}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
 fn link_textarea_spinner_and_layout_tokens_build_web_and_mobile() {
     let src = r#"
 view UiShowcase() uses [ui, storage.local] {
@@ -240,4 +295,95 @@ for (const [inp, exp] of cases) {
     );
 
     let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn file_upload_in_conditional_ui_adds_only_the_document_picker() {
+    use aether::codegen::mobile::{emit_mobile, emit_mobile_package_json};
+    use aether::codegen::web::emit_web;
+    let app = analyze(
+        "files.oki",
+        r#"
+view Inbox() uses [ui, net] {
+  state shown: Bool = true
+  render {
+    Page(title: "Inbox") {
+      if shown { Card() { FileUpload(accept: ".txt", label: "Choose") } }
+    }
+  }
+}
+route "/" -> Inbox
+"#,
+    );
+    assert!(!app.has_errors(), "{:?}", app.diagnostics);
+    let mobile = emit_mobile(&app.program);
+    let pkg = emit_mobile_package_json(&app.program);
+    assert!(pkg.contains("expo-document-picker"));
+    assert!(!pkg.contains("expo-image-picker"));
+    assert!(mobile.contains("require(\"expo-document-picker\")"));
+    assert!(mobile.contains("/_aether/upload"));
+    assert!(emit_web(&app.program).js.contains("/_aether/upload"));
+    let empty = analyze(
+        "simple.oki",
+        r#"view Simple() uses [ui] { render { Text("Ok") } }"#,
+    );
+    assert!(!emit_mobile_package_json(&empty.program).contains("expo-document-picker"));
+    assert!(!emit_mobile(&empty.program).contains("/_aether/upload"));
+    assert!(!emit_web(&empty.program).js.contains("/_aether/upload"));
+}
+
+#[test]
+fn animation_and_vector_diagnostics_reject_invalid_literals() {
+    for (node, expected) in [
+        (r#"Motion(effect: "wobble") { Text("A") }"#, "E0137"),
+        (r#"Motion(duration: 0) { Text("A") }"#, "E0137"),
+        (r#"Motion(delay: -1) { Text("A") }"#, "E0137"),
+        (r#"Motion(paused: "yes") { Text("A") }"#, "E0111"),
+        (r#"Landscape(sky: "oops")"#, "E0137"),
+        (r#"Landscape(terrain: "forest")"#, "E0137"),
+        (r#"Landscape(intensity: 101)"#, "E0137"),
+        (r#"Landscape(wind: -1)"#, "E0137"),
+        (r#"Landscape(seed: 65536)"#, "E0137"),
+        (r#"Landscape(speed: 301)"#, "E0137"),
+        (r#"Landscape(time: 20001)"#, "E0137"),
+        (r#"Landscape(village: "no")"#, "E0111"),
+        (r#"Landscape(paused: 1)"#, "E0111"),
+        (r#"Landscape(wind: 30, wind: 20)"#, "E0131"),
+        (r#"Landscape("night")"#, "E0131"),
+        (r#"Landscape() { Shape(path: "M0 0") }"#, "E0131"),
+        (r#"Scene(width: "md") {}"#, "E0111"),
+        (r#"Scene(height: 0) {}"#, "E0137"),
+        (r#"Shape(fill: "none")"#, "E0131"),
+        (r#"Shape(path: "M0 0", opacity: 105)"#, "E0137"),
+        (r#"Shape(path: "M0 0", fill: "oops")"#, "E0137"),
+    ] {
+        let source = format!("view Demo() uses [ui] {{ render {{ {node} }} }}");
+        let result = analyze("demo.oki", source);
+        assert!(
+            result.diagnostics.iter().any(|d| d.code == expected),
+            "{node} should report {expected}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn motion_effects_compile_without_a_vector_dependency() {
+    use aether::codegen::mobile::emit_mobile_package_json;
+    for effect in [
+        "rise", "slide", "fade", "pop", "float", "sway", "spin", "twinkle", "drift", "breathe",
+        "spring",
+    ] {
+        let src = format!(
+            r#"view Demo() uses [ui] {{
+  render {{ Motion(effect: "{effect}", amount: -5, duration: 500) {{ Heading("Hi") }} }}
+}}"#
+        );
+        let app = analyze("simple.oki", src);
+        assert!(!app.has_errors(), "{effect}: {:?}", app.diagnostics);
+        assert!(!emit_mobile_package_json(&app.program).contains("react-native-svg"));
+    }
+    let demo = analyze("marea.oki", include_str!("../examples/marea.oki"));
+    assert!(!demo.has_errors(), "{:?}", demo.diagnostics);
+    assert!(emit_mobile_package_json(&demo.program).contains("react-native-svg"));
 }

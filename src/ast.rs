@@ -3,10 +3,42 @@ use crate::span::Span;
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// Constrained model constructors resolved for typed .with(...) expressions.
+    pub model_updates: std::sync::Arc<std::collections::HashMap<Span, String>>,
+    /// Values written inside "{...}" that are lists, maps, records, options, results or
+    /// enum values. A text shows them as `print` does.
+    pub shown_parts: std::sync::Arc<std::collections::HashSet<Span>>,
+    /// Non-escaping local lambdas indexed by declaration and direct call sites.
+    pub local_calls: std::sync::Arc<std::collections::HashMap<Span, std::sync::Arc<Expr>>>,
+    /// Original function names at immutable alias use sites, including direct calls.
+    pub callback_aliases: std::sync::Arc<std::collections::HashMap<Span, String>>,
+    /// Function values whose identity is lost in data or an untyped Action.
+    pub indirect_callbacks: std::sync::Arc<std::collections::HashMap<Span, String>>,
+    /// Calls to local bindings take precedence over same-named module functions.
+    pub binding_calls: std::sync::Arc<std::collections::HashSet<Span>>,
+    /// Concurrent operations resolved at each call site. User methods with
+    /// the same names still follow the normal code generation path.
+    pub task_ops: std::sync::Arc<std::collections::HashMap<Span, TaskOp>>,
+    /// Resolved task builtins. A local called "parallel" can still be an ordinary list.
+    pub task_calls: std::sync::Arc<std::collections::HashSet<Span>>,
     /// One entry per loaded source file (multi-file projects). Empty for single-source `analyze`.
     /// Consumed by `resolve` to validate `import ... as` / `import { ... } from` and rewrite
     /// qualified names to canonical symbols.
     pub modules: Vec<ModuleInfo>,
+    /// Local CSS, in first-import order. Kept out of the source map used for
+    /// Orkalio diagnostics, formatting and fixes.
+    pub stylesheets: Vec<Stylesheet>,
+    /// Application-wide named themes, collected across source modules.
+    pub themes: Vec<crate::theme::Theme>,
+    /// The parser skipped source text it could not understand, so declarations
+    /// may be missing. Later stages would only report the consequences.
+    pub unparsed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stylesheet {
+    pub path: std::path::PathBuf,
+    pub source: String,
 }
 
 /// Capability & provenance metadata when a module was loaded from an external Aether package.
@@ -44,10 +76,21 @@ pub enum Item {
     Model(ModelDecl),
     Enum(EnumDecl),
     Service(ServiceDecl),
-    View(ViewDecl),
+    View(Box<ViewDecl>),
     Route(RouteDecl),
-    Fn(FnDecl),
+    Fn(Box<FnDecl>),
     Test(TestDecl),
+    /// A top-level `let` with a fixed value, visible in every function and file.
+    Const(ConstDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -105,11 +148,29 @@ pub struct EnumVariant {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeParam {
+    pub name: String,
+    pub span: Span,
+    pub numeric: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ModelDecl {
+    pub type_params: Vec<TypeParam>,
     pub name: String,
     pub name_span: Span,
     pub fields: Vec<ModelField>,
     pub span: Span,
+}
+
+impl ModelDecl {
+    pub fn has_db_id(&self) -> bool {
+        self.type_params.is_empty()
+            && self
+                .fields
+                .iter()
+                .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,10 +281,20 @@ pub struct RouteDecl {
 
 #[derive(Debug, Clone)]
 pub struct HttpRouteAttr {
+    /// Generated CRUD always binds a JSON object, even for a single field named body.
+    pub json_object: bool,
     pub method: String,
     pub path: String,
     pub path_span: Span,
     pub span: Span,
+}
+
+impl HttpRouteAttr {
+    pub fn takes_raw_body(&self, non_path: &[&Param]) -> bool {
+        !self.json_object
+            && matches!(self.method.as_str(), "POST" | "PUT" | "PATCH")
+            && matches!(non_path, [p] if p.name == "body" && p.ty.name == "String")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +311,7 @@ pub struct ScheduleAttr {
 
 #[derive(Debug, Clone)]
 pub struct FnDecl {
+    pub type_params: Vec<TypeParam>,
     pub name: String,
     pub name_span: Span,
     pub params: Vec<Param>,
@@ -262,9 +334,17 @@ pub struct FnDecl {
     pub cache_ttl_secs: Option<(i64, Span)>,
     /// Optional durable background queue worker (`@worker "emails"`).
     pub worker_topic: Option<(String, Span)>,
-    /// Optional retry count for `@worker` handlers (`@retries 3`).
+    /// Optional total attempt limit for `@worker` handlers (`@retries 3`).
     pub worker_retries: Option<(i64, Span)>,
     pub span: Span,
+}
+
+impl FnDecl {
+    /// The implicit entry point built from top-level statements. The parser gives
+    /// it the span of the first statement as both name and header end.
+    pub fn is_script(&self) -> bool {
+        self.name == "main" && self.name_span == self.header_end_span
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -334,6 +414,8 @@ pub enum Stmt {
     Assert {
         cond: Expr,
         message: Option<Expr>,
+        /// The condition as written, for the failure message.
+        text: String,
         span: Span,
     },
     For {
@@ -524,4 +606,27 @@ pub struct UiProp {
     pub name_span: Option<Span>,
     pub value: Expr,
     pub span: Span,
+}
+
+/// A routine owns a lexical lifetime. Its handle never becomes a public model type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskOp {
+    Spawn,
+    Channel,
+    Send,
+    Receive,
+    Close,
+    Join,
+    Cancel,
+    Select,
+}
+
+impl TaskOp {
+    pub fn is_async(self) -> bool {
+        // A spawn starts immediately, but leaving its block awaits cleanup.
+        matches!(
+            self,
+            Self::Spawn | Self::Send | Self::Receive | Self::Join | Self::Select
+        )
+    }
 }

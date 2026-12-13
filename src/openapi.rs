@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::*;
 use crate::checker::route_param_names;
 use crate::json::Json;
+use crate::schema::{self, type_to_schema};
 
 pub fn build_openapi_json(program: &Program) -> String {
     build_openapi_value(program).to_pretty()
@@ -40,59 +41,7 @@ fn app_title(program: &Program) -> String {
             return format!("{} API", s.name);
         }
     }
-    "Aether API".to_string()
-}
-
-fn type_to_schema(ty: &TypeExpr, known_schemas: &HashSet<String>) -> Json {
-    match ty.name.as_str() {
-        "String" | "Id" => Json::obj(vec![("type", Json::s("string"))]),
-        "Int" => Json::obj(vec![("type", Json::s("integer"))]),
-        "Float" => Json::obj(vec![("type", Json::s("number"))]),
-        "Bool" => Json::obj(vec![("type", Json::s("boolean"))]),
-        "Void" => Json::obj(vec![("type", Json::s("null"))]),
-        "List" => {
-            let item = ty
-                .args
-                .first()
-                .map(|a| type_to_schema(a, known_schemas))
-                .unwrap_or_else(|| Json::obj(vec![]));
-            Json::obj(vec![("type", Json::s("array")), ("items", item)])
-        }
-        "Option" => {
-            let inner = ty
-                .args
-                .first()
-                .map(|a| type_to_schema(a, known_schemas))
-                .unwrap_or_else(|| Json::obj(vec![]));
-            Json::obj(vec![(
-                "anyOf",
-                Json::Arr(vec![inner, Json::obj(vec![("type", Json::s("null"))])]),
-            )])
-        }
-        "Map" => {
-            let val = ty
-                .args
-                .first()
-                .map(|a| type_to_schema(a, known_schemas))
-                .unwrap_or_else(|| Json::obj(vec![]));
-            Json::obj(vec![
-                ("type", Json::s("object")),
-                ("additionalProperties", val),
-            ])
-        }
-        "Result" => ty
-            .args
-            .first()
-            .map(|a| type_to_schema(a, known_schemas))
-            .unwrap_or_else(|| Json::obj(vec![])),
-        other => {
-            if known_schemas.contains(other) {
-                Json::obj(vec![("$ref", Json::s(format!("#/components/schemas/{}", other)))])
-            } else {
-                Json::obj(vec![("type", Json::s("object"))])
-            }
-        }
-    }
+    format!("{} API", crate::brand::Brand::for_program(program).title())
 }
 
 fn is_scalar_type_name(name: &str) -> bool {
@@ -113,114 +62,18 @@ fn to_openapi_path(path: &str) -> String {
 }
 
 pub fn build_openapi_value(program: &Program) -> Json {
-    let mut known_schemas: HashSet<String> = HashSet::new();
-    for item in &program.items {
-        match item {
-            Item::Model(m) => {
-                known_schemas.insert(m.name.clone());
-            }
-            Item::Enum(e) => {
-                known_schemas.insert(e.name.clone());
-            }
-            _ => {}
-        }
-    }
-
-    // Build components.schemas
-    let mut schemas: Vec<(String, Json)> = Vec::new();
-    for item in &program.items {
-        match item {
-            Item::Model(m) => {
-                let mut props: Vec<(String, Json)> = Vec::new();
-                let mut required: Vec<Json> = Vec::new();
-                for f in &m.fields {
-                    let mut schema = type_to_schema(&f.ty, &known_schemas);
-                    if let Some(fk) = &f.foreign_key {
-                        if let Json::Obj(ref mut pairs) = schema {
-                            pairs.push((
-                                "x-aether-ref".to_string(),
-                                Json::s(format!("{} ({})", fk.target_model, fk.on_delete.as_str())),
-                            ));
-                        }
-                    }
-                    props.push((f.name.clone(), schema));
-                    if f.ty.name != "Option" && f.default.is_none() {
-                        required.push(Json::s(&f.name));
-                    }
-                }
-                let mut obj_fields = vec![
-                    ("type".to_string(), Json::s("object")),
-                    ("properties".to_string(), Json::Obj(props)),
-                ];
-                if !required.is_empty() {
-                    obj_fields.push(("required".to_string(), Json::Arr(required)));
-                }
-                schemas.push((m.name.clone(), Json::Obj(obj_fields)));
-            }
-            Item::Enum(e) => {
-                let unit_only = e.variants.iter().all(|v| v.payload.is_none());
-                if unit_only {
-                    schemas.push((
-                        e.name.clone(),
-                        Json::obj(vec![
-                            ("type", Json::s("string")),
-                            (
-                                "enum",
-                                Json::Arr(e.variants.iter().map(|v| Json::s(&v.name)).collect()),
-                            ),
-                        ]),
-                    ));
-                } else {
-                    let alts: Vec<Json> = e
-                        .variants
-                        .iter()
-                        .map(|v| match &v.payload {
-                            None => Json::obj(vec![
-                                ("type", Json::s("object")),
-                                (
-                                    "properties",
-                                    Json::obj(vec![(
-                                        "_tag",
-                                        Json::obj(vec![
-                                            ("type", Json::s("string")),
-                                            ("const", Json::s(&v.name)),
-                                        ]),
-                                    )]),
-                                ),
-                                ("required", Json::Arr(vec![Json::s("_tag")])),
-                            ]),
-                            Some(payload_ty) => Json::obj(vec![
-                                ("type", Json::s("object")),
-                                (
-                                    "properties",
-                                    Json::obj(vec![
-                                        (
-                                            "_tag",
-                                            Json::obj(vec![
-                                                ("type", Json::s("string")),
-                                                ("const", Json::s(&v.name)),
-                                            ]),
-                                        ),
-                                        ("value", type_to_schema(payload_ty, &known_schemas)),
-                                    ]),
-                                ),
-                                ("required", Json::Arr(vec![Json::s("_tag"), Json::s("value")])),
-                            ]),
-                        })
-                        .collect();
-                    schemas.push((e.name.clone(), Json::obj(vec![("oneOf", Json::Arr(alts))])));
-                }
-            }
-            _ => {}
-        }
-    }
+    let known_schemas = schema::names(program);
+    let mut schemas = schema::components(program, &known_schemas);
     schemas.push((
         "ErrorResponse".to_string(),
         Json::obj(vec![
             ("type", Json::s("object")),
             (
                 "properties",
-                Json::obj(vec![("error", Json::obj(vec![("type", Json::s("string"))]))]),
+                Json::obj(vec![(
+                    "error",
+                    Json::obj(vec![("type", Json::s("string"))]),
+                )]),
             ),
             ("required", Json::Arr(vec![Json::s("error")])),
         ]),
@@ -268,7 +121,10 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 }
 
                 let mut op_fields: Vec<(String, Json)> = vec![
-                    ("operationId".to_string(), Json::s(format!("{}.{}", s.name, m.name))),
+                    (
+                        "operationId".to_string(),
+                        Json::s(format!("{}.{}", s.name, m.name)),
+                    ),
                     ("tags".to_string(), Json::Arr(vec![Json::s(&s.name)])),
                     (
                         "summary".to_string(),
@@ -279,9 +135,7 @@ pub fn build_openapi_value(program: &Program) -> Json {
                     op_fields.push(("parameters".to_string(), Json::Arr(params_json)));
                 }
                 if has_body_method && !non_path.is_empty() {
-                    let raw_body_only = non_path.len() == 1
-                        && non_path[0].name == "body"
-                        && non_path[0].ty.name == "String";
+                    let raw_body_only = hr.takes_raw_body(&non_path);
                     let single_complex = non_path.len() == 1
                         && !is_scalar_type_name(&non_path[0].ty.name)
                         && !(non_path[0].ty.name == "Option"
@@ -289,7 +143,7 @@ pub fn build_openapi_value(program: &Program) -> Json {
                                 .ty
                                 .args
                                 .first()
-                                .map_or(false, |t| is_scalar_type_name(&t.name)));
+                                .is_some_and(|t| is_scalar_type_name(&t.name)));
                     let req_body = if raw_body_only {
                         Json::obj(vec![
                             ("required", Json::Bool(true)),
@@ -358,9 +212,20 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 let ok_schema = m
                     .return_type
                     .as_ref()
+                    // REST unwraps the outer Result or Option into HTTP status codes.
+                    .and_then(|t| {
+                        if matches!(t.name.as_str(), "Result" | "Option") {
+                            t.args.first()
+                        } else {
+                            Some(t)
+                        }
+                    })
                     .map(|t| type_to_schema(t, &known_schemas))
                     .unwrap_or_else(|| Json::obj(vec![("type", Json::s("null"))]));
-                let err_ref = Json::obj(vec![("$ref", Json::s("#/components/schemas/ErrorResponse"))]);
+                let err_ref = Json::obj(vec![(
+                    "$ref",
+                    Json::s("#/components/schemas/ErrorResponse"),
+                )]);
                 let mut responses = vec![
                     (
                         "200".to_string(),
@@ -392,13 +257,34 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 if needs_user {
                     responses.push((
                         "401".to_string(),
-                        Json::obj(vec![("description", Json::s("Unauthorized (missing/invalid Bearer token)"))]),
+                        Json::obj(vec![(
+                            "description",
+                            Json::s("Unauthorized (missing/invalid Bearer token)"),
+                        )]),
                     ));
                 }
                 if needs_admin {
                     responses.push((
                         "403".to_string(),
-                        Json::obj(vec![("description", Json::s("Forbidden (requires admin role)"))]),
+                        Json::obj(vec![(
+                            "description",
+                            Json::s("Forbidden (requires admin role)"),
+                        )]),
+                    ));
+                }
+                if m.return_type
+                    .as_ref()
+                    .is_some_and(|ty| matches!(ty.name.as_str(), "Result" | "Option"))
+                {
+                    responses.push((
+                        "404".to_string(),
+                        Json::obj(vec![("description", Json::s("Not found"))]),
+                    ));
+                }
+                if m.uses.iter().any(|u| u.name == "db.write") {
+                    responses.push((
+                        "409".to_string(),
+                        Json::obj(vec![("description", Json::s("Duplicate unique value"))]),
                     ));
                 }
                 if m.rate_limit_rpm.is_some() {
@@ -430,8 +316,14 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 .map(|p| type_to_schema(&p.ty, &known_schemas))
                 .collect();
             let mut rpc_fields: Vec<(String, Json)> = vec![
-                ("operationId".to_string(), Json::s(format!("rpc.{}.{}", s.name, m.name))),
-                ("tags".to_string(), Json::Arr(vec![Json::s(format!("RPC: {}", s.name))])),
+                (
+                    "operationId".to_string(),
+                    Json::s(format!("rpc.{}.{}", s.name, m.name)),
+                ),
+                (
+                    "tags".to_string(),
+                    Json::Arr(vec![Json::s(format!("RPC: {}", s.name))]),
+                ),
                 (
                     "summary".to_string(),
                     Json::s(format!(
@@ -476,10 +368,30 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 ),
                 (
                     "responses".to_string(),
-                    Json::obj(vec![(
-                        "200",
-                        Json::obj(vec![("description", Json::s("RPC result envelope { result }"))]),
-                    )]),
+                    Json::obj(vec![
+                        (
+                            "200",
+                            Json::obj(vec![(
+                                "description",
+                                Json::s("RPC result envelope { result }"),
+                            )]),
+                        ),
+                        (
+                            "400",
+                            Json::obj(vec![(
+                                "description",
+                                Json::s("Invalid arguments or model constraint"),
+                            )]),
+                        ),
+                        (
+                            "409",
+                            Json::obj(vec![("description", Json::s("Duplicate unique value"))]),
+                        ),
+                        (
+                            "415",
+                            Json::obj(vec![("description", Json::s("Expected application/json"))]),
+                        ),
+                    ]),
                 ),
                 ("x-aether-uses".to_string(), uses_arr),
             ];
@@ -517,7 +429,11 @@ pub fn build_openapi_value(program: &Program) -> Json {
                 ("version", Json::s("1.0.0")),
                 (
                     "description",
-                    Json::s("Auto-generated by Aether Compiler v0.8.0"),
+                    Json::s(format!(
+                        "Generated by {} v{}",
+                        crate::brand::Brand::for_program(program).title(),
+                        env!("CARGO_PKG_VERSION")
+                    )),
                 ),
             ]),
         ),

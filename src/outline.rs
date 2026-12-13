@@ -26,6 +26,7 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
     let mut services = Vec::new();
     let mut views = Vec::new();
     let mut functions = Vec::new();
+    let mut constants = Vec::new();
     let mut routes = Vec::new();
     let mut tests = Vec::new();
 
@@ -57,6 +58,10 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                     .collect();
                 models.push(Json::obj(vec![
                     ("name", Json::s(&m.name)),
+                    (
+                        "type_params",
+                        Json::Arr(m.type_params.iter().map(|p| Json::s(&p.name)).collect()),
+                    ),
                     ("file", Json::s(&fname)),
                     ("target", Json::s("shared")),
                     ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
@@ -176,6 +181,14 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                 let target = infer_fn_target(f);
                 functions.push(fn_outline_json(f, files, target, None));
             }
+            Item::Const(c) => {
+                let (fname, start, _) = resolve_loc(files, c.span);
+                constants.push(Json::obj(vec![
+                    ("name", Json::s(&c.name)),
+                    ("file", Json::s(&fname)),
+                    ("line", Json::n(start)),
+                ]));
+            }
             Item::Route(r) => {
                 let (fname, start, _) = resolve_loc(files, r.span);
                 routes.push(Json::obj(vec![
@@ -204,11 +217,29 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
     Json::obj(vec![
         ("file", Json::s(&files.primary().name)),
         ("files", Json::Arr(file_names)),
+        (
+            "themes",
+            Json::Arr(
+                program
+                    .themes
+                    .iter()
+                    .map(|t| {
+                        let (file, line, _) = resolve_loc(files, t.span);
+                        Json::obj(vec![
+                            ("name", Json::s(&t.name)),
+                            ("file", Json::s(file)),
+                            ("line", Json::n(line)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         ("models", Json::Arr(models)),
         ("enums", Json::Arr(enums)),
         ("services", Json::Arr(services)),
         ("views", Json::Arr(views)),
         ("functions", Json::Arr(functions)),
+        ("constants", Json::Arr(constants)),
         ("routes", Json::Arr(routes)),
         ("tests", Json::Arr(tests)),
     ])
@@ -238,12 +269,7 @@ fn infer_fn_target(f: &FnDecl) -> &'static str {
     }
 }
 
-fn fn_outline_json(
-    f: &FnDecl,
-    files: &FileMap,
-    target: &str,
-    service_name: Option<&str>,
-) -> Json {
+fn fn_outline_json(f: &FnDecl, files: &FileMap, target: &str, service_name: Option<&str>) -> Json {
     let (fname, start, end) = resolve_loc(files, f.span);
     let params = f
         .params
@@ -270,8 +296,17 @@ fn fn_outline_json(
         ("ensures_count", Json::n(f.ensures.len())),
         ("lines", Json::Arr(vec![Json::n(start), Json::n(end)])),
     ];
+    if !f.type_params.is_empty() {
+        fields.push((
+            "type_params",
+            Json::Arr(f.type_params.iter().map(|p| Json::s(&p.name)).collect()),
+        ));
+    }
     if let Some(svc) = service_name {
-        fields.push(("rpc_path", Json::s(format!("/_aether/rpc/{}/{}", svc, f.name))));
+        fields.push((
+            "rpc_path",
+            Json::s(format!("/_aether/rpc/{}/{}", svc, f.name)),
+        ));
     }
     if let Some(hr) = &f.http_route {
         fields.push(("http", Json::s(format!("{} {}", hr.method, hr.path))));
@@ -316,6 +351,9 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
         let (fname, start, end) = resolve_loc(files, span);
         format!("  [{}:{}-{}]", fname, start, end)
     };
+    for t in &program.themes {
+        out.push_str(&format!("theme {}{}\n", t.name, fmt_loc(t.span)));
+    }
     for item in &program.items {
         match item {
             Item::Import(_) => {}
@@ -349,7 +387,11 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                 ));
             }
             Item::Service(s) => {
-                out.push_str(&format!("  [server] service {}{}\n", s.name, fmt_loc(s.span)));
+                out.push_str(&format!(
+                    "  [server] service {}{}\n",
+                    s.name,
+                    fmt_loc(s.span)
+                ));
                 for m in &s.methods {
                     let params: Vec<String> = m
                         .params
@@ -442,6 +484,9 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                     ret,
                     fmt_loc(f.span)
                 ));
+            }
+            Item::Const(c) => {
+                out.push_str(&format!("  [shared] let {}{}\n", c.name, fmt_loc(c.span)));
             }
             Item::Test(t) => {
                 out.push_str(&format!("  [test] \"{}\"{}\n", t.name, fmt_loc(t.span)));

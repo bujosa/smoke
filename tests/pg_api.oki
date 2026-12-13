@@ -1,0 +1,50 @@
+model Caja<T> { valor: T }
+
+model Entrada {
+  id: String
+  puntos: Int where puntos >= -1
+  activa: Bool
+  etiquetas: List<String>
+  nota: Option<String>
+}
+
+service Datos {
+  fn abrir(caja: Caja<Int>) -> Int { caja.valor }
+
+  fn crear(id: String, cantidad: Int) -> Result<Entrada, String> uses [db.write] {
+    db.transaction(() => {
+      let fila = Entrada(id: id, puntos: cantidad, activa: true, etiquetas: ["a", "b"], nota: some("hola"))
+      db.insert("Entrada", fila)
+      let clave = queue.enqueue("procesar", id)
+      if cantidad < 0 { return err("negativo") }
+      ok(fila)
+    })
+  }
+
+  fn ajustar(id: String, valor: Int) -> Option<Entrada> uses [db.write] {
+    db.patch("Entrada", id, puntos: valor)
+  }
+
+  fn listar(minimo: Int) -> List<Entrada> uses [db.read] {
+    db.where("Entrada", puntos_gte: minimo, activa: true, order_by: "-puntos", limit: 3)
+  }
+
+  fn buscar(texto: String) -> List<Entrada> uses [db.read] {
+    db.search("Entrada", texto, limit: 2)
+  }
+
+  fn borrar(maximo: Int) -> Int uses [db.write] {
+    db.delete_where("Entrada", puntos_lt: maximo)
+  }
+
+  fn procesar_cola() -> Int uses [db.read, db.write] { queue.drain() }
+  fn reintentar(id: String) -> Bool uses [db.write] { queue.retry(id) }
+
+  @worker "procesar"
+  @retries 2
+  fn procesar(id: String) -> Result<Entrada, String> uses [db.read, db.write] {
+    let fila = db.find("Entrada", id).ok_or("ausente")?
+    if fila.puntos == 0 { return err("sin puntos") }
+    db.patch("Entrada", id, activa: false).ok_or("ausente")
+  }
+}

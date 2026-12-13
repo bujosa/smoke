@@ -1,0 +1,74 @@
+model Event {
+  id: String
+  value: String
+}
+
+service Jobs {
+  @post "/enqueue"
+  fn enqueue(value: String) -> Result<String, String> uses [db.write] {
+    ok(queue.enqueue("write", value))
+  }
+
+  @post "/drain"
+  fn run() -> Result<Int, String> uses [db.write] { ok(queue.drain()) }
+
+  @post "/retry"
+  fn replay(id: String) -> Result<Bool, String> uses [db.write] { ok(queue.retry(id)) }
+
+  @get "/events"
+  fn list() -> Result<List<Event>, String> uses [db.read] { ok(db.all("Event")) }
+
+  @worker "write"
+  @retries 2
+  fn record(value: String) -> Result<String, String> uses [db.write] {
+    db.insert("Event", Event(id: uid(), value: value))
+    if value == "follow" {
+      let next = queue.enqueue("write", "next")
+    }
+    if value == "fail" { return err("failed") }
+    ok(value)
+  }
+}
+test "jobs" {
+  let id = queue.enqueue("write","fail")
+  assert queue.drain() == 1
+  assert queue.dead_letters("write") == 1
+  assert queue.retry(id)
+  assert !queue.retry(id)
+  assert queue.drain() == 1
+  assert Jobs.list().unwrap().len() == 4
+}
+
+service Submission {
+  fn cancel() -> Result<String, String> uses [db.write] {
+    db.transaction(() => {
+      let job = queue.enqueue("write", "cancelled")
+      err("cancelled")
+    })
+  }
+
+  fn commit() -> Result<String, String> uses [db.write] {
+    db.transaction(() => {
+      let result = Submission.cancel()
+      ok(queue.enqueue("write", "kept"))
+    })
+  }
+}
+
+test "a rollback discards only the jobs of that transaction" {
+  assert Submission.cancel().is_err()
+  assert queue.pending("write") == 0
+  assert Submission.commit().is_ok()
+  assert queue.pending("write") == 1
+  assert queue.drain() == 1
+  assert Jobs.list().unwrap()[0].value == "kept"
+}
+
+test "a drain returns before following jobs are processed" {
+  let id = queue.enqueue("write", "follow")
+  assert queue.drain() == 1
+  assert queue.pending("write") == 1
+  assert queue.drain() == 1
+  assert queue.pending("write") == 0
+  assert Jobs.list().unwrap().len() == 2
+}

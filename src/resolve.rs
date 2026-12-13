@@ -44,7 +44,9 @@ pub fn resolve(program: &mut Program) -> Vec<Diagnostic> {
     let mut exports: Vec<Vec<String>> = vec![Vec::new(); program.modules.len()];
     let mut globals: HashSet<String> = HashSet::new();
     for item in &program.items {
-        let Some(name) = item_name(item) else { continue };
+        let Some(name) = item_name(item) else {
+            continue;
+        };
         globals.insert(name.to_string());
         if let Some(idx) = module_of(item_span(item), &program.modules) {
             exports[idx].push(name.to_string());
@@ -78,8 +80,13 @@ pub fn resolve(program: &mut Program) -> Vec<Diagnostic> {
         for imp in &module.imports {
             let target_exports: Option<&Vec<String>> = imp.target.map(|t| &exports[t]);
             if let Some(alias) = &imp.decl.alias {
-                if check_alias_collision(&alias.name, alias.span, &scope, &globals, &mut diagnostics)
-                {
+                if check_alias_collision(
+                    &alias.name,
+                    alias.span,
+                    &scope,
+                    &globals,
+                    &mut diagnostics,
+                ) {
                     scope.modules.insert(
                         alias.name.clone(),
                         ModuleAlias {
@@ -96,7 +103,12 @@ pub fn resolve(program: &mut Program) -> Vec<Diagnostic> {
                     if let Some(exp) = target_exports {
                         if !exp.contains(&n.name) {
                             valid = false;
-                            diagnostics.push(unknown_export(&imp.decl.path, &n.name, n.name_span, exp));
+                            diagnostics.push(unknown_export(
+                                &imp.decl.path,
+                                &n.name,
+                                n.name_span,
+                                exp,
+                            ));
                         }
                     }
                     if let Some(alias) = &n.alias {
@@ -211,7 +223,11 @@ fn unknown_export(path: &str, name: &str, span: Span, exports: &[String]) -> Dia
     } else {
         let mut sorted = exports.to_vec();
         sorted.sort();
-        diag = diag.with_hint(format!("Symbols declared by '{}': {}.", path, sorted.join(", ")));
+        diag = diag.with_hint(format!(
+            "Symbols declared by '{}': {}.",
+            path,
+            sorted.join(", ")
+        ));
     }
     diag
 }
@@ -223,6 +239,7 @@ fn item_name(item: &Item) -> Option<&str> {
         Item::Service(s) => Some(&s.name),
         Item::View(v) => Some(&v.name),
         Item::Fn(f) => Some(&f.name),
+        Item::Const(c) => Some(&c.name),
         Item::Import(_) | Item::Route(_) | Item::Test(_) => None,
     }
 }
@@ -236,6 +253,7 @@ fn item_span(item: &Item) -> Span {
         Item::View(v) => v.span,
         Item::Route(r) => r.span,
         Item::Fn(f) => f.span,
+        Item::Const(c) => c.span,
         Item::Test(t) => t.span,
     }
 }
@@ -250,12 +268,16 @@ impl<'a> Rewriter<'a> {
     /// A local binding (param, let, loop var, lambda param, pattern binding, state...) must not
     /// reuse an import alias: rewriting is purely name-based, so shadowing would be ambiguous.
     fn binding(&mut self, name: &str, span: Span) {
-        if self.scope.is_alias(name) && self.reported_shadow.insert((name.to_string(), span.start)) {
+        if self.scope.is_alias(name) && self.reported_shadow.insert((name.to_string(), span.start))
+        {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0045",
                     "module",
-                    format!("Local binding '{}' collides with import alias '{}'", name, name),
+                    format!(
+                        "Local binding '{}' collides with import alias '{}'",
+                        name, name
+                    ),
                     span,
                 )
                 .with_hint(format!(
@@ -301,6 +323,9 @@ impl<'a> Rewriter<'a> {
         match item {
             Item::Import(_) => {}
             Item::Model(m) => {
+                for p in &m.type_params {
+                    self.binding(&p.name, p.span);
+                }
                 for f in &mut m.fields {
                     self.ty(&mut f.ty);
                     if let Some(fk) = &mut f.foreign_key {
@@ -366,11 +391,20 @@ impl<'a> Rewriter<'a> {
                 self.symbol(&mut r.view_name, r.view_span);
             }
             Item::Fn(f) => self.func(f),
+            Item::Const(c) => {
+                if let Some(t) = &mut c.ty {
+                    self.ty(t);
+                }
+                self.expr(&mut c.value);
+            }
             Item::Test(t) => self.block(&mut t.body),
         }
     }
 
     fn func(&mut self, f: &mut FnDecl) {
+        for p in &f.type_params {
+            self.binding(&p.name, p.span);
+        }
         for p in &mut f.params {
             self.binding(&p.name, p.name_span);
             self.ty(&mut p.ty);
@@ -484,7 +518,10 @@ impl<'a> Rewriter<'a> {
         if let ExprKind::Field { object, field } = &e.kind {
             if let ExprKind::Ident(root) = &object.kind {
                 if let Some(ma) = self.scope.modules.get(root.as_str()) {
-                    let fspan = Span::new(span.end.saturating_sub(field.len()).max(span.start), span.end);
+                    let fspan = Span::new(
+                        span.end.saturating_sub(field.len()).max(span.start),
+                        span.end,
+                    );
                     if let Some(exports) = &ma.exports {
                         if !exports.iter().any(|x| x == field) {
                             self.diagnostics

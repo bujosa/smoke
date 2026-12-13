@@ -1,19 +1,21 @@
-//! Gradual Type Checker for Aether v0.3.
+//! Type checking. Concrete types must match; a type that is not known yet fits anywhere.
 //!
-//! Runs as an independent pass after `checker::check`.
-//! Golden rule: `Ty::Unknown` is compatible with every type, and `Int`/`Float`
-//! are mutually numeric-compatible, preventing false positives while catching
-//! concrete field, method, table, mutability, condition, and type mismatches.
+//! Callback parameters, collection elements and numeric conversions are checked in
+//! the same pass.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use crate::ast::*;
 use crate::checker::closest_match;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+mod tasks;
+mod unused;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
+    Param(String, bool),
     Int,
     Float,
     Str,
@@ -23,10 +25,24 @@ pub enum Ty {
     Map(Box<Ty>),
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
-    Model(String),
+    Model(String, Vec<Ty>),
     Enum(String),
-    Action(Option<usize>),
+    Action(Vec<Ty>),
+    Channel(Box<Ty>),
+    Routine(Box<Ty>),
     Unknown,
+}
+
+/// A Float sits where an Int is wanted, directly or inside a container.
+fn float_for_int(expected: &Ty, actual: &Ty) -> bool {
+    match (expected, actual) {
+        (Ty::Int, Ty::Float) => true,
+        (Ty::List(e), Ty::List(a))
+        | (Ty::Map(e), Ty::Map(a))
+        | (Ty::Option(e), Ty::Option(a))
+        | (Ty::Result(e, _), Ty::Result(a, _)) => float_for_int(e, a),
+        _ => false,
+    }
 }
 
 impl Ty {
@@ -41,35 +57,104 @@ impl Ty {
             Ty::Map(t) => format!("Map<{}>", t.display()),
             Ty::Option(t) => format!("Option<{}>", t.display()),
             Ty::Result(ok, err) => format!("Result<{}, {}>", ok.display(), err.display()),
-            Ty::Model(n) | Ty::Enum(n) => n.clone(),
-            Ty::Action(None) => "Action".to_string(),
-            Ty::Action(Some(0)) => "Action".to_string(),
-            Ty::Action(Some(n)) => format!("Action<{}>", vec!["_"; *n].join(", ")),
+            Ty::Model(n, args) if !args.is_empty() => format!(
+                "{}<{}>",
+                n,
+                args.iter().map(Ty::display).collect::<Vec<_>>().join(", ")
+            ),
+            Ty::Param(n, _) | Ty::Model(n, _) | Ty::Enum(n) => n.clone(),
+            Ty::Channel(t) => format!("Channel<{}>", t.display()),
+            Ty::Routine(t) => format!("Routine<{}>", t.display()),
+            Ty::Action(args) if args.is_empty() => "Action".to_string(),
+            Ty::Action(args) => format!(
+                "Action<{}>",
+                args.iter().map(Ty::display).collect::<Vec<_>>().join(", ")
+            ),
             Ty::Unknown => "Unknown".to_string(),
         }
     }
 
+    // Bind only the callee's parameters. An actual may itself be a parameter
+    // from an enclosing function, including one with the same spelling.
+    fn bind(&self, actual: &Ty, types: &mut HashMap<String, Ty>) {
+        match (self, actual) {
+            (_, Ty::Unknown) => {}
+            (Ty::Param(name, _), value) => {
+                types.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+            (Ty::List(t), Ty::List(v))
+            | (Ty::Map(t), Ty::Map(v))
+            | (Ty::Option(t), Ty::Option(v)) => t.bind(v, types),
+            (Ty::Result(t, e), Ty::Result(v, err)) => {
+                t.bind(v, types);
+                e.bind(err, types);
+            }
+            (Ty::Model(n, ts), Ty::Model(m, vs)) if n == m => {
+                for (t, v) in ts.iter().zip(vs) {
+                    t.bind(v, types);
+                }
+            }
+            (Ty::Action(ts), Ty::Action(vs)) => {
+                for (t, v) in ts.iter().zip(vs) {
+                    t.bind(v, types);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn substitute(&self, types: &HashMap<String, Ty>) -> Ty {
+        let inner = |t: &Ty| Box::new(t.substitute(types));
+        match self {
+            Ty::Model(n, ts) => {
+                Ty::Model(n.clone(), ts.iter().map(|t| t.substitute(types)).collect())
+            }
+            Ty::Param(n, _) => types.get(n).cloned().unwrap_or(Ty::Unknown),
+            Ty::List(t) => Ty::List(inner(t)),
+            Ty::Map(t) => Ty::Map(inner(t)),
+            Ty::Option(t) => Ty::Option(inner(t)),
+            Ty::Result(t, e) => Ty::Result(inner(t), inner(e)),
+            Ty::Action(args) => Ty::Action(args.iter().map(|t| t.substitute(types)).collect()),
+            _ => self.clone(),
+        }
+    }
+
     fn is_numeric(&self) -> bool {
-        matches!(self, Ty::Int | Ty::Float)
+        matches!(self, Ty::Int | Ty::Float | Ty::Param(_, true))
     }
 }
 
-fn is_compatible(expected: &Ty, actual: &Ty) -> bool {
+/// `exact` is false only when joining the elements of a list or map: there a decimal
+/// may follow a whole number and a handler is compared by its number of parameters.
+fn is_compatible(expected: &Ty, actual: &Ty, exact: bool) -> bool {
     if matches!(expected, Ty::Unknown) || matches!(actual, Ty::Unknown) {
         return true;
     }
     match (expected, actual) {
-        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => true,
-        (Ty::List(a), Ty::List(b)) => is_compatible(a, b),
-        (Ty::Map(a), Ty::Map(b)) => is_compatible(a, b),
-        (Ty::Option(a), Ty::Option(b)) => is_compatible(a, b),
-        (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => {
-            is_compatible(ok1, ok2) && is_compatible(err1, err2)
+        (Ty::Model(n, ts), Ty::Model(m, vs)) => {
+            n == m
+                && ts.len() == vs.len()
+                && ts.iter().zip(vs).all(|(t, v)| is_compatible(t, v, exact))
         }
-        (Ty::Action(a), Ty::Action(b)) => match (a, b) {
-            (None, _) | (_, None) => true,
-            (Some(exp), Some(act)) => act <= exp,
-        },
+        (Ty::Float, Ty::Param(_, true)) => true,
+        (Ty::Int, Ty::Float) => !exact,
+        (Ty::Float, Ty::Int) => true,
+        (Ty::List(a), Ty::List(b)) => is_compatible(a, b, exact),
+        (Ty::Map(a), Ty::Map(b)) => is_compatible(a, b, exact),
+        (Ty::Option(a), Ty::Option(b)) => is_compatible(a, b, exact),
+        (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => {
+            is_compatible(ok1, ok2, exact) && is_compatible(err1, err2, exact)
+        }
+        // An event handler can ignore trailing values. Its parameters must accept
+        // the values the caller supplies, hence the reversed argument order.
+        (Ty::Action(sent), Ty::Action(handler)) => {
+            handler.len() <= sent.len()
+                && (!exact
+                    || handler
+                        .iter()
+                        .zip(sent)
+                        .all(|(param, value)| is_compatible(param, value, exact)))
+        }
         _ => expected == actual,
     }
 }
@@ -77,8 +162,26 @@ fn is_compatible(expected: &Ty, actual: &Ty) -> bool {
 #[derive(Debug, Clone)]
 struct Binding {
     ty: Ty,
+    // A reference to a value owned outside the current concurrent callback.
+    shared: bool,
+    view_state: bool,
     mutable: bool,
     let_insert_span: Option<Span>,
+    // Stable only for immutable aliases. Resolve once, before a nested scope can shadow it.
+    function: Option<String>,
+    closure: Option<Rc<Closure>>,
+}
+
+type ClosureKey = (Vec<Ty>, bool, bool); // argument types, task callback, inside another task
+
+// Immutable lambdas capture their declaration scope. Cache specializations so
+// calling one lambda from another does not repeatedly expand a whole call tree.
+#[derive(Debug)]
+struct Closure {
+    params: Vec<String>,
+    body: Arc<Expr>,
+    env: HashMap<String, Binding>,
+    results: RefCell<HashMap<ClosureKey, Ty>>,
 }
 
 impl Binding {
@@ -86,48 +189,112 @@ impl Binding {
         Self {
             ty,
             mutable: false,
+            view_state: false,
             let_insert_span: None,
+            shared: false,
+            function: None,
+            closure: None,
         }
     }
 
-    fn mutable(ty: Ty) -> Self {
+    fn view_state(ty: Ty) -> Self {
         Self {
             ty,
             mutable: true,
+            view_state: true,
             let_insert_span: None,
+            shared: false,
+            function: None,
+            closure: None,
         }
     }
 }
 
 #[derive(Debug, Clone)]
 struct FnSig {
+    generic: bool,
+    numeric: Vec<String>,
     params: Vec<(String, Ty)>,
     ret: Ty,
 }
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
+    infer(program).diagnostics
+}
+
+/// Type-checks the program and records what code generation needs to know about it.
+pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
+    let mut checked = infer(program);
+    checked
+        .local_calls
+        .retain(|_, body| !checked.escaping.contains(&body.span));
+    program.local_calls = checked.local_calls.into();
+    program.model_updates = checked.model_updates.into();
+    program.shown_parts = checked.shown_parts.into();
+    program.task_calls = checked.task_calls.into();
+    program.task_ops = checked.task_ops.into();
+    program.indirect_callbacks = checked.indirect_callbacks.into();
+    program.binding_calls = checked.binding_calls.into();
+    program.callback_aliases = checked.callback_aliases.into();
+    checked.diagnostics
+}
+
+fn infer(program: &Program) -> TypeChecker {
     let mut tc = TypeChecker {
+        valued_ifs: Default::default(),
+        model_updates: HashMap::new(),
+        shown_parts: Default::default(),
+        task_calls: Default::default(),
+        task_ops: Default::default(),
+        local_calls: HashMap::new(),
+        escaping: Default::default(),
+        task_depth: 0,
+        lambda_returns: None,
+        indirect_callbacks: HashMap::new(),
+        binding_calls: Default::default(),
+        callback_aliases: HashMap::new(),
         models: HashMap::new(),
         enums: HashMap::new(),
         services: HashMap::new(),
         views: HashMap::new(),
         functions: HashMap::new(),
+        results: Default::default(),
+        consts: HashMap::new(),
         current_view_methods: HashMap::new(),
         current_fn_ret: None,
+        type_params: Vec::new(),
         diagnostics: Vec::new(),
     };
     tc.run(program);
-    tc.diagnostics
+    tc
 }
 
 struct TypeChecker {
+    /// `if` expressions without `else` whose branch ends in a value.
+    valued_ifs: std::collections::HashSet<Span>,
+    local_calls: HashMap<Span, Arc<Expr>>,
+    escaping: std::collections::HashSet<Span>,
+    task_depth: usize,
+    task_calls: std::collections::HashSet<Span>,
+    task_ops: HashMap<Span, TaskOp>,
+    lambda_returns: Option<Vec<(Ty, Span)>>,
+    model_updates: HashMap<Span, String>,
+    shown_parts: std::collections::HashSet<Span>,
+    indirect_callbacks: HashMap<Span, String>,
+    binding_calls: std::collections::HashSet<Span>,
+    callback_aliases: HashMap<Span, String>,
     models: HashMap<String, ModelDecl>,
     enums: HashMap<String, EnumDecl>,
     services: HashMap<String, HashMap<String, FnSig>>,
     views: HashMap<String, ViewDecl>,
     functions: HashMap<String, FnSig>,
+    /// Expressions whose type is `Result`, to find the ones nobody reads.
+    results: std::collections::HashSet<Span>,
+    /// Top-level `let` constants: the starting environment of every function, view and test.
+    consts: HashMap<String, Binding>,
     current_view_methods: HashMap<String, FnSig>,
     current_fn_ret: Option<Ty>,
+    type_params: Vec<TypeParam>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -193,7 +360,9 @@ const LIST_METHODS: &[&str] = &[
     "unique",
 ];
 
-const MAP_METHODS: &[&str] = &["len", "is_empty", "get", "has", "set", "remove", "keys", "values"];
+const MAP_METHODS: &[&str] = &[
+    "len", "is_empty", "get", "has", "set", "remove", "keys", "values",
+];
 const NUM_METHODS: &[&str] = &["toFixed", "toString", "to_string"];
 const BOOL_METHODS: &[&str] = &["toString", "to_string"];
 const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or"];
@@ -211,7 +380,7 @@ impl TypeChecker {
                     self.enums.insert(e.name.clone(), e.clone());
                 }
                 Item::View(v) => {
-                    self.views.insert(v.name.clone(), v.clone());
+                    self.views.insert(v.name.clone(), v.as_ref().clone());
                 }
                 _ => {}
             }
@@ -235,28 +404,107 @@ impl TypeChecker {
             }
         }
 
+        // Constants are typed in order: each one sees the ones declared before it.
+        for item in &program.items {
+            let Item::Const(c) = item else { continue };
+            let env = self.consts.clone();
+            let annotation = c.ty.as_ref().map(|t| self.resolve_type(t));
+            let value_ty = self.infer_expected(&c.value, annotation.as_ref(), &env);
+            let ty = match annotation {
+                Some(expected) => {
+                    self.expect_type(
+                        &expected,
+                        &value_ty,
+                        c.value.span,
+                        &format!("variable '{}'", c.name),
+                    );
+                    expected
+                }
+                None => value_ty,
+            };
+            let mut binding = Binding::immutable(ty);
+            // Keeps the 'let mut' repair for a counter written as a plain 'let'.
+            binding.let_insert_span = Some(Span::new(c.name_span.start, c.name_span.start));
+            self.consts.insert(c.name.clone(), binding);
+        }
+
         // Pass 3: Type-check all items
+        let consts = self.consts.clone();
         for item in &program.items {
             match item {
                 Item::Model(m) => self.check_model(m),
                 Item::Service(s) => {
                     for m in &s.methods {
-                        self.check_fn(m, &HashMap::new());
+                        self.check_fn(m, &consts);
                     }
                 }
                 Item::View(v) => self.check_view(v),
-                Item::Fn(f) => self.check_fn(f, &HashMap::new()),
+                Item::Fn(f) => self.check_fn(f, &consts),
                 Item::Test(t) => {
-                    let mut env = HashMap::new();
+                    let mut env = consts.clone();
                     self.current_fn_ret = None;
                     self.check_block(&t.body, &mut env);
                 }
-                Item::Import(_) | Item::Enum(_) | Item::Route(_) => {}
+                Item::Import(_) | Item::Enum(_) | Item::Route(_) | Item::Const(_) => {}
             }
+        }
+
+        let ignored = unused::report(program, &self.results);
+        self.diagnostics.extend(ignored);
+
+        // 'let mut' keeps a value to the top-level statements, so it only repairs a change
+        // made there. Inside a function it would hide the value from that function.
+        let shared: HashMap<usize, &str> = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Const(c) => Some((c.name_span.start, c.name.as_str())),
+                _ => None,
+            })
+            .collect();
+        let script = program.items.iter().find_map(|item| match item {
+            Item::Fn(f) if f.is_script() => Some(f.span),
+            _ => None,
+        });
+        for d in &mut self.diagnostics {
+            if d.code != "E0112"
+                || script.is_some_and(|s| s.start <= d.span.start && d.span.start < s.end)
+            {
+                continue;
+            }
+            let Some(name) = d.suggested_fixes.iter().find_map(|fix| {
+                (fix.span.start == fix.span.end)
+                    .then(|| shared.get(&fix.span.start))
+                    .flatten()
+            }) else {
+                continue;
+            };
+            d.hint = Some(format!(
+                "'{name}' is a top-level value that every function shares, so a function cannot change it. Return the new value, or keep the changing value in a 'let mut' inside the function."
+            ));
+            d.suggested_fixes.clear();
         }
     }
 
     fn resolve_type(&self, te: &TypeExpr) -> Ty {
+        self.resolve_scoped(te, &self.type_params)
+    }
+
+    fn model_field(&self, model: &ModelDecl, params: &[Ty], field: &TypeExpr) -> Ty {
+        let ty = self.resolve_scoped(field, &model.type_params);
+        if model.type_params.is_empty() {
+            return ty;
+        }
+        let bindings = model
+            .type_params
+            .iter()
+            .map(|p| p.name.clone())
+            .zip(params.iter().cloned())
+            .collect();
+        ty.substitute(&bindings)
+    }
+
+    fn resolve_scoped(&self, te: &TypeExpr, params: &[TypeParam]) -> Ty {
         match te.name.as_str() {
             "Int" => Ty::Int,
             "Float" => Ty::Float,
@@ -267,7 +515,7 @@ impl TypeChecker {
                 let elem = te
                     .args
                     .first()
-                    .map(|a| self.resolve_type(a))
+                    .map(|a| self.resolve_scoped(a, params))
                     .unwrap_or(Ty::Unknown);
                 Ty::List(Box::new(elem))
             }
@@ -275,15 +523,21 @@ impl TypeChecker {
                 let val = te
                     .args
                     .last()
-                    .map(|a| self.resolve_type(a))
+                    .map(|a| self.resolve_scoped(a, params))
                     .unwrap_or(Ty::Unknown);
                 Ty::Map(Box::new(val))
             }
+            "$Channel" => Ty::Channel(Box::new(
+                te.args
+                    .first()
+                    .map(|a| self.resolve_scoped(a, params))
+                    .unwrap_or(Ty::Unknown),
+            )),
             "Option" => {
                 let inner = te
                     .args
                     .first()
-                    .map(|a| self.resolve_type(a))
+                    .map(|a| self.resolve_scoped(a, params))
                     .unwrap_or(Ty::Unknown);
                 Ty::Option(Box::new(inner))
             }
@@ -291,19 +545,34 @@ impl TypeChecker {
                 let ok = te
                     .args
                     .first()
-                    .map(|a| self.resolve_type(a))
+                    .map(|a| self.resolve_scoped(a, params))
                     .unwrap_or(Ty::Unknown);
                 let err = te
                     .args
                     .get(1)
-                    .map(|a| self.resolve_type(a))
+                    .map(|a| self.resolve_scoped(a, params))
                     .unwrap_or(Ty::Unknown);
                 Ty::Result(Box::new(ok), Box::new(err))
             }
-            "Action" => Ty::Action(Some(te.args.len())),
+            "Action" => Ty::Action(
+                te.args
+                    .iter()
+                    .map(|a| self.resolve_scoped(a, params))
+                    .collect(),
+            ),
+            name if params.iter().any(|p| p.name == name) => Ty::Param(
+                name.to_owned(),
+                params.iter().any(|p| p.name == name && p.numeric),
+            ),
             name => {
                 if self.models.contains_key(name) {
-                    Ty::Model(name.to_string())
+                    Ty::Model(
+                        name.to_string(),
+                        te.args
+                            .iter()
+                            .map(|a| self.resolve_scoped(a, params))
+                            .collect(),
+                    )
                 } else if self.enums.contains_key(name) {
                     Ty::Enum(name.to_string())
                 } else {
@@ -313,7 +582,12 @@ impl TypeChecker {
         }
     }
 
-    fn fn_sig(&self, f: &FnDecl) -> FnSig {
+    fn enter_type_params(&mut self, f: &FnDecl) -> Vec<TypeParam> {
+        std::mem::replace(&mut self.type_params, f.type_params.clone())
+    }
+
+    fn fn_sig(&mut self, f: &FnDecl) -> FnSig {
+        let outer = self.enter_type_params(f);
         let params = f
             .params
             .iter()
@@ -324,20 +598,32 @@ impl TypeChecker {
             .as_ref()
             .map(|t| self.resolve_type(t))
             .unwrap_or(Ty::Void);
-        FnSig { params, ret }
+        self.type_params = outer;
+        FnSig {
+            params,
+            ret,
+            generic: !f.type_params.is_empty(),
+            numeric: f
+                .type_params
+                .iter()
+                .filter(|p| p.numeric)
+                .map(|p| p.name.clone())
+                .collect(),
+        }
     }
 
     fn check_model(&mut self, model: &ModelDecl) {
+        let outer = std::mem::replace(&mut self.type_params, model.type_params.clone());
         for field in &model.fields {
             let expected = self.resolve_type(&field.ty);
             if let Some(c) = &field.constraint {
-                let mut env = HashMap::new();
+                let mut env = self.consts.clone();
                 env.insert(field.name.clone(), Binding::immutable(expected.clone()));
                 let cty = self.infer_expr(c, &env);
                 self.check_bool_cond(&cty, c.span);
             }
             if let Some(d) = &field.default {
-                let env = HashMap::new();
+                let env = self.consts.clone();
                 let dty = self.infer_expr(d, &env);
                 self.expect_type(
                     &expected,
@@ -347,10 +633,11 @@ impl TypeChecker {
                 );
             }
         }
+        self.type_params = outer;
     }
 
     fn check_view(&mut self, view: &ViewDecl) {
-        let mut env: HashMap<String, Binding> = HashMap::new();
+        let mut env: HashMap<String, Binding> = self.consts.clone();
         let mut methods_map = HashMap::new();
         for m in &view.methods {
             methods_map.insert(m.name.clone(), self.fn_sig(m));
@@ -375,7 +662,7 @@ impl TypeChecker {
             } else {
                 init_ty
             };
-            env.insert(s.name.clone(), Binding::mutable(final_ty));
+            env.insert(s.name.clone(), Binding::view_state(final_ty));
         }
         for d in &view.deriveds {
             let dty = self.infer_expr(&d.expr, &env);
@@ -425,13 +712,19 @@ impl TypeChecker {
             } => {
                 if let Some(comp) = self.views.get(tag).cloned() {
                     for prop in props {
-                        let actual = self.infer_expr(&prop.value, env);
+                        let param_ty = prop
+                            .name
+                            .as_ref()
+                            .and_then(|name| comp.params.iter().find(|p| p.name == *name))
+                            .map(|p| self.resolve_type(&p.ty));
+                        let actual = self.infer_expected(&prop.value, param_ty.as_ref(), env);
+                        // Direct UI handlers have a separate async invocation contract.
+                        self.indirect_callbacks.remove(&prop.value.span);
                         if let Some(pname) = &prop.name {
                             if pname == "key" {
                                 continue;
                             }
-                            if let Some(param) = comp.params.iter().find(|p| p.name == *pname) {
-                                let expected = self.resolve_type(&param.ty);
+                            if let Some(expected) = param_ty {
                                 self.expect_type(
                                     &expected,
                                     &actual,
@@ -443,12 +736,65 @@ impl TypeChecker {
                     }
                 } else {
                     for prop in props {
-                        let actual = self.infer_expr(&prop.value, env);
-                        self.check_builtin_ui_prop(tag, prop, &actual);
+                        if tag == "Shader" && prop.name.as_deref() == Some("field") {
+                            let mut pixel = env.clone();
+                            for name in ["u", "v"] {
+                                pixel.insert(name.into(), Binding::immutable(Ty::Float));
+                            }
+                            let actual = self.infer_expr(&prop.value, &pixel);
+                            if !actual.is_numeric() {
+                                self.expect_type(
+                                    &Ty::Float,
+                                    &actual,
+                                    prop.value.span,
+                                    "Shader.field",
+                                );
+                            }
+                            continue;
+                        }
+                        let action = match (tag.as_str(), prop.name.as_deref()) {
+                            ("Checkbox", Some("on_change")) => Some(Ty::Action(vec![Ty::Bool])),
+                            ("Tabs", Some("on_change"))
+                            | ("FileUpload", Some("on_upload" | "on_error")) => {
+                                Some(Ty::Action(vec![Ty::Str]))
+                            }
+                            _ => None,
+                        };
+                        let actual = self.infer_expected(&prop.value, action.as_ref(), env);
+                        // Direct UI handlers have a separate async invocation contract.
+                        self.indirect_callbacks.remove(&prop.value.span);
+                        if let Some(expected) = action {
+                            self.expect_type(
+                                &expected,
+                                &actual,
+                                prop.value.span,
+                                &format!(
+                                    "prop '{}' of '{}'",
+                                    prop.name.as_deref().unwrap_or_default(),
+                                    tag
+                                ),
+                            );
+                        } else {
+                            self.check_builtin_ui_prop(tag, prop, &actual);
+                        }
                     }
                 }
-                for child in children {
-                    self.check_ui_node(child, env);
+                if tag == "Canvas" {
+                    let mut frame = env.clone();
+                    for (name, ty) in [
+                        ("frame_ms", Ty::Int),
+                        ("seconds", Ty::Float),
+                        ("progress", Ty::Float),
+                    ] {
+                        frame.insert(name.into(), Binding::immutable(ty));
+                    }
+                    for child in children {
+                        self.check_ui_node(child, &frame);
+                    }
+                } else {
+                    for child in children {
+                        self.check_ui_node(child, env);
+                    }
                 }
             }
             UiNode::If {
@@ -524,6 +870,7 @@ impl TypeChecker {
             // `extern fn` has no Aether body: its signature is trusted and decoded at runtime.
             return;
         }
+        let outer = self.enter_type_params(f);
         let mut env = outer_env.clone();
         for p in &f.params {
             let pty = self.resolve_type(&p.ty);
@@ -581,9 +928,72 @@ impl TypeChecker {
         }
 
         self.current_fn_ret = prev_ret;
+        self.type_params = outer;
+    }
+
+    /// Checks each string literal that can become `Shape.path`. Interpolated
+    /// strings, variables and calls are left alone: their text exists only at
+    /// run time. An empty literal inside a branch draws nothing on purpose.
+    fn check_shape_path(&mut self, value: &Expr, in_branch: bool) {
+        match &value.kind {
+            ExprKind::Str(text) => {
+                let blank = crate::svg_path::is_blank(text);
+                if in_branch && blank {
+                    return;
+                }
+                let Err(problem) = crate::svg_path::validate(text) else {
+                    return;
+                };
+                // A plain "..." literal maps byte for byte onto its source. Escapes
+                // and raw strings do not, so those report the whole literal.
+                let plain = value.span.end.saturating_sub(value.span.start) == text.len() + 2;
+                let span = if plain && problem.end > problem.start {
+                    let base = value.span.start + 1;
+                    Span::new(base + problem.start, base + problem.end)
+                } else {
+                    value.span
+                };
+                let message = if blank {
+                    format!("Invalid Shape.path: {}", problem.message)
+                } else {
+                    format!(
+                        "Invalid Shape.path: {} (character {})",
+                        problem.message,
+                        text[..problem.start].chars().count() + 1
+                    )
+                };
+                self.diagnostics
+                    .push(Diagnostic::error("E0137", "ui", message, span).with_hint(problem.hint));
+            }
+            ExprKind::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                for block in std::iter::once(then_block).chain(else_block) {
+                    if let Some(Stmt::Expr(tail)) = block.stmts.last() {
+                        self.check_shape_path(tail, true);
+                    }
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.check_shape_path(&arm.body, true);
+                }
+            }
+            ExprKind::Block(block) => {
+                if let Some(Stmt::Expr(tail)) = block.stmts.last() {
+                    self.check_shape_path(tail, in_branch);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn check_builtin_ui_prop(&mut self, tag: &str, prop: &UiProp, actual: &Ty) {
+        if tag == "Shape" && prop.name.as_deref() == Some("path") {
+            self.check_shape_path(&prop.value, false);
+        }
         if *actual == Ty::Unknown {
             return;
         }
@@ -591,7 +1001,16 @@ impl TypeChecker {
             // Positional arg on Heading/Subheading/Text/Badge/Banner/EmptyState/Button is always String
             if matches!(
                 tag,
-                "Heading" | "Subheading" | "Text" | "Badge" | "Banner" | "EmptyState" | "Button" | "Link" | "Spinner" | "CodeBlock"
+                "Heading"
+                    | "Subheading"
+                    | "Text"
+                    | "Badge"
+                    | "Banner"
+                    | "EmptyState"
+                    | "Button"
+                    | "Link"
+                    | "Spinner"
+                    | "CodeBlock"
             ) {
                 self.expect_type(
                     &Ty::Str,
@@ -603,7 +1022,101 @@ impl TypeChecker {
             return;
         };
         let ctx_label = format!("prop '{}' of '{}'", pname, tag);
+        let bounds = match (tag, pname) {
+            ("Canvas", "width" | "height") => Some((1, 4096)),
+            ("Canvas", "duration") => Some((16, 120_000)),
+            ("Canvas", "fps") => Some((1, 60)),
+            ("Canvas", "time") => Some((0, 120_000)),
+            ("Shader", "intensity") => Some((0, 100)),
+            ("Shader" | "Particles", "speed") => Some((0, 300)),
+            ("Particles", "count") => Some((0, 2000)),
+            ("Particles", "seed") => Some((0, 65535)),
+            ("Particles", "wind" | "gravity") => Some((-1000, 1000)),
+            ("Particles", "size") => Some((1, 100)),
+            ("Circle" | "Line" | "Rect" | "Particles", "opacity") => Some((0, 100)),
+            ("Circle" | "Line" | "Rect", "weight") => Some((0, 1000)),
+            ("Landscape", "intensity" | "wind") => Some((0, 100)),
+            ("Landscape", "speed") => Some((0, 300)),
+            ("Landscape", "time") => Some((0, 20_000)),
+            ("Landscape", "seed") => Some((0, 65_535)),
+            ("Solid", "particles") => Some((0, 160)),
+            ("Solid", "speed") => Some((-180, 180)),
+            ("Motion", "duration") => Some((16, 120_000)),
+            ("Motion", "delay") => Some((0, 120_000)),
+            ("Motion", "amount") => Some((-360, 360)),
+            ("Scene", "width" | "height") => Some((1, 10_000)),
+            ("Shape", "opacity") => Some((0, 100)),
+            ("Shape", "weight") => Some((0, 1000)),
+            _ => None,
+        };
+        if let Some((min, max)) = bounds {
+            self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
+            let literal = match &prop.value.kind {
+                ExprKind::Int(n) => Some(*n),
+                ExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    expr,
+                } => match expr.kind {
+                    ExprKind::Int(n) => n.checked_neg(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if literal.is_some_and(|n| !(min..=max).contains(&n)) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0137",
+                    "ui",
+                    format!("{tag}.{pname} must be between {min} and {max}"),
+                    prop.value.span,
+                ));
+            }
+            return;
+        }
         match (tag, pname) {
+            (
+                "Circle" | "Rect" | "Line",
+                "x" | "y" | "x1" | "y1" | "x2" | "y2" | "radius" | "width" | "height",
+            ) => {
+                if !actual.is_numeric() {
+                    self.expect_type(&Ty::Float, actual, prop.value.span, &ctx_label);
+                }
+                if matches!(pname, "radius" | "width" | "height")
+                    && matches!(&prop.value.kind, ExprKind::Unary { op: UnaryOp::Neg,expr } if matches!(expr.kind, ExprKind::Int(_) | ExprKind::Float(_)))
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0137",
+                        "ui",
+                        format!("{tag}.{pname} cannot be negative"),
+                        prop.value.span,
+                    ));
+                }
+            }
+            ("Motion" | "Solid" | "Landscape" | "Canvas", "paused") | ("Landscape", "village") => {
+                self.expect_type(&Ty::Bool, actual, prop.value.span, &ctx_label)
+            }
+            ("Shape", "path") => self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label),
+            ("Shape" | "Rect" | "Line" | "Circle", "fill" | "end" | "stroke")
+            | ("Canvas", "background")
+            | ("Shader" | "Particles", "color" | "accent") => {
+                self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
+                if let ExprKind::Str(s) = &prop.value.kind {
+                    if (s != "none" || matches!(pname, "background" | "color" | "accent"))
+                        && !(s.len() == 7
+                            && s.starts_with('#')
+                            && s[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0137",
+                            "ui",
+                            format!("Use #RRGGBB for {tag}.{pname}"),
+                            prop.value.span,
+                        ));
+                    }
+                }
+            }
+            ("FileUpload", "accept") => {
+                self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
+            }
             ("Input" | "Textarea", "value") => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
@@ -620,16 +1133,13 @@ impl TypeChecker {
                     &ctx_label,
                 );
             }
-            ("Button", "on_click")
+            ("Button", "on_click" | "on_long_press")
             | ("Image", "on_click")
             | ("Modal", "on_close")
             | ("Input" | "Textarea", "on_submit" | "on_cancel")
             | ("Select", "on_cancel")
             | ("Button", "on_cancel") => {
-                self.expect_type(&Ty::Action(Some(0)), actual, prop.value.span, &ctx_label);
-            }
-            ("Checkbox", "on_change") | ("Tabs", "on_change") | ("FileUpload", "on_upload") => {
-                self.expect_type(&Ty::Action(Some(1)), actual, prop.value.span, &ctx_label);
+                self.expect_type(&Ty::Action(vec![]), actual, prop.value.span, &ctx_label);
             }
             ("Tabs", "items") | ("Table", "columns") | ("Chart", "labels") => {
                 self.expect_type(
@@ -662,19 +1172,55 @@ impl TypeChecker {
             | ("ProgressBar", "value" | "max") => {
                 self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
             }
-            (_, "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open" | "copyable") => {
+            (
+                _,
+                "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible"
+                | "open" | "copyable",
+            ) => {
                 self.expect_type(&Ty::Bool, actual, prop.value.span, &ctx_label);
             }
             (
                 _,
-                "title" | "theme" | "text" | "subtitle" | "placeholder" | "label" | "variant"
-                | "size" | "tone" | "align" | "justify" | "compact" | "src" | "alt"
-                | "control_id" | "badge" | "to" | "width" | "radius" | "hide_on" | "kind"
-                | "name" | "empty_text" | "code" | "lang",
+                "title"
+                | "theme"
+                | "text"
+                | "subtitle"
+                | "placeholder"
+                | "label"
+                | "variant"
+                | "size"
+                | "tone"
+                | "align"
+                | "justify"
+                | "compact"
+                | "src"
+                | "alt"
+                | "class"
+                | "control_id"
+                | "badge"
+                | "to"
+                | "width"
+                | "radius"
+                | "hide_on"
+                | "sky"
+                | "terrain"
+                | "kind"
+                | "name"
+                | "empty_text"
+                | "code"
+                | "lang"
+                | "effect"
+                | "accessibility_label",
             ) => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 if let ExprKind::Str(lit) = &prop.value.kind {
                     let allowed: Option<&[&str]> = match (tag, pname) {
+                        ("Particles", "kind") => Some(&["snow", "rain", "sparks", "stars"]),
+                        ("Shader", "kind") => Some(&["aurora", "ocean", "plasma"]),
+                        ("Landscape", "sky") => Some(&["aurora", "dawn", "night"]),
+                        ("Landscape", "terrain") => Some(&["fjord", "islands", "open"]),
+                        ("Solid", "kind") => Some(&["crystal", "cube", "diamond", "torus"]),
+                        ("Motion", "effect") => Some(crate::theme::MOTION_EFFECTS),
                         (_, "width") => Some(&["auto", "full", "sm", "md", "lg"]),
                         (_, "radius") => Some(&["none", "sm", "md", "lg", "full"]),
                         (_, "hide_on") => Some(&["mobile", "desktop"]),
@@ -735,6 +1281,30 @@ impl TypeChecker {
         }
     }
 
+    // Track direct aliases through 'let' chains, fields and indexing. Rebinding a
+    // primitive copies it, but rebinding a collection does not make a private copy.
+    fn check_binding_source(
+        &mut self,
+        value: &Expr,
+        ty: &Ty,
+        writable: bool,
+        env: &HashMap<String, Binding>,
+    ) -> bool {
+        if !matches!(ty, Ty::List(_) | Ty::Map(_) | Ty::Model(_, _)) {
+            return false;
+        }
+        let Some(source) = root_ident_of_target(value).and_then(|(name, _)| env.get(name)) else {
+            return false;
+        };
+        if writable && (source.shared || !source.mutable) {
+            self.diagnostics.push(Diagnostic::error(
+                "E0112", "mutability",
+                "A mutable alias cannot take ownership of a read-only collection or record", value.span,
+            ).with_hint("Keep the alias immutable or construct a new local value. For a list of scalars, use items.map((x) => x)."));
+        }
+        source.shared
+    }
+
     fn check_block(&mut self, block: &Block, env: &mut HashMap<String, Binding>) -> Ty {
         let mut local = env.clone();
         let mut last_ty = Ty::Void;
@@ -750,9 +1320,20 @@ impl TypeChecker {
                     value,
                     ..
                 } => {
-                    let val_ty = self.infer_expr(value, &local);
-                    let bound_ty = if let Some(ann) = ty {
-                        let expected = self.resolve_type(ann);
+                    let annotation = ty.as_ref().map(|ann| self.resolve_type(ann));
+                    // A second immutable name keeps the original lexical closure.
+                    let alias = match &value.kind {
+                        ExprKind::Ident(name) if !mutable && annotation.is_none() => {
+                            local.get(name).filter(|b| b.closure.is_some())
+                        }
+                        _ => None,
+                    };
+                    let val_ty = match alias {
+                        Some(b) => b.ty.clone(),
+                        None => self.infer_expected(value, annotation.as_ref(), &local),
+                    };
+                    let shared = self.check_binding_source(value, &val_ty, *mutable, &local);
+                    let bound_ty = if let Some(expected) = annotation {
                         self.expect_type(
                             &expected,
                             &val_ty,
@@ -763,6 +1344,31 @@ impl TypeChecker {
                     } else {
                         val_ty
                     };
+                    let function = if !mutable && matches!(bound_ty, Ty::Action(_)) {
+                        self.indirect_callbacks.remove(&value.span);
+                        self.function_name(value, &local).map(str::to_owned)
+                    } else {
+                        None
+                    };
+                    let closure = if !*mutable && ty.is_none() {
+                        match &value.kind {
+                            ExprKind::Lambda { params, body } => Some(Rc::new(Closure {
+                                params: params.clone(),
+                                body: Arc::new((**body).clone()),
+                                env: local.clone(),
+                                results: RefCell::default(),
+                            })),
+                            ExprKind::Ident(alias) => {
+                                local.get(alias).and_then(|b| b.closure.clone())
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(c) = &closure {
+                        self.local_calls.insert(value.span, c.body.clone());
+                    }
                     let insert_span = if !*mutable {
                         Some(Span::new(name_span.start, name_span.start))
                     } else {
@@ -772,8 +1378,12 @@ impl TypeChecker {
                         name.clone(),
                         Binding {
                             ty: bound_ty,
+                            shared,
+                            view_state: false,
                             mutable: *mutable,
                             let_insert_span: insert_span,
+                            function,
+                            closure,
                         },
                     );
                     if is_last {
@@ -783,6 +1393,12 @@ impl TypeChecker {
                 Stmt::Assign { target, value, .. } => {
                     let target_ty = self.infer_expr(target, &local);
                     let val_ty = self.infer_expr(value, &local);
+                    // Replacing a view's state with a service response is a state
+                    // update. It does not introduce a new writable local binding.
+                    let replaces_state = matches!(&target.kind, ExprKind::Ident(name) if local.get(name).is_some_and(|b| b.view_state));
+                    if !replaces_state {
+                        self.check_binding_source(value, &val_ty, true, &local);
+                    }
                     if let Some((root_name, is_direct)) = root_ident_of_target(target) {
                         if let Some(b) = local.get(root_name) {
                             if !b.mutable {
@@ -794,12 +1410,8 @@ impl TypeChecker {
                                         root_name
                                     )
                                 };
-                                let mut diag = Diagnostic::error(
-                                    "E0112",
-                                    "mutability",
-                                    msg,
-                                    target.span,
-                                );
+                                let mut diag =
+                                    Diagnostic::error("E0112", "mutability", msg, target.span);
                                 if is_direct {
                                     if let Some(ins) = b.let_insert_span {
                                         diag = diag
@@ -814,7 +1426,7 @@ impl TypeChecker {
                                             );
                                     } else {
                                         diag = diag.with_hint(format!(
-                                            "'{}' is immutable; bind a local 'let mut' copy if you need to modify it.",
+                                            "'{}' is immutable. Construct a new local value before modifying it.",
                                             root_name
                                         ));
                                     }
@@ -835,6 +1447,9 @@ impl TypeChecker {
                 Stmt::Return { value, span } => {
                     if let Some(v) = value {
                         let vty = self.infer_expr(v, &local);
+                        if let Some(values) = &mut self.lambda_returns {
+                            values.push((vty.clone(), v.span));
+                        }
                         if let Some(expected) = self.current_fn_ret.clone() {
                             if expected == Ty::Void {
                                 self.diagnostics.push(
@@ -872,6 +1487,11 @@ impl TypeChecker {
                                     expected.display()
                                 )),
                             );
+                        }
+                    }
+                    if value.is_none() {
+                        if let Some(exits) = &mut self.lambda_returns {
+                            exits.push((Ty::Void, *span));
                         }
                     }
                     if is_last {
@@ -939,6 +1559,14 @@ impl TypeChecker {
     }
 
     fn infer_expr(&mut self, expr: &Expr, env: &HashMap<String, Binding>) -> Ty {
+        let ty = self.infer_expr_kind(expr, env);
+        if matches!(ty, Ty::Result(_, _)) {
+            self.results.insert(expr.span);
+        }
+        ty
+    }
+
+    fn infer_expr_kind(&mut self, expr: &Expr, env: &HashMap<String, Binding>) -> Ty {
         match &expr.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
@@ -948,7 +1576,19 @@ impl TypeChecker {
                 for p in parts {
                     if let TemplatePart::Expr(e) = p {
                         let diag_start = self.diagnostics.len();
-                        self.infer_expr(e, env);
+                        let part = self.infer_expr(e, env);
+                        if matches!(
+                            part,
+                            Ty::List(_)
+                                | Ty::Map(_)
+                                | Ty::Option(_)
+                                | Ty::Result(..)
+                                | Ty::Model(..)
+                                | Ty::Enum(_)
+                                | Ty::Param(..)
+                        ) {
+                            self.shown_parts.insert(e.span);
+                        }
                         if e.span == expr.span {
                             for d in &mut self.diagnostics[diag_start..] {
                                 d.suggested_fixes.clear();
@@ -962,31 +1602,38 @@ impl TypeChecker {
                 if name == "None" {
                     return Ty::Option(Box::new(Ty::Unknown));
                 }
+                // Direct calls and typed callbacks are handled separately.
+                // Keep track of references stored in data so the effect checker
+                // can reject erased async contracts before JavaScript emission.
+                if let Some(original) = self.function_name(expr, env) {
+                    self.indirect_callbacks
+                        .insert(expr.span, original.to_owned());
+                }
                 if let Some(b) = env.get(name) {
+                    // Passed as data or through an untyped Action: do not infer
+                    // asynchronous invocation outside a statically known use.
+                    if let Some(c) = &b.closure {
+                        self.escaping.insert(c.body.span);
+                    }
                     return b.ty.clone();
                 }
                 if name == "none" {
                     return Ty::Option(Box::new(Ty::Unknown));
                 }
                 if let Some(sig) = self.current_view_methods.get(name) {
-                    return Ty::Action(Some(sig.params.len()));
+                    return Ty::Action(sig.params.iter().map(|(_, ty)| ty.clone()).collect());
                 }
                 if let Some(sig) = self.functions.get(name) {
-                    return Ty::Action(Some(sig.params.len()));
+                    return Ty::Action(sig.params.iter().map(|(_, ty)| ty.clone()).collect());
                 }
                 Ty::Unknown
             }
-            ExprKind::Bind(name) => env
-                .get(name)
-                .map(|b| b.ty.clone())
-                .unwrap_or(Ty::Unknown),
+            ExprKind::Bind(name) => env.get(name).map(|b| b.ty.clone()).unwrap_or(Ty::Unknown),
             ExprKind::List(items) => {
                 let mut elem = Ty::Unknown;
                 for item in items {
                     let it = self.infer_expr(item, env);
-                    if elem == Ty::Unknown && it != Ty::Unknown {
-                        elem = it;
-                    }
+                    elem = self.collection_element(elem, it, item.span, "list element");
                 }
                 Ty::List(Box::new(elem))
             }
@@ -996,9 +1643,7 @@ impl TypeChecker {
                     let kt = self.infer_expr(k, env);
                     self.expect_type(&Ty::Str, &kt, k.span, "map literal key");
                     let vt = self.infer_expr(v, env);
-                    if val_ty == Ty::Unknown && vt != Ty::Unknown {
-                        val_ty = vt;
-                    }
+                    val_ty = self.collection_element(val_ty, vt, v.span, "map value");
                 }
                 Ty::Map(Box::new(val_ty))
             }
@@ -1013,8 +1658,8 @@ impl TypeChecker {
                         if it != Ty::Unknown && !it.is_numeric() {
                             self.expect_type(&Ty::Int, &it, inner.span, "unary negation '-'");
                         }
-                        if it == Ty::Float {
-                            Ty::Float
+                        if it.is_numeric() {
+                            it
                         } else {
                             Ty::Int
                         }
@@ -1025,8 +1670,24 @@ impl TypeChecker {
                 let lt = self.infer_expr(left, env);
                 let rt = self.infer_expr(right, env);
                 match op {
+                    BinaryOp::Range | BinaryOp::RangeInclusive => {
+                        self.expect_type(&Ty::Int, &lt, left.span, "start of range");
+                        self.expect_type(&Ty::Int, &rt, right.span, "end of range");
+                    }
+                    BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => {}
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod => {
+                        self.expect_type(&Ty::Float, &lt, left.span, "left numeric operand");
+                        self.expect_type(&Ty::Float, &rt, right.span, "right numeric operand");
+                    }
+                    _ => {}
+                }
+                match op {
                     BinaryOp::Eq | BinaryOp::Neq => {
-                        if !is_compatible(&lt, &rt) {
+                        if !is_compatible(&lt, &rt, false) {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0111",
@@ -1050,6 +1711,16 @@ impl TypeChecker {
                         Ty::Bool
                     }
                     BinaryOp::Range | BinaryOp::RangeInclusive => Ty::List(Box::new(Ty::Int)),
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod
+                        if matches!(lt, Ty::Param(_, true)) && (lt == rt || rt == Ty::Int) =>
+                    {
+                        lt
+                    }
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod
+                        if lt == Ty::Int && matches!(rt, Ty::Param(_, true)) =>
+                    {
+                        rt
+                    }
                     BinaryOp::Add => {
                         if lt == Ty::Str || rt == Ty::Str {
                             Ty::Str
@@ -1062,7 +1733,10 @@ impl TypeChecker {
                         }
                     }
                     BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-                        if lt == Ty::Float || rt == Ty::Float {
+                        if lt == Ty::Float
+                            || rt == Ty::Float
+                            || (matches!(op, BinaryOp::Div) && lt.is_numeric() && rt.is_numeric())
+                        {
                             Ty::Float
                         } else if lt.is_numeric() || rt.is_numeric() {
                             Ty::Int
@@ -1087,10 +1761,10 @@ impl TypeChecker {
                 }
                 let obj_ty = self.infer_expr(object, env);
                 match obj_ty {
-                    Ty::Model(mname) => {
+                    Ty::Model(mname, type_args) => {
                         if let Some(model) = self.models.get(&mname).cloned() {
                             if let Some(f) = model.fields.iter().find(|f| f.name == *field) {
-                                return self.resolve_type(&f.ty);
+                                return self.model_field(&model, &type_args, &f.ty);
                             }
                             let fspan = field_tail_span(expr.span, field);
                             let candidates: Vec<String> =
@@ -1116,6 +1790,15 @@ impl TypeChecker {
                         }
                         Ty::Unknown
                     }
+                    Ty::Channel(_) | Ty::Routine(_) => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0114",
+                            "type",
+                            format!("Call '{field}' as a method on '{}'", obj_ty.display()),
+                            expr.span,
+                        ));
+                        Ty::Unknown
+                    }
                     Ty::Str | Ty::List(_) => {
                         if matches!(field.as_str(), "length" | "size" | "count") {
                             let fspan = field_tail_span(expr.span, field);
@@ -1131,7 +1814,11 @@ impl TypeChecker {
                                     fspan,
                                 )
                                 .with_hint("Use '.len()' to get the length of a String or List.")
-                                .with_fix("Replace with 'len()'", fspan, "len()"),
+                                .with_fix(
+                                    "Replace with 'len()'",
+                                    fspan,
+                                    "len()",
+                                ),
                             );
                             return Ty::Int;
                         }
@@ -1167,6 +1854,22 @@ impl TypeChecker {
             }
             ExprKind::Try(inner) => {
                 let inner_ty = self.infer_expr(inner, env);
+                // A local lambda infers its return type. A propagated error (or None)
+                // contributes only the failure side, never the inner success type.
+                if self.current_fn_ret.is_none() {
+                    if let Some(exits) = &mut self.lambda_returns {
+                        match &inner_ty {
+                            Ty::Result(_, error) => exits.push((
+                                Ty::Result(Box::new(Ty::Unknown), error.clone()),
+                                expr.span,
+                            )),
+                            Ty::Option(_) => {
+                                exits.push((Ty::Option(Box::new(Ty::Unknown)), expr.span))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 match inner_ty {
                     Ty::Option(val_ty) => {
                         if matches!(self.current_fn_ret, Some(Ty::Result(_, _))) {
@@ -1193,7 +1896,15 @@ impl TypeChecker {
                         }
                         *val_ty
                     }
-                    Ty::Result(ok_ty, _) => {
+                    Ty::Result(ok_ty, error_ty) => {
+                        if let Some(Ty::Result(_, expected)) = self.current_fn_ret.clone() {
+                            self.expect_type(
+                                &expected,
+                                &error_ty,
+                                expr.span,
+                                "error propagated by '?'",
+                            );
+                        }
                         if matches!(self.current_fn_ret, Some(Ty::Option(_))) {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -1228,14 +1939,8 @@ impl TypeChecker {
                 }
             }
             ExprKind::Lambda { params, body } => {
-                let mut inner_env = env.clone();
-                for p in params {
-                    inner_env.insert(p.clone(), Binding::immutable(Ty::Unknown));
-                }
-                let prev_ret = self.current_fn_ret.take();
-                self.infer_expr(body, &inner_env);
-                self.current_fn_ret = prev_ret;
-                Ty::Action(Some(params.len()))
+                self.infer_lambda_body(params, body, &[], env);
+                Ty::Action(vec![Ty::Unknown; params.len()])
             }
             ExprKind::Block(blk) | ExprKind::Optimistic(blk) => {
                 let mut inner = env.clone();
@@ -1253,8 +1958,11 @@ impl TypeChecker {
                 if let Some(eb) = else_block {
                     let mut e2 = env.clone();
                     let t2 = self.check_block(eb, &mut e2);
-                    join_types(&t1, &t2)
+                    self.join_branches(&t1, &t2, eb.span, "if branches")
                 } else {
+                    if !matches!(t1, Ty::Void | Ty::Unknown) {
+                        self.valued_ifs.insert(expr.span);
+                    }
                     Ty::Void
                 }
             }
@@ -1268,7 +1976,9 @@ impl TypeChecker {
                     if arm_ty != Ty::Unknown {
                         result_ty = Some(match result_ty {
                             None => arm_ty,
-                            Some(prev) => join_types(&prev, &arm_ty),
+                            Some(prev) => {
+                                self.join_branches(&prev, &arm_ty, arm.body.span, "match arms")
+                            }
                         });
                     }
                 }
@@ -1289,6 +1999,11 @@ impl TypeChecker {
             ExprKind::Ident(name) => {
                 // Builtins
                 match name.as_str() {
+                    "$spawn" => {
+                        self.task_ops.insert(callee.span, TaskOp::Spawn);
+                        let value = self.task_callback(&args[0].value, &[], env);
+                        return Ty::Routine(Box::new(value));
+                    }
                     "ok" | "Ok" => {
                         let vty = args
                             .first()
@@ -1323,22 +2038,36 @@ impl TypeChecker {
                         for a in args {
                             let t = self.infer_expr(&a.value, env);
                             if t != Ty::Unknown && !t.is_numeric() {
-                                self.expect_type(&Ty::Float, &t, a.value.span, &format!("argument of '{}'", name));
+                                self.expect_type(
+                                    &Ty::Float,
+                                    &t,
+                                    a.value.span,
+                                    &format!("argument of '{}'", name),
+                                );
                             }
                         }
                         return Ty::Int;
                     }
                     "abs" | "min" | "max" => {
-                        let mut is_float = false;
+                        let mut numeric = Ty::Int;
                         for a in args {
                             let t = self.infer_expr(&a.value, env);
-                            if t == Ty::Float {
-                                is_float = true;
+                            if t.is_numeric() {
+                                numeric = match (&numeric, &t) {
+                                    (Ty::Int, _) => t,
+                                    (_, Ty::Int) => numeric,
+                                    _ => join_types(&numeric, &t),
+                                };
                             } else if t != Ty::Unknown && !t.is_numeric() {
-                                self.expect_type(&Ty::Int, &t, a.value.span, &format!("argument of '{}'", name));
+                                self.expect_type(
+                                    &Ty::Int,
+                                    &t,
+                                    a.value.span,
+                                    &format!("argument of '{}'", name),
+                                );
                             }
                         }
-                        return if is_float { Ty::Float } else { Ty::Int };
+                        return numeric;
                     }
                     "print" => {
                         for a in args {
@@ -1351,6 +2080,7 @@ impl TypeChecker {
 
                 // Model constructor
                 if let Some(model) = self.models.get(name).cloned() {
+                    let mut bindings = HashMap::new();
                     for (idx, arg) in args.iter().enumerate() {
                         let actual = self.infer_expr(&arg.value, env);
                         let field_opt = match &arg.name {
@@ -1358,7 +2088,9 @@ impl TypeChecker {
                             None => model.fields.get(idx),
                         };
                         if let Some(field) = field_opt {
-                            let expected = self.resolve_type(&field.ty);
+                            let declared = self.resolve_scoped(&field.ty, &model.type_params);
+                            declared.bind(&actual, &mut bindings);
+                            let expected = declared.substitute(&bindings);
                             self.expect_type(
                                 &expected,
                                 &actual,
@@ -1367,9 +2099,69 @@ impl TypeChecker {
                             );
                         }
                     }
-                    return Ty::Model(model.name);
+                    return Ty::Model(
+                        model.name,
+                        model
+                            .type_params
+                            .iter()
+                            .map(|p| bindings.remove(&p.name).unwrap_or(Ty::Unknown))
+                            .collect(),
+                    );
                 }
 
+                if let Some(binding) = env.get(name) {
+                    if binding.function.is_none() {
+                        self.binding_calls.insert(callee.span);
+                    }
+                    if let Some(closure) = &binding.closure {
+                        self.local_calls.insert(callee.span, closure.body.clone());
+                        let types = self.lambda_arguments(&closure.params, args, env, call_span);
+                        return self.infer_stored(closure, &types, false);
+                    }
+                    if let Some(original) = &binding.function {
+                        if let Some(sig) = self
+                            .current_view_methods
+                            .get(original)
+                            .or_else(|| self.functions.get(original))
+                            .cloned()
+                        {
+                            self.callback_aliases.insert(callee.span, original.clone());
+                            return self.check_call_args(original, &sig, args, env);
+                        }
+                    }
+                }
+                if let Some(Binding {
+                    ty: Ty::Action(params),
+                    ..
+                }) = env.get(name)
+                {
+                    if params.len() != args.len() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0111",
+                            "type",
+                            format!(
+                                "Action '{}' expects {} argument(s), found {}",
+                                name,
+                                params.len(),
+                                args.len()
+                            ),
+                            call_span,
+                        ));
+                    }
+                    for (index, arg) in args.iter().enumerate() {
+                        let expected = params.get(index);
+                        let ty = self.infer_expected(&arg.value, expected, env);
+                        if let Some(expected) = expected {
+                            self.expect_type(
+                                expected,
+                                &ty,
+                                arg.value.span,
+                                &format!("argument {} of action '{}'", index + 1, name),
+                            );
+                        }
+                    }
+                    return Ty::Void;
+                }
                 // View method or top-level function call
                 let sig = self
                     .current_view_methods
@@ -1377,8 +2169,7 @@ impl TypeChecker {
                     .or_else(|| self.functions.get(name))
                     .cloned();
                 if let Some(sig) = sig {
-                    self.check_call_args(name, &sig, args, env);
-                    return sig.ret;
+                    return self.check_call_args(name, &sig, args, env);
                 }
 
                 for a in args {
@@ -1388,6 +2179,39 @@ impl TypeChecker {
             }
             ExprKind::Field { object, field } => {
                 if let ExprKind::Ident(root) = &object.kind {
+                    if root == "parallel"
+                        && !env.contains_key(root)
+                        && crate::tasks::METHODS.contains(&field.as_str())
+                    {
+                        if field == "select" {
+                            self.task_ops.insert(callee.span, TaskOp::Select);
+                            return self.infer_select(args, env);
+                        }
+                        self.task_calls.insert(callee.span);
+                        return self.infer_parallel(field, args, env);
+                    }
+                    // Pure numeric namespaces. A local binding of the same name wins.
+                    if let Some(function) = crate::numeric::namespace(root)
+                        .filter(|_| !env.contains_key(root))
+                        .and_then(|fns| fns.iter().find(|f| f.name == field))
+                    {
+                        for (index, arg) in args.iter().enumerate() {
+                            let actual = self.infer_expr(&arg.value, env);
+                            if let Some(param) = function.params.get(index) {
+                                self.expect_type(
+                                    &Ty::Float,
+                                    &actual,
+                                    arg.value.span,
+                                    &format!("argument '{param}' of '{root}.{field}'"),
+                                );
+                            }
+                        }
+                        return if function.returns_bool {
+                            Ty::Bool
+                        } else {
+                            Ty::Float
+                        };
+                    }
                     // Database capabilities
                     if root == "db" {
                         return self.infer_db_call(field, args, env);
@@ -1397,7 +2221,12 @@ impl TypeChecker {
                         if field == "wait" {
                             if let Some(arg0) = args.first() {
                                 let aty = self.infer_expr(&arg0.value, env);
-                                self.expect_type(&Ty::Int, &aty, arg0.value.span, "argument of 'time.wait'");
+                                self.expect_type(
+                                    &Ty::Int,
+                                    &aty,
+                                    arg0.value.span,
+                                    "argument of 'time.wait'",
+                                );
                             }
                             return Ty::Void;
                         }
@@ -1468,7 +2297,10 @@ impl TypeChecker {
                         };
                     }
                     if root == "rand" {
-                        let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+                        let arg_tys: Vec<Ty> = args
+                            .iter()
+                            .map(|a| self.infer_expr(&a.value, env))
+                            .collect();
                         return match field.as_str() {
                             "int" => Ty::Int,
                             "float" => Ty::Float,
@@ -1484,7 +2316,12 @@ impl TypeChecker {
                     if root == "realtime" {
                         for a in args {
                             let aty = self.infer_expr(&a.value, env);
-                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'realtime.{}'", field));
+                            self.expect_type(
+                                &Ty::Str,
+                                &aty,
+                                a.value.span,
+                                &format!("argument of 'realtime.{}'", field),
+                            );
                         }
                         return match field.as_str() {
                             "publish" => Ty::Bool,
@@ -1512,10 +2349,16 @@ impl TypeChecker {
                     if root == "queue" {
                         for a in args {
                             let aty = self.infer_expr(&a.value, env);
-                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'queue.{}'", field));
+                            self.expect_type(
+                                &Ty::Str,
+                                &aty,
+                                a.value.span,
+                                &format!("argument of 'queue.{}'", field),
+                            );
                         }
                         return match field.as_str() {
                             "enqueue" => Ty::Str,
+                            "retry" => Ty::Bool,
                             "pending" | "dead_letters" | "drain" => Ty::Int,
                             _ => Ty::Unknown,
                         };
@@ -1523,7 +2366,12 @@ impl TypeChecker {
                     if root == "email" {
                         for a in args {
                             let aty = self.infer_expr(&a.value, env);
-                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'email.{}'", field));
+                            self.expect_type(
+                                &Ty::Str,
+                                &aty,
+                                a.value.span,
+                                &format!("argument of 'email.{}'", field),
+                            );
                         }
                         return match field.as_str() {
                             "send" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
@@ -1535,7 +2383,12 @@ impl TypeChecker {
                     if root == "crypto" {
                         for a in args {
                             let aty = self.infer_expr(&a.value, env);
-                            self.expect_type(&Ty::Str, &aty, a.value.span, &format!("argument of 'crypto.{}'", field));
+                            self.expect_type(
+                                &Ty::Str,
+                                &aty,
+                                a.value.span,
+                                &format!("argument of 'crypto.{}'", field),
+                            );
                         }
                         return match field.as_str() {
                             "sha256" | "base64_encode" | "uuid" => Ty::Str,
@@ -1546,8 +2399,10 @@ impl TypeChecker {
                         };
                     }
                     if root == "env" {
-                        let tys: Vec<Ty> =
-                            args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+                        let tys: Vec<Ty> = args
+                            .iter()
+                            .map(|a| self.infer_expr(&a.value, env))
+                            .collect();
                         for (arg, ty) in args.iter().zip(tys.iter()) {
                             self.expect_type(
                                 &Ty::Str,
@@ -1665,8 +2520,17 @@ impl TypeChecker {
 
                 // Method call on a typed receiver
                 let obj_ty = self.infer_expr(object, env);
+                if matches!(obj_ty, Ty::Channel(_) | Ty::Routine(_)) {
+                    return self.infer_task_method(callee.span, &obj_ty, field, args, env);
+                }
                 let mspan = field_tail_span(callee.span, field);
                 self.infer_method_call(object, &obj_ty, field, args, mspan, call_span, env)
+            }
+            ExprKind::Lambda { params, body } => {
+                self.local_calls
+                    .insert(callee.span, Arc::new((**body).clone()));
+                let types = self.lambda_arguments(params, args, env, call_span);
+                self.infer_lambda_body(params, body, &types, env)
             }
             _ => {
                 self.infer_expr(callee, env);
@@ -1678,27 +2542,64 @@ impl TypeChecker {
         }
     }
 
+    fn check_parameter(
+        &mut self,
+        sig: &FnSig,
+        bindings: &mut HashMap<String, Ty>,
+        parameter: &(String, Ty),
+        actual: &Ty,
+        span: Span,
+        fn_label: &str,
+    ) {
+        let (pname, expected) = parameter;
+        let bound;
+        let expected = if sig.generic {
+            expected.bind(actual, bindings);
+            for param in &sig.numeric {
+                if bindings.get(param).is_some_and(|v| !v.is_numeric()) {
+                    self.diagnostics.push(Diagnostic::error("E0111","type",format!("Type parameter '{param}' of '{fn_label}' requires Number (Int or Float)"),span));
+                    bindings.insert(param.clone(), Ty::Unknown);
+                }
+            }
+            bound = expected.substitute(bindings);
+            &bound
+        } else {
+            expected
+        };
+        self.expect_type(
+            expected,
+            actual,
+            span,
+            &format!("argument '{pname}' of '{fn_label}'"),
+        );
+    }
+
     fn check_call_args(
         &mut self,
         fn_label: &str,
         sig: &FnSig,
         args: &[CallArg],
         env: &HashMap<String, Binding>,
-    ) {
+    ) -> Ty {
+        let mut bindings = HashMap::new();
         for (idx, arg) in args.iter().enumerate() {
-            let actual = self.infer_expr(&arg.value, env);
             let param_opt = match &arg.name {
                 Some(n) => sig.params.iter().find(|(pn, _)| pn == n),
                 None => sig.params.get(idx),
             };
-            if let Some((pname, expected)) = param_opt {
-                self.expect_type(
-                    expected,
-                    &actual,
-                    arg.value.span,
-                    &format!("argument '{}' of '{}'", pname, fn_label),
-                );
+            let hint = param_opt.map(|(_, ty)| ty);
+            let resolved = hint
+                .filter(|_| sig.generic)
+                .map(|t| t.substitute(&bindings));
+            let actual = self.infer_expected(&arg.value, resolved.as_ref().or(hint), env);
+            if let Some(param) = param_opt {
+                self.check_parameter(sig, &mut bindings, param, &actual, arg.value.span, fn_label);
             }
+        }
+        if sig.generic {
+            sig.ret.substitute(&bindings)
+        } else {
+            sig.ret.clone()
         }
     }
 
@@ -1711,7 +2612,18 @@ impl TypeChecker {
         let mut table_model: Option<String> = None;
         if let Some(arg0) = args.first() {
             if let ExprKind::Str(table_name) = &arg0.value.kind {
-                if self.models.contains_key(table_name) {
+                if self
+                    .models
+                    .get(table_name)
+                    .is_some_and(|m| !m.type_params.is_empty())
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0115",
+                        "type",
+                        "A generic value model is not a database table",
+                        arg0.value.span,
+                    ));
+                } else if self.models.contains_key(table_name) {
                     table_model = Some(table_name.clone());
                 } else if method != "reset" && method != "transaction" {
                     let candidates: Vec<String> = self.models.keys().cloned().collect();
@@ -1741,10 +2653,13 @@ impl TypeChecker {
         }
 
         // Infer all arguments and validate record type on insert/update
-        let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let arg_tys: Vec<Ty> = args
+            .iter()
+            .map(|a| self.infer_expr(&a.value, env))
+            .collect();
         match method {
             "all" => match table_model {
-                Some(m) => Ty::List(Box::new(Ty::Model(m))),
+                Some(m) => Ty::List(Box::new(Ty::Model(m, vec![]))),
                 None => Ty::List(Box::new(Ty::Unknown)),
             },
             "find" => {
@@ -1752,7 +2667,7 @@ impl TypeChecker {
                     self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.find'");
                 }
                 match table_model {
-                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m, vec![]))),
                     None => Ty::Option(Box::new(Ty::Unknown)),
                 }
             }
@@ -1765,47 +2680,79 @@ impl TypeChecker {
             "parent" => {
                 if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
                     if !matches!(ty, Ty::Option(_)) {
-                        self.expect_type(&Ty::Str, ty, arg.value.span, "foreign key passed to 'db.parent'");
+                        self.expect_type(
+                            &Ty::Str,
+                            ty,
+                            arg.value.span,
+                            "foreign key passed to 'db.parent'",
+                        );
                     }
                 }
                 match table_model {
-                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m, vec![]))),
                     None => Ty::Option(Box::new(Ty::Unknown)),
                 }
             }
             "search" => {
                 if let (Some(q_arg), Some(q_ty)) = (args.get(1), arg_tys.get(1)) {
-                    self.expect_type(&Ty::Str, q_ty, q_arg.value.span, "query passed to 'db.search'");
+                    self.expect_type(
+                        &Ty::Str,
+                        q_ty,
+                        q_arg.value.span,
+                        "query passed to 'db.search'",
+                    );
                 }
                 for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(2) {
                     if let Some(n) = &arg.name {
                         if matches!(n.as_str(), "limit" | "offset") {
-                            self.expect_type(&Ty::Int, actual, arg.value.span, &format!("'{}' option of 'db.search'", n));
+                            self.expect_type(
+                                &Ty::Int,
+                                actual,
+                                arg.value.span,
+                                &format!("'{}' option of 'db.search'", n),
+                            );
                         }
                     }
                 }
                 match table_model {
-                    Some(m) => Ty::List(Box::new(Ty::Model(m))),
+                    Some(m) => Ty::List(Box::new(Ty::Model(m, vec![]))),
                     None => Ty::List(Box::new(Ty::Unknown)),
                 }
             }
             "children" => {
                 if let (Some(fk_arg), Some(fk_ty)) = (args.get(1), arg_tys.get(1)) {
-                    self.expect_type(&Ty::Str, fk_ty, fk_arg.value.span, "foreign key field name passed to 'db.children'");
+                    self.expect_type(
+                        &Ty::Str,
+                        fk_ty,
+                        fk_arg.value.span,
+                        "foreign key field name passed to 'db.children'",
+                    );
                     if let ExprKind::Str(fk_name) = &fk_arg.value.kind {
-                        if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                        if let Some(model) = table_model
+                            .as_ref()
+                            .and_then(|m| self.models.get(m))
+                            .cloned()
+                        {
                             if !model.fields.iter().any(|f| f.name == *fk_name) {
                                 self.diagnostics.push(
                                     Diagnostic::error(
                                         "E0112",
                                         "type",
-                                        format!("Model '{}' has no field '{}' for 'db.children'", model.name, fk_name),
+                                        format!(
+                                            "Model '{}' has no field '{}' for 'db.children'",
+                                            model.name, fk_name
+                                        ),
                                         fk_arg.value.span,
                                     )
                                     .with_hint(format!(
                                         "Available fields on '{}': {}",
                                         model.name,
-                                        model.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")
+                                        model
+                                            .fields
+                                            .iter()
+                                            .map(|f| f.name.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
                                     )),
                                 );
                             }
@@ -1813,10 +2760,15 @@ impl TypeChecker {
                     }
                 }
                 if let (Some(id_arg), Some(id_ty)) = (args.get(2), arg_tys.get(2)) {
-                    self.expect_type(&Ty::Str, id_ty, id_arg.value.span, "parent id passed to 'db.children'");
+                    self.expect_type(
+                        &Ty::Str,
+                        id_ty,
+                        id_arg.value.span,
+                        "parent id passed to 'db.children'",
+                    );
                 }
                 match table_model {
-                    Some(m) => Ty::List(Box::new(Ty::Model(m))),
+                    Some(m) => Ty::List(Box::new(Ty::Model(m, vec![]))),
                     None => Ty::List(Box::new(Ty::Unknown)),
                 }
             }
@@ -1824,7 +2776,11 @@ impl TypeChecker {
                 if let (Some(arg), Some(ty)) = (args.get(1), arg_tys.get(1)) {
                     self.expect_type(&Ty::Str, ty, arg.value.span, "id passed to 'db.patch'");
                 }
-                if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                if let Some(model) = table_model
+                    .as_ref()
+                    .and_then(|m| self.models.get(m))
+                    .cloned()
+                {
                     for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(2) {
                         let Some(fname) = &arg.name else { continue };
                         if let Some(field) = model.fields.iter().find(|f| f.name == *fname) {
@@ -1839,12 +2795,16 @@ impl TypeChecker {
                     }
                 }
                 match table_model {
-                    Some(m) => Ty::Option(Box::new(Ty::Model(m))),
+                    Some(m) => Ty::Option(Box::new(Ty::Model(m, vec![]))),
                     None => Ty::Option(Box::new(Ty::Unknown)),
                 }
             }
             "where" | "first" | "count" | "delete_where" => {
-                if let Some(model) = table_model.as_ref().and_then(|m| self.models.get(m)).cloned() {
+                if let Some(model) = table_model
+                    .as_ref()
+                    .and_then(|m| self.models.get(m))
+                    .cloned()
+                {
                     for (arg, actual) in args.iter().zip(arg_tys.iter()).skip(1) {
                         let Some(fname) = &arg.name else { continue };
                         if matches!(fname.as_str(), "order_by" | "limit" | "offset")
@@ -1879,7 +2839,10 @@ impl TypeChecker {
                                     &Ty::Str,
                                     actual,
                                     arg.value.span,
-                                    &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                    &format!(
+                                        "filter '{}.{}' of 'db.{}'",
+                                        model.name, fname, method
+                                    ),
                                 );
                             }
                             crate::checker::DbFilterOp::In => {
@@ -1891,18 +2854,24 @@ impl TypeChecker {
                                     &Ty::List(Box::new(elem_ty)),
                                     actual,
                                     arg.value.span,
-                                    &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                    &format!(
+                                        "filter '{}.{}' of 'db.{}'",
+                                        model.name, fname, method
+                                    ),
                                 );
                             }
                             _ => {
                                 // An `Option<T>` column can be filtered by a plain `T` or by `none`.
-                                let accepts_inner = matches!(&expected, Ty::Option(inner) if is_compatible(inner, actual));
+                                let accepts_inner = matches!(&expected, Ty::Option(inner) if is_compatible(inner, actual, true));
                                 if !accepts_inner {
                                     self.expect_type(
                                         &expected,
                                         actual,
                                         arg.value.span,
-                                        &format!("filter '{}.{}' of 'db.{}'", model.name, fname, method),
+                                        &format!(
+                                            "filter '{}.{}' of 'db.{}'",
+                                            model.name, fname, method
+                                        ),
                                     );
                                 }
                             }
@@ -1911,10 +2880,14 @@ impl TypeChecker {
                 }
                 match method {
                     "where" => Ty::List(Box::new(
-                        table_model.map(Ty::Model).unwrap_or(Ty::Unknown),
+                        table_model
+                            .map(|m| Ty::Model(m, vec![]))
+                            .unwrap_or(Ty::Unknown),
                     )),
                     "first" => Ty::Option(Box::new(
-                        table_model.map(Ty::Model).unwrap_or(Ty::Unknown),
+                        table_model
+                            .map(|m| Ty::Model(m, vec![]))
+                            .unwrap_or(Ty::Unknown),
                     )),
                     _ => Ty::Int,
                 }
@@ -1924,16 +2897,20 @@ impl TypeChecker {
                     (&table_model, args.get(1), arg_tys.get(1))
                 {
                     self.expect_type(
-                        &Ty::Model(m.clone()),
+                        &Ty::Model(m.clone(), vec![]),
                         rec_ty,
                         rec_arg.value.span,
                         &format!(
                             "record {} table '{}'",
-                            if method == "insert" { "inserted into" } else { "upserted into" },
+                            if method == "insert" {
+                                "inserted into"
+                            } else {
+                                "upserted into"
+                            },
                             m
                         ),
                     );
-                    return Ty::Model(m.clone());
+                    return Ty::Model(m.clone(), vec![]);
                 }
                 Ty::Unknown
             }
@@ -1942,12 +2919,12 @@ impl TypeChecker {
                     (&table_model, args.get(2), arg_tys.get(2))
                 {
                     self.expect_type(
-                        &Ty::Model(m.clone()),
+                        &Ty::Model(m.clone(), vec![]),
                         rec_ty,
                         rec_arg.value.span,
                         &format!("record updated in table '{}'", m),
                     );
-                    return Ty::Model(m.clone());
+                    return Ty::Model(m.clone(), vec![]);
                 }
                 Ty::Unknown
             }
@@ -1975,7 +2952,9 @@ impl TypeChecker {
             inner_env.insert(p.clone(), Binding::immutable(Ty::Unknown));
         }
         let prev_ret = self.current_fn_ret.replace(open());
+        let outer_returns = self.lambda_returns.take();
         let ret = self.infer_expr(body, &inner_env);
+        self.lambda_returns = outer_returns;
         self.current_fn_ret = prev_ret;
         match ret {
             Ty::Result(_, _) => ret,
@@ -2004,7 +2983,10 @@ impl TypeChecker {
         args: &[CallArg],
         env: &HashMap<String, Binding>,
     ) -> Ty {
-        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let tys: Vec<Ty> = args
+            .iter()
+            .map(|a| self.infer_expr(&a.value, env))
+            .collect();
         let mut positional = 0usize;
         for (arg, ty) in args.iter().zip(tys.iter()) {
             let (expected, label) = match (&arg.name, method) {
@@ -2042,15 +3024,25 @@ impl TypeChecker {
         args: &[CallArg],
         env: &HashMap<String, Binding>,
     ) -> Ty {
-        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let tys: Vec<Ty> = args
+            .iter()
+            .map(|a| self.infer_expr(&a.value, env))
+            .collect();
         let mut positional = 0usize;
         let mut first_pos_arg: Option<&CallArg> = None;
         for (arg, ty) in args.iter().zip(tys.iter()) {
             let (expected, label) = match (&arg.name, method) {
                 (Some(n), "complete" | "stream" | "extract" | "embed") => match n.as_str() {
-                    "system" | "model" | "channel" => (Ty::Str, format!("option '{}' of 'ai.{}'", n, method)),
-                    "temperature" => (Ty::Float, format!("option 'temperature' of 'ai.{}'", method)),
-                    "max_tokens" | "timeout_ms" => (Ty::Int, format!("option '{}' of 'ai.{}'", n, method)),
+                    "system" | "model" | "channel" => {
+                        (Ty::Str, format!("option '{}' of 'ai.{}'", n, method))
+                    }
+                    "temperature" => (
+                        Ty::Float,
+                        format!("option 'temperature' of 'ai.{}'", method),
+                    ),
+                    "max_tokens" | "timeout_ms" => {
+                        (Ty::Int, format!("option '{}' of 'ai.{}'", n, method))
+                    }
                     _ => continue,
                 },
                 (Some(_), _) => continue,
@@ -2060,7 +3052,9 @@ impl TypeChecker {
                         first_pos_arg = Some(arg);
                     }
                     match (method, positional) {
-                        ("complete" | "stream", 1) => (Ty::Str, format!("prompt of 'ai.{}'", method)),
+                        ("complete" | "stream", 1) => {
+                            (Ty::Str, format!("prompt of 'ai.{}'", method))
+                        }
                         ("extract", 1) => (Ty::Str, "model name of 'ai.extract'".to_string()),
                         ("extract", 2) => (Ty::Str, "prompt of 'ai.extract'".to_string()),
                         ("embed", 1) => (Ty::Str, "text of 'ai.embed'".to_string()),
@@ -2084,8 +3078,11 @@ impl TypeChecker {
             "extract" => {
                 let target = match first_pos_arg.map(|a| &a.value.kind) {
                     Some(ExprKind::Str(name)) => {
-                        if self.models.contains_key(name) {
-                            Ty::Model(name.clone())
+                        if let Some(model) = self.models.get(name) {
+                            if !model.type_params.is_empty() {
+                                self.diagnostics.push(Diagnostic::error("E0101","type",format!("Model '{name}' requires type arguments. Use a concrete wrapper model for decoding."), args[0].value.span));
+                            }
+                            Ty::Model(name.clone(), vec![])
                         } else {
                             let candidates: Vec<String> = self.models.keys().cloned().collect();
                             let span = first_pos_arg.unwrap().value.span;
@@ -2124,7 +3121,10 @@ impl TypeChecker {
         args: &[CallArg],
         env: &HashMap<String, Binding>,
     ) -> Ty {
-        let tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
+        let tys: Vec<Ty> = args
+            .iter()
+            .map(|a| self.infer_expr(&a.value, env))
+            .collect();
         match method {
             "encode" => Ty::Str,
             "decode" => {
@@ -2133,8 +3133,11 @@ impl TypeChecker {
                 }
                 let target = match args.first().map(|a| &a.value.kind) {
                     Some(ExprKind::Str(name)) => {
-                        if self.models.contains_key(name) {
-                            Ty::Model(name.clone())
+                        if let Some(model) = self.models.get(name) {
+                            if !model.type_params.is_empty() {
+                                self.diagnostics.push(Diagnostic::error("E0101","type",format!("Model '{name}' requires type arguments. Use a concrete wrapper model for decoding."), args[0].value.span));
+                            }
+                            Ty::Model(name.clone(), vec![])
                         } else {
                             let candidates: Vec<String> = self.models.keys().cloned().collect();
                             let span = args[0].value.span;
@@ -2166,6 +3169,22 @@ impl TypeChecker {
         }
     }
 
+    fn method_arity(&mut self, method: &str, span: Span, actual: usize, min: usize, max: usize) {
+        if !(min..=max).contains(&actual) {
+            let count = if min == max {
+                min.to_string()
+            } else {
+                format!("{min} to {max}")
+            };
+            self.diagnostics.push(Diagnostic::error(
+                "E0102",
+                "type",
+                format!("Method '{method}' expects {count} argument(s), got {actual}"),
+                span,
+            ));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn infer_method_call(
         &mut self,
@@ -2174,7 +3193,7 @@ impl TypeChecker {
         method: &str,
         args: &[CallArg],
         method_span: Span,
-        _call_span: Span,
+        call_span: Span,
         env: &HashMap<String, Binding>,
     ) -> Ty {
         match obj_ty {
@@ -2211,21 +3230,30 @@ impl TypeChecker {
                     return Ty::Unknown;
                 }
                 if matches!(method, "set" | "remove") {
-                    if let ExprKind::Ident(name) = &receiver.kind {
+                    if let Some((name, _)) = root_ident_of_target(receiver) {
                         if let Some(b) = env.get(name) {
                             if !b.mutable {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E0112",
-                                        "mutability",
-                                        format!("Cannot mutate immutable map '{}' with '.{}()'", name, method),
-                                        receiver.span,
-                                    )
-                                    .with_hint(format!(
-                                        "Declare '{}' with 'let mut' if you want to mutate it.",
-                                        name
-                                    )),
-                                );
+                                let mut diag = Diagnostic::error(
+                                    "E0112",
+                                    "mutability",
+                                    format!(
+                                        "Cannot mutate immutable map '{}' with '.{}()'",
+                                        name, method
+                                    ),
+                                    receiver.span,
+                                )
+                                .with_hint(format!(
+                                    "Declare '{}' with 'let mut' if you want to mutate it.",
+                                    name
+                                ));
+                                if let Some(ins) = b.let_insert_span {
+                                    diag = diag.with_fix(
+                                        format!("Make '{}' mutable ('let mut')", name),
+                                        ins,
+                                        "mut ",
+                                    );
+                                }
+                                self.diagnostics.push(diag);
                             }
                         }
                     }
@@ -2251,6 +3279,16 @@ impl TypeChecker {
                     self.emit_unknown_method(obj_ty, method, LIST_METHODS, method_span);
                     return Ty::Unknown;
                 }
+                let arity = match method {
+                    "sorted" | "flat" => (0, 1),
+                    "reduce" => (2, 2),
+                    "filter" | "map" | "find" | "findIndex" | "some" | "any" | "all" | "every"
+                    | "forEach" | "flat_map" | "flatMap" | "contains" | "includes" | "indexOf"
+                    | "take" | "skip" | "push" => (1, 1),
+                    "len" | "is_empty" | "first" | "last" | "sum" | "unique" => (0, 0),
+                    _ => (0, usize::MAX),
+                };
+                self.method_arity(method, method_span, args.len(), arity.0, arity.1);
                 match method {
                     "len" | "indexOf" => {
                         for a in args {
@@ -2259,13 +3297,16 @@ impl TypeChecker {
                         Ty::Int
                     }
                     "push" => {
-                        if let ExprKind::Ident(name) = &receiver.kind {
+                        if let Some((name, _)) = root_ident_of_target(receiver) {
                             if let Some(b) = env.get(name) {
                                 if !b.mutable {
                                     let mut diag = Diagnostic::error(
                                         "E0112",
                                         "mutability",
-                                        format!("Cannot mutate immutable list '{}' with '.push()'", name),
+                                        format!(
+                                            "Cannot mutate immutable list '{}' with '.push()'",
+                                            name
+                                        ),
                                         receiver.span,
                                     );
                                     if let Some(ins) = b.let_insert_span {
@@ -2281,7 +3322,7 @@ impl TypeChecker {
                                             );
                                     } else {
                                         diag = diag.with_hint(
-                                            "Parameters and derived lists are immutable; copy into a 'let mut' list first.",
+                                            "Use a new local list. For scalar values, use let mut copy = items.map((x) => x).",
                                         );
                                     }
                                     self.diagnostics.push(diag);
@@ -2296,7 +3337,7 @@ impl TypeChecker {
                     }
                     "filter" => {
                         if let Some(arg0) = args.first() {
-                            let rty = self.infer_lambda_with_params(
+                            let rty = self.infer_list_callback(
                                 &arg0.value,
                                 &[elem.as_ref().clone()],
                                 env,
@@ -2307,7 +3348,7 @@ impl TypeChecker {
                     }
                     "map" => {
                         let mapped = if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env)
+                            self.infer_list_callback(&arg0.value, &[elem.as_ref().clone()], env)
                         } else {
                             Ty::Unknown
                         };
@@ -2315,7 +3356,7 @@ impl TypeChecker {
                     }
                     "find" => {
                         if let Some(arg0) = args.first() {
-                            let rty = self.infer_lambda_with_params(
+                            let rty = self.infer_list_callback(
                                 &arg0.value,
                                 &[elem.as_ref().clone()],
                                 env,
@@ -2330,12 +3371,18 @@ impl TypeChecker {
                             .map(|a| self.infer_expr(&a.value, env))
                             .unwrap_or(Ty::Unknown);
                         if let Some(arg1) = args.get(1) {
-                            let rty = self.infer_lambda_with_params(
+                            let rty = self.infer_list_callback(
                                 &arg1.value,
                                 &[init_ty.clone(), elem.as_ref().clone()],
                                 env,
                             );
-                            if rty != Ty::Unknown {
+                            self.expect_type(
+                                &init_ty,
+                                &rty,
+                                arg1.value.span,
+                                "return type of 'reduce' callback",
+                            );
+                            if init_ty == Ty::Unknown {
                                 return rty;
                             }
                         }
@@ -2343,7 +3390,7 @@ impl TypeChecker {
                     }
                     "flat_map" | "flatMap" => {
                         let mapped = if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env)
+                            self.infer_list_callback(&arg0.value, &[elem.as_ref().clone()], env)
                         } else {
                             Ty::Unknown
                         };
@@ -2356,8 +3403,8 @@ impl TypeChecker {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
-                        if matches!(elem.as_ref(), Ty::Float) {
-                            Ty::Float
+                        if elem.is_numeric() {
+                            elem.as_ref().clone()
                         } else {
                             Ty::Int
                         }
@@ -2368,33 +3415,54 @@ impl TypeChecker {
                         }
                         Ty::List(elem.clone())
                     }
-                    "findIndex" => {
-                        if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env);
+                    "findIndex" | "some" | "every" | "any" | "all" => {
+                        if let Some(arg) = args.first() {
+                            let ty = self.infer_list_callback(
+                                &arg.value,
+                                std::slice::from_ref(elem.as_ref()),
+                                env,
+                            );
+                            self.check_bool_cond(&ty, arg.value.span);
                         }
-                        Ty::Int
-                    }
-                    "some" | "every" | "any" | "all" => {
-                        if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env);
+                        if method == "findIndex" {
+                            Ty::Int
+                        } else {
+                            Ty::Bool
                         }
-                        Ty::Bool
                     }
                     "is_empty" => Ty::Bool,
                     "first" | "last" => Ty::Option(elem.clone()),
                     "sorted" => {
                         if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(
+                            let ty = self.infer_list_callback(
                                 &arg0.value,
                                 &[elem.as_ref().clone(), elem.as_ref().clone()],
                                 env,
+                            );
+                            self.expect_type(
+                                &Ty::Float,
+                                &ty,
+                                arg0.value.span,
+                                "return type of 'sorted' comparator",
+                            );
+                        } else if !elem.is_numeric()
+                            && !matches!(elem.as_ref(), Ty::Str | Ty::Bool | Ty::Unknown)
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0111",
+                                    "type",
+                                    "Provide a comparator to sort this list",
+                                    method_span,
+                                )
+                                .with_hint("Use .sorted((a, b) => a.rank - b.rank) for records."),
                             );
                         }
                         Ty::List(elem.clone())
                     }
                     "forEach" => {
                         if let Some(arg0) = args.first() {
-                            self.infer_lambda_with_params(&arg0.value, &[elem.as_ref().clone()], env);
+                            self.infer_list_callback(&arg0.value, &[elem.as_ref().clone()], env);
                         }
                         Ty::Void
                     }
@@ -2410,17 +3478,51 @@ impl TypeChecker {
                         }
                         Ty::Str
                     }
-                    "slice" | "take" | "skip" | "concat" | "reverse" => {
+                    "concat" => {
+                        // concat spreads each list by one level and appends scalars as-is.
+                        let mut result = elem.as_ref().clone();
+                        for arg in args {
+                            let next = match self.infer_expr(&arg.value, env) {
+                                Ty::List(inner) => *inner,
+                                other => other,
+                            };
+                            result = self.collection_element(
+                                result,
+                                next,
+                                arg.value.span,
+                                "argument of 'concat'",
+                            );
+                        }
+                        Ty::List(Box::new(result))
+                    }
+                    "slice" | "take" | "skip" | "reverse" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
                         Ty::List(elem.clone())
                     }
                     "flat" => {
-                        for a in args {
-                            self.infer_expr(&a.value, env);
+                        let depth = if let Some(arg) = args.first() {
+                            let ty = self.infer_expr(&arg.value, env);
+                            self.expect_type(&Ty::Int, &ty, arg.value.span, "depth of 'flat'");
+                            integer_literal(&arg.value)
+                        } else {
+                            Some(1)
+                        };
+                        // Visit at most the known nesting, even for a very large literal.
+                        let mut item = elem.as_ref();
+                        if let Some(mut remaining) = depth {
+                            while let Ty::List(inner) = item {
+                                if remaining <= 0 {
+                                    break;
+                                }
+                                item = inner;
+                                remaining -= 1;
+                            }
+                        } else if matches!(item, Ty::List(_)) {
+                            return Ty::List(Box::new(Ty::Unknown));
                         }
-                        Ty::List(Box::new(Ty::Unknown))
+                        Ty::List(Box::new(item.clone()))
                     }
                     _ => {
                         for a in args {
@@ -2431,12 +3533,40 @@ impl TypeChecker {
                 }
             }
             Ty::Int | Ty::Float => {
-                for a in args {
-                    self.infer_expr(&a.value, env);
-                }
-                if !NUM_METHODS.contains(&method) {
-                    self.emit_unknown_method(obj_ty, method, NUM_METHODS, method_span);
-                    return Ty::Unknown;
+                let range = match method {
+                    "toFixed" => Some((0, 100, "decimal places")),
+                    "toString" => Some((2, 36, "radix")),
+                    "to_string" => None,
+                    _ => {
+                        for arg in args {
+                            self.infer_expr(&arg.value, env);
+                        }
+                        self.emit_unknown_method(obj_ty, method, NUM_METHODS, method_span);
+                        return Ty::Unknown;
+                    }
+                };
+                self.method_arity(
+                    method,
+                    method_span,
+                    args.len(),
+                    0,
+                    usize::from(range.is_some()),
+                );
+                for arg in args {
+                    let actual = self.infer_expr(&arg.value, env);
+                    if let Some((min, max, label)) = range {
+                        let span = arg.value.span;
+                        self.expect_type(&Ty::Int, &actual, span, label);
+                        if let Some(n) = integer_literal(&arg.value) {
+                            if !(min..=max).contains(&n) {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0145", "type",
+                                    format!("Invalid {label} for '{method}': expected {min}..{max} inclusive, got {n}"),
+                                    span,
+                                ).with_hint(format!("Use an integer from {min} to {max} or omit the argument.")));
+                            }
+                        }
+                    }
                 }
                 Ty::Str
             }
@@ -2450,46 +3580,61 @@ impl TypeChecker {
                 }
                 Ty::Str
             }
-            Ty::Result(ok_t, _) => {
-                for a in args {
-                    self.infer_expr(&a.value, env);
+            Ty::Result(inner, _) | Ty::Option(inner) => {
+                let valid = if matches!(obj_ty, Ty::Option(_)) {
+                    OPTION_METHODS
+                } else {
+                    RESULT_METHODS
+                };
+                if !valid.contains(&method) {
+                    self.emit_unknown_method(obj_ty, method, valid, method_span);
+                } else {
+                    let count = usize::from(matches!(method, "unwrap_or" | "ok_or"));
+                    self.method_arity(method, method_span, args.len(), count, count);
                 }
-                if !RESULT_METHODS.contains(&method) {
-                    self.emit_unknown_method(obj_ty, method, RESULT_METHODS, method_span);
-                    return Ty::Unknown;
-                }
-                match method {
-                    "is_ok" | "is_err" => Ty::Bool,
-                    "unwrap" | "unwrap_or" => ok_t.as_ref().clone(),
-                    _ => Ty::Unknown,
-                }
-            }
-            Ty::Option(inner) => {
-                let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(&a.value, env)).collect();
-                if !OPTION_METHODS.contains(&method) {
-                    self.emit_unknown_method(obj_ty, method, OPTION_METHODS, method_span);
-                    return Ty::Unknown;
-                }
-                match method {
-                    "is_some" | "is_none" => Ty::Bool,
-                    "unwrap" | "unwrap_or" => inner.as_ref().clone(),
-                    "ok_or" => {
-                        let err_ty = arg_tys.into_iter().next().unwrap_or(Ty::Unknown);
-                        Ty::Result(inner.clone(), Box::new(err_ty))
+                let mut first = Ty::Unknown;
+                for (index, arg) in args.iter().enumerate() {
+                    let ty = self.infer_expr(&arg.value, env);
+                    if index == 0 {
+                        first = ty;
                     }
+                }
+                match method {
+                    "is_some" | "is_none" | "is_ok" | "is_err" => Ty::Bool,
+                    "unwrap_or" => {
+                        if let Some(arg) = args.first() {
+                            self.expect_type(
+                                inner,
+                                &first,
+                                arg.value.span,
+                                "fallback of 'unwrap_or'",
+                            );
+                        }
+                        if **inner == Ty::Unknown {
+                            first
+                        } else {
+                            inner.as_ref().clone()
+                        }
+                    }
+                    "unwrap" => inner.as_ref().clone(),
+                    "ok_or" => Ty::Result(inner.clone(), Box::new(first)),
                     _ => Ty::Unknown,
                 }
             }
-            Ty::Model(mname) => {
+            Ty::Model(mname, type_args) => {
                 if method == "with" {
                     if let Some(model) = self.models.get(mname).cloned() {
+                        if model.fields.iter().any(|f| f.constraint.is_some()) {
+                            self.model_updates.insert(call_span, mname.clone());
+                        }
                         let field_names: Vec<String> =
                             model.fields.iter().map(|f| f.name.clone()).collect();
                         for arg in args {
                             let actual = self.infer_expr(&arg.value, env);
                             if let Some(fname) = &arg.name {
-                                if let Some(field) = model.fields.iter().find(|f| f.name == *fname) {
-                                    let expected = self.resolve_type(&field.ty);
+                                if let Some(field) = model.fields.iter().find(|f| f.name == *fname)
+                                {
+                                    let expected = self.model_field(&model, type_args, &field.ty);
                                     self.expect_type(
                                         &expected,
                                         &actual,
@@ -2528,7 +3673,7 @@ impl TypeChecker {
                             self.infer_expr(&a.value, env);
                         }
                     }
-                    return Ty::Model(mname.clone());
+                    return obj_ty.clone();
                 }
                 for a in args {
                     self.infer_expr(&a.value, env);
@@ -2536,7 +3681,12 @@ impl TypeChecker {
                 self.emit_unknown_method(obj_ty, method, &["with"], method_span);
                 Ty::Unknown
             }
-            Ty::Void | Ty::Enum(_) | Ty::Action(_) => {
+            Ty::Channel(_)
+            | Ty::Routine(_)
+            | Ty::Void
+            | Ty::Enum(_)
+            | Ty::Action(_)
+            | Ty::Param(_, _) => {
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }
@@ -2546,25 +3696,227 @@ impl TypeChecker {
         }
     }
 
-    fn infer_lambda_with_params(
+    // Give anonymous handlers the parameter types of the action they implement.
+    fn infer_expected(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&Ty>,
+        env: &HashMap<String, Binding>,
+    ) -> Ty {
+        if let (Some(ty @ Ty::Channel(_)), ExprKind::Call { callee, args }) = (expected, &expr.kind)
+        {
+            if matches!(&callee.kind,ExprKind::Ident(name) if name=="$channel") {
+                self.task_ops.insert(callee.span, TaskOp::Channel);
+                self.task_bound(&args[0].value, 0, 65536, "Channel capacity", env);
+                return ty.clone();
+            }
+        }
+        if let (Some(Ty::Action(types)), ExprKind::Lambda { params, body }) = (expected, &expr.kind)
+        {
+            self.infer_lambda_body(params, body, types, env);
+            return Ty::Action(
+                (0..params.len())
+                    .map(|i| types.get(i).cloned().unwrap_or(Ty::Unknown))
+                    .collect(),
+            );
+        }
+        self.infer_expr(expr, env)
+    }
+
+    fn collection_element(&mut self, first: Ty, next: Ty, span: Span, context: &str) -> Ty {
+        // Whole and decimal numbers may share a list, which then holds decimals.
+        if !is_compatible(&first, &next, false) {
+            self.expect_type(&first, &next, span, context);
+            return first;
+        }
+        join_types(&first, &next)
+    }
+
+    fn function_name<'a>(
+        &self,
+        expr: &'a Expr,
+        env: &'a HashMap<String, Binding>,
+    ) -> Option<&'a str> {
+        let ExprKind::Ident(name) = &expr.kind else {
+            return None;
+        };
+        if let Some(binding) = env.get(name) {
+            return binding.function.as_deref();
+        }
+        (self.current_view_methods.contains_key(name) || self.functions.contains_key(name))
+            .then_some(name.as_str())
+    }
+
+    fn infer_lambda_body(
+        &mut self,
+        params: &[String],
+        body: &Expr,
+        types: &[Ty],
+        env: &HashMap<String, Binding>,
+    ) -> Ty {
+        self.infer_closure(params, body, types, env, false)
+    }
+
+    // A return nested in a callback belongs to that callback, even when nested
+    // inside a second task, list operation or transaction.
+    fn infer_closure(
+        &mut self,
+        params: &[String],
+        body: &Expr,
+        types: &[Ty],
+        env: &HashMap<String, Binding>,
+        task: bool,
+    ) -> Ty {
+        let mut inner = env.clone();
+        if task {
+            self.task_depth += 1;
+        }
+        if self.task_depth > 0 {
+            // Concurrent callbacks can capture values, but must own their writes.
+            for binding in inner.values_mut() {
+                binding.mutable = false;
+                binding.shared = true;
+                binding.let_insert_span = None;
+            }
+        }
+        for (i, name) in params.iter().enumerate() {
+            let mut parameter = Binding::immutable(types.get(i).cloned().unwrap_or(Ty::Unknown));
+            parameter.shared = self.task_depth > 0;
+            inner.insert(name.clone(), parameter);
+        }
+        let previous = self.current_fn_ret.take();
+        if task {
+            self.current_fn_ret = Some(Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::Str)));
+        }
+        let outer = self.lambda_returns.replace(Vec::new());
+        let mut ret = self.infer_expr(body, &inner);
+        if task {
+            self.task_depth -= 1;
+        }
+        let exits = std::mem::replace(&mut self.lambda_returns, outer).unwrap_or_default();
+        self.current_fn_ret = previous;
+        for (ty, span) in exits {
+            // A stored lambda has no declared return type to catch the case
+            // where one path bails with a value and another falls through.
+            if (ret == Ty::Void) != (ty == Ty::Void) {
+                self.expect_type(&ret, &ty, span, "lambda return");
+            }
+            ret = self.join_branches(&ret, &ty, span, "lambda return");
+        }
+        ret
+    }
+
+    fn infer_stored(&mut self, closure: &Closure, types: &[Ty], task: bool) -> Ty {
+        let key = (types.to_vec(), task, self.task_depth > 0);
+        if let Some(previous) = closure.results.borrow().get(&key) {
+            return previous.clone();
+        }
+        let value = self.infer_closure(&closure.params, &closure.body, types, &closure.env, task);
+        closure.results.borrow_mut().insert(key, value.clone());
+        value
+    }
+
+    fn lambda_arguments(
+        &mut self,
+        params: &[String],
+        args: &[CallArg],
+        env: &HashMap<String, Binding>,
+        span: Span,
+    ) -> Vec<Ty> {
+        if args.len() != params.len() || args.iter().any(|a| a.name.is_some()) {
+            self.diagnostics.push(Diagnostic::error(
+                "E0102",
+                "type",
+                format!(
+                    "Lambda expects {} positional argument(s), got {}",
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        args.iter()
+            .map(|a| self.infer_expr(&a.value, env))
+            .collect()
+    }
+
+    fn check_callback_arity(&mut self, span: Span, declared: usize, supplied: usize) {
+        // Anonymous callbacks may ignore trailing values, as event handlers do.
+        if declared > supplied {
+            self.diagnostics.push(Diagnostic::error(
+                "E0102",
+                "type",
+                format!("This callback takes at most {supplied} parameter(s), got {declared}"),
+                span,
+            ));
+        }
+    }
+
+    fn infer_list_callback(
         &mut self,
         expr: &Expr,
         param_tys: &[Ty],
         env: &HashMap<String, Binding>,
     ) -> Ty {
         if let ExprKind::Lambda { params, body } = &expr.kind {
-            let mut inner_env = env.clone();
-            for (idx, p) in params.iter().enumerate() {
-                let pty = param_tys.get(idx).cloned().unwrap_or(Ty::Unknown);
-                inner_env.insert(p.clone(), Binding::immutable(pty));
-            }
-            let prev_ret = self.current_fn_ret.take();
-            let ret = self.infer_expr(body, &inner_env);
-            self.current_fn_ret = prev_ret;
-            ret
-        } else {
-            self.infer_expr(expr, env)
+            self.check_callback_arity(expr.span, params.len(), param_tys.len());
+            return self.infer_lambda_body(params, body, param_tys, env);
         }
+        if let ExprKind::Ident(name) = &expr.kind {
+            if let Some(closure) = env.get(name).and_then(|b| b.closure.as_ref()) {
+                self.escaping.insert(closure.body.span);
+                self.check_callback_arity(expr.span, closure.params.len(), param_tys.len());
+                return self.infer_stored(closure, param_tys, false);
+            }
+        }
+        if let Some(name) = self.function_name(expr, env) {
+            if let Some(sig) = self
+                .current_view_methods
+                .get(name)
+                .or_else(|| self.functions.get(name))
+                .cloned()
+            {
+                if matches!(&expr.kind, ExprKind::Ident(local) if env.contains_key(local)) {
+                    self.callback_aliases.insert(expr.span, name.to_owned());
+                }
+                if sig.params.len() != param_tys.len() {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0102",
+                        "type",
+                        format!(
+                            "Callback '{name}' expects {} parameter(s), this operation supplies {}",
+                            sig.params.len(),
+                            param_tys.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+                let mut bindings = HashMap::new();
+                for (param, ty) in sig.params.iter().zip(param_tys) {
+                    self.check_parameter(&sig, &mut bindings, param, ty, expr.span, name);
+                }
+                return if sig.generic {
+                    sig.ret.substitute(&bindings)
+                } else {
+                    sig.ret
+                };
+            }
+        }
+        let ty = self.infer_expr(expr, env);
+        if let Ty::Action(params) = &ty {
+            self.check_callback_arity(expr.span, params.len(), param_tys.len());
+            for (param, value) in params.iter().zip(param_tys) {
+                self.expect_type(param, value, expr.span, "callback parameter");
+            }
+        } else if ty != Ty::Unknown {
+            self.diagnostics.push(Diagnostic::error(
+                "E0111",
+                "type",
+                format!("Expected a callback, found '{}'", ty.display()),
+                expr.span,
+            ));
+        }
+        Ty::Unknown
     }
 
     fn emit_unknown_method(&mut self, obj_ty: &Ty, method: &str, valid: &[&str], span: Span) {
@@ -2574,19 +3926,31 @@ impl TypeChecker {
             format!("Type '{}' has no method '{}'", obj_ty.display(), method),
             span,
         );
-        let alias = match method {
-            "contains" if valid.contains(&"includes") => Some("includes"),
-            "length" | "size" | "count" if valid.contains(&"len") => Some("len"),
-            "append" | "add" if valid.contains(&"push") => Some("push"),
-            "to_lower" | "lowercase" | "lower" if valid.contains(&"toLowerCase") => {
-                Some("toLowerCase")
-            }
-            "to_upper" | "uppercase" | "upper" if valid.contains(&"toUpperCase") => {
-                Some("toUpperCase")
-            }
-            "sort" if valid.contains(&"sorted") => Some("sorted"),
-            _ => None,
+        // Names from other languages, mapped to the one spelling the reference teaches.
+        let canonical = match method {
+            "length" | "size" | "count" => "len",
+            "append" | "add" | "push_back" => "push",
+            "lowercase" | "lower" | "toLower" | "downcase" => "to_lower",
+            "uppercase" | "upper" | "toUpper" | "upcase" => "to_upper",
+            "strip" => "trim",
+            "startswith" | "hasPrefix" => "starts_with",
+            "endswith" | "hasSuffix" => "ends_with",
+            "substring" | "substr" => "slice",
+            "str" | "toStr" => "to_string",
+            "sort" | "sort_by" | "sortBy" => "sorted",
+            "has" | "include" => "contains",
+            "isEmpty" | "empty" => "is_empty",
+            "size_hint" => "len",
+            "forEach" | "each" => "map",
+            "flatMap" => "flat_map",
+            "distinct" | "uniq" => "unique",
+            "head" => "first",
+            "tail" => "skip",
+            "delete" => "remove",
+            "containsKey" | "has_key" => "has",
+            _ => "",
         };
+        let alias = Some(canonical).filter(|name| valid.contains(name));
         let candidates: Vec<String> = valid.iter().map(|s| s.to_string()).collect();
         if let Some(best) = alias
             .map(|s| s.to_string())
@@ -2602,13 +3966,29 @@ impl TypeChecker {
                 valid.join(", ")
             ));
         } else {
-            diag = diag.with_hint(format!("Type '{}' has no callable methods.", obj_ty.display()));
+            diag = diag.with_hint(format!(
+                "Type '{}' has no callable methods.",
+                obj_ty.display()
+            ));
         }
         self.diagnostics.push(diag);
     }
 
+    // Conflicting concrete values must not disappear into Unknown. An explicit
+    // return already has its own check. Statement-only branches may be Void.
+    fn join_branches(&mut self, first: &Ty, next: &Ty, span: Span, context: &str) -> Ty {
+        // Sibling expressions infer a common type; narrowing is checked at the destination.
+        if *first == Ty::Void || *next == Ty::Void {
+            return Ty::Void;
+        }
+        if !is_compatible(first, next, false) {
+            self.expect_type(first, next, span, context);
+        }
+        join_types(first, next)
+    }
+
     fn expect_type(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
-        if !is_compatible(expected, actual) {
+        if !is_compatible(expected, actual, true) {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0111",
@@ -2621,11 +4001,18 @@ impl TypeChecker {
                     ),
                     span,
                 )
-                .with_hint(format!(
-                    "Provide a value of type '{}' instead of '{}'.",
-                    expected.display(),
-                    actual.display()
-                )),
+                .with_hint(
+                    if float_for_int(expected, actual) {
+                        "This value is a Float, and '/' always gives a Float. Use floor(), ceil() or round() to get an Int, or declare Float."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Provide a value of type '{}' instead of '{}'.",
+                            expected.display(),
+                            actual.display()
+                        )
+                    },
+                ),
             );
         }
     }
@@ -2715,10 +4102,7 @@ impl TypeChecker {
                                 ),
                                 *span,
                             )
-                            .with_hint(format!(
-                                "Match arms must match '{}'.",
-                                subj_ty.display()
-                            )),
+                            .with_hint(format!("Match arms must match '{}'.", subj_ty.display())),
                         );
                     }
                 }
@@ -2787,22 +4171,33 @@ impl TypeChecker {
     }
 }
 
+fn integer_literal(expr: &Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => integer_literal(expr)?.checked_neg(),
+        _ => None,
+    }
+}
+
 fn join_types(a: &Ty, b: &Ty) -> Ty {
     if *a == Ty::Unknown {
         b.clone()
-    } else if *b == Ty::Unknown {
-        a.clone()
-    } else if a == b {
+    } else if *b == Ty::Unknown || a == b {
         a.clone()
     } else if a.is_numeric() && b.is_numeric() {
         Ty::Float
     } else {
         match (a, b) {
-            (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => {
-                Ty::Result(Box::new(join_types(ok1, ok2)), Box::new(join_types(err1, err2)))
-            }
+            (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => Ty::Result(
+                Box::new(join_types(ok1, ok2)),
+                Box::new(join_types(err1, err2)),
+            ),
             (Ty::Option(t1), Ty::Option(t2)) => Ty::Option(Box::new(join_types(t1, t2))),
             (Ty::List(t1), Ty::List(t2)) => Ty::List(Box::new(join_types(t1, t2))),
+            (Ty::Map(t1), Ty::Map(t2)) => Ty::Map(Box::new(join_types(t1, t2))),
             _ => Ty::Unknown,
         }
     }

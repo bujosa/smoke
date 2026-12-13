@@ -1,0 +1,40 @@
+// {{An eight-second cycle.|Un ciclo de ocho segundos.}}
+fn arc(t: Float) -> Float {
+  4.0 * t * (1.0 - t)
+}
+
+view App() uses [ui] {
+  state paused: Bool = false
+  fn toggle() uses [ui] { paused = !paused }
+
+  render {
+    Page(title: "{{TITLE}}", theme: "ocean") {
+      Column(width: "lg", gap: 16) {
+        Heading("{{TITLE}}")
+        Canvas(width: 960, height: 540, duration: 8000, fps: 30, paused: paused,
+          alt: "{{Moon rising in a snowy valley|La luna se eleva sobre un valle nevado}}") {
+          Shader(field: v + 0.8 * progress * (1 - progress), color: "#081238", accent: "#179BAD")
+          for i in 0..72 {
+            Circle(x: (i * 373) % 960, y: (i * i * 19 + i) % 240, radius: 1, fill: "#DDFAFF")
+          }
+          Circle(x: 480, y: 214 - 128 * arc(progress), radius: 80, fill: "#8BCBFF", opacity: 14)
+          Circle(x: 480, y: 214 - 128 * arc(progress), radius: 52, fill: "#FFFCE3", end: "#B7FCFF")
+          Shape(path: "M0 320L200 170L355 328L520 262L680 350L840 195L960 313V540H0Z", fill: "#427FA4", end: "#101D45")
+          Shape(path: "M0 255L280 401L441 343L580 398L780 283L960 354V540H0Z", fill: "#172D52", end: "#061127")
+          for i in 0..90 {
+            Circle(x: (i * 419) % 960 + 18 * arc(progress),
+              y: (i * 197 + floor(progress * 540)) % 540,
+              radius: 1 + i % 2, opacity: 66, fill: "#FFFFFF")
+          }
+        }
+        Button(label: if paused { "{{Resume|Reanudar}}" } else { "{{Pause|Pausar}}" }, on_click: toggle)
+      }
+    }
+  }
+}
+route "/" -> App
+
+test "{{the moon returns to its starting point|la luna vuelve al punto de partida}}" {
+  assert arc(0.0) == arc(1.0)
+  assert arc(0.5) == 1.0
+}

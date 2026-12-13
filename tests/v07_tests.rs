@@ -26,6 +26,9 @@ impl LiveServer {
         let mut cmd = Command::new(&runtime);
         cmd.arg(server_mjs)
             .env("PORT", "0")
+            // Bind to loopback so the OS never hands out a port that another local
+            // program already holds on 127.0.0.1, where the requests below connect.
+            .env("ORKALIO_HOST", "127.0.0.1")
             .env("AETHER_DB_MEMORY", "1")
             .env("AETHER_AUTH_SECRET", "v07-test-secret-32-chars-minimum!")
             .stdout(Stdio::piped())
@@ -66,8 +69,7 @@ impl LiveServer {
         body: &str,
         headers: &[(&str, &str)],
     ) -> (u16, String, String) {
-        let mut stream =
-            TcpStream::connect(("127.0.0.1", self.port)).expect("connect failed");
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect failed");
         stream.set_read_timeout(Some(Duration::from_secs(4))).ok();
         let mut req = format!(
             "{} {} HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -157,12 +159,36 @@ service OtherApi {
 "#;
     let res = analyze("bad_v07.ae", bad);
     let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(codes.contains(&"E0138"), "Expected E0138 (bad route path/query): {:#?}", res.diagnostics);
-    assert!(codes.contains(&"E0132"), "Expected E0132 (missing :id param): {:#?}", res.diagnostics);
-    assert!(codes.contains(&"E0100"), "Expected E0100 (duplicate normalized route): {:#?}", res.diagnostics);
-    assert!(codes.contains(&"E0139"), "Expected E0139 (invalid @every/@cron): {:#?}", res.diagnostics);
-    assert!(codes.contains(&"E0102"), "Expected E0102 (job with params): {:#?}", res.diagnostics);
-    assert!(codes.contains(&"E0301"), "Expected E0301 (job with auth.user): {:#?}", res.diagnostics);
+    assert!(
+        codes.contains(&"E0138"),
+        "Expected E0138 (bad route path/query): {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        codes.contains(&"E0132"),
+        "Expected E0132 (missing :id param): {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        codes.contains(&"E0100"),
+        "Expected E0100 (duplicate normalized route): {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        codes.contains(&"E0139"),
+        "Expected E0139 (invalid @every/@cron): {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        codes.contains(&"E0102"),
+        "Expected E0102 (job with params): {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        codes.contains(&"E0301"),
+        "Expected E0301 (job with auth.user): {:#?}",
+        res.diagnostics
+    );
     assert!(
         codes.iter().filter(|&&c| c == "E0139").count() >= 5,
         "Expected 5 E0139 schedule errors, got: {:#?}",
@@ -249,12 +275,24 @@ service Items {
 }
 "#;
     let res = analyze("rest_api.ae", src);
-    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Unexpected errors: {:#?}",
+        res.diagnostics
+    );
 
     // Check outline JSON exposes HTTP routes
     let outline = build_outline_json(&res.program, &res.file);
-    assert!(outline.contains("\"http\": \"GET /api/items/:id\""), "{}", outline);
-    assert!(outline.contains("\"http\": \"POST /webhooks/stripe\""), "{}", outline);
+    assert!(
+        outline.contains("\"http\": \"GET /api/items/:id\""),
+        "{}",
+        outline
+    );
+    assert!(
+        outline.contains("\"http\": \"POST /webhooks/stripe\""),
+        "{}",
+        outline
+    );
 
     let dir = std::env::temp_dir().join(format!("aether_v07_rest_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -347,9 +385,18 @@ service Items {
         r#"{"role":"user"}"#,
         &[("Content-Type", "application/json")],
     );
-    let user_tok = parse_json(&user_tok_json).unwrap().as_str().unwrap().to_string();
+    let user_tok = parse_json(&user_tok_json)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
     let auth_user = format!("Bearer {}", user_tok);
-    let (s_403, _, _) = srv.request("DELETE", "/api/items/i1", "", &[("Authorization", &auth_user)]);
+    let (s_403, _, _) = srv.request(
+        "DELETE",
+        "/api/items/i1",
+        "",
+        &[("Authorization", &auth_user)],
+    );
     assert_eq!(s_403, 403);
 
     let (_, _, admin_tok_json) = srv.request(
@@ -358,9 +405,18 @@ service Items {
         r#"{"role":"admin"}"#,
         &[("Content-Type", "application/json")],
     );
-    let admin_tok = parse_json(&admin_tok_json).unwrap().as_str().unwrap().to_string();
+    let admin_tok = parse_json(&admin_tok_json)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
     let auth_admin = format!("Bearer {}", admin_tok);
-    let (s_del, _, b_del) = srv.request("DELETE", "/api/items/i1", "", &[("Authorization", &auth_admin)]);
+    let (s_del, _, b_del) = srv.request(
+        "DELETE",
+        "/api/items/i1",
+        "",
+        &[("Authorization", &auth_admin)],
+    );
     assert_eq!(s_del, 200, "body: {}", b_del);
     assert_eq!(b_del.trim(), "true");
 
@@ -394,11 +450,23 @@ service Scheduler {
 }
 "#;
     let res = analyze("jobs.ae", src);
-    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Unexpected errors: {:#?}",
+        res.diagnostics
+    );
 
     let outline = build_outline_json(&res.program, &res.file);
-    assert!(outline.contains("\"schedule\": \"every 1s\""), "{}", outline);
-    assert!(outline.contains("\"schedule\": \"cron */5 * * * *\""), "{}", outline);
+    assert!(
+        outline.contains("\"schedule\": \"every 1s\""),
+        "{}",
+        outline
+    );
+    assert!(
+        outline.contains("\"schedule\": \"cron */5 * * * *\""),
+        "{}",
+        outline
+    );
 
     let dir = std::env::temp_dir().join(format!("aether_v07_jobs_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -414,7 +482,11 @@ service Scheduler {
     let (ts, _, tbody) = srv.request("GET", "/api/ticks", "", &[]);
     assert_eq!(ts, 200);
     let count: i64 = tbody.trim().parse().expect("expected int count");
-    assert!(count >= 1, "Expected @every 1 job to fire >= 1 time, got {}", count);
+    assert!(
+        count >= 1,
+        "Expected @every 1 job to fire >= 1 time, got {}",
+        count
+    );
     drop(srv);
 
     // 2. With AETHER_DISABLE_JOBS=1, @every 1 does not run
@@ -425,7 +497,11 @@ service Scheduler {
     std::thread::sleep(Duration::from_millis(1200));
     let (ts2, _, tbody2) = srv2.request("GET", "/api/ticks", "", &[]);
     assert_eq!(ts2, 200);
-    assert_eq!(tbody2.trim(), "0", "Expected 0 ticks when AETHER_DISABLE_JOBS=1");
+    assert_eq!(
+        tbody2.trim(),
+        "0",
+        "Expected 0 ticks when AETHER_DISABLE_JOBS=1"
+    );
     drop(srv2);
 
     let _ = fs::remove_dir_all(&dir);
@@ -540,7 +616,11 @@ test "v0.7.1 stdlib, ranges, map mutations, rand, time, log, and HMAC webhook" {
 }
 "##;
     let res = analyze("v071_demo.ae", src);
-    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Unexpected errors: {:#?}",
+        res.diagnostics
+    );
 
     let (ok, out) = aether::codegen::test_runner::run_inline_tests(&res.program).unwrap();
     assert!(ok, "v0.7.1 inline tests failed:\n{}", out);
@@ -555,8 +635,10 @@ test "v0.7.1 stdlib, ranges, map mutations, rand, time, log, and HMAC webhook" {
     assert!(web_js.contains("const log = {"));
     assert!(web_js.contains("const rand = {"));
     let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
-    assert!(mob_tsx.contains("const log = {"));
-    assert!(mob_tsx.contains("const rand = {"));
+    assert!(mob_tsx.contains("from \"./aether-runtime.js\""));
+    let runtime = fs::read_to_string(dir.join("mobile/aether-runtime.js")).unwrap();
+    assert!(runtime.contains("const log = {"));
+    assert!(runtime.contains("const rand = {"));
 
     let srv = LiveServer::start(&dir.join("server/server.mjs"), &[]);
     let payload = r#"{"event":"paid","amount":500}"#;
@@ -638,9 +720,21 @@ service BadDb {
 }
 "#;
     let bad_res = analyze("bad_v072.ae", bad);
-    let codes: Vec<&str> = bad_res.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(codes.iter().filter(|&&c| c == "E0116").count() >= 2, "{:#?}", bad_res.diagnostics);
-    assert!(codes.iter().filter(|&&c| c == "E0117").count() >= 4, "{:#?}", bad_res.diagnostics);
+    let codes: Vec<&str> = bad_res
+        .diagnostics
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert!(
+        codes.iter().filter(|&&c| c == "E0116").count() >= 2,
+        "{:#?}",
+        bad_res.diagnostics
+    );
+    assert!(
+        codes.iter().filter(|&&c| c == "E0117").count() >= 4,
+        "{:#?}",
+        bad_res.diagnostics
+    );
     assert!(codes.contains(&"E0102"), "{:#?}", bad_res.diagnostics);
 
     // 2. Full relational FK (restrict, cascade, set_null) + db.exists / db.patch / db.delete_where
@@ -711,13 +805,29 @@ test "v0.7.2 FK cascade, set_null, exists, patch, delete_where" {
 }
 "#;
     let res = analyze("v072_fk.ae", src);
-    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Unexpected errors: {:#?}",
+        res.diagnostics
+    );
 
     // Outline JSON exposes foreign keys
     let outline = build_outline_json(&res.program, &res.file);
-    assert!(outline.contains("\"ref\": \"Org (restrict)\""), "{}", outline);
-    assert!(outline.contains("\"ref\": \"Project (cascade)\""), "{}", outline);
-    assert!(outline.contains("\"ref\": \"User (set_null)\""), "{}", outline);
+    assert!(
+        outline.contains("\"ref\": \"Org (restrict)\""),
+        "{}",
+        outline
+    );
+    assert!(
+        outline.contains("\"ref\": \"Project (cascade)\""),
+        "{}",
+        outline
+    );
+    assert!(
+        outline.contains("\"ref\": \"User (set_null)\""),
+        "{}",
+        outline
+    );
 
     // Run on BOTH SQLite and JSON fallback!
     let (ok_sql, out_sql) = aether::codegen::test_runner::run_inline_tests(&res.program).unwrap();
@@ -761,7 +871,11 @@ test "restrict delete fails while child exists" {
             &[("AETHER_DB_DRIVER", driver)],
         )
         .unwrap();
-        assert!(!ok, "Expected FK violations to fail on driver={}: {}", driver, out);
+        assert!(
+            !ok,
+            "Expected FK violations to fail on driver={}: {}",
+            driver, out
+        );
         assert!(
             out.contains("\"failed\": 2") && out.to_lowercase().contains("foreign key"),
             "Expected 2 FOREIGN KEY failures on driver={}:\n{}",
@@ -769,4 +883,52 @@ test "restrict delete fails while child exists" {
             out
         );
     }
+}
+
+#[test]
+fn scaffold_api_exposes_crud_and_openapi_over_http() {
+    let dir = std::env::temp_dir().join(format!("aether_api_starter_{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_aether"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&["new", "api", "."]);
+    run(&["build", "--minify"]);
+    let server = LiveServer::start(&dir.join("dist/server/server.mjs"), &[]);
+    let request = |method: &str, path: &str, json: &str, expected: u16| {
+        let (status, _, body) =
+            server.request(method, path, json, &[("Content-Type", "application/json")]);
+        assert_eq!(status, expected, "{method} {path}: {body}");
+        parse_json(&body).expect("JSON response")
+    };
+    let schema = request("GET", "/_aether/openapi.json", "", 200);
+    let paths = schema.get("paths").unwrap();
+    for (path, methods) in [
+        ("/api/items", &["get", "post"][..]),
+        ("/api/items/{id}", &["get", "patch", "delete"][..]),
+    ] {
+        for method in methods {
+            assert!(paths.get(path).unwrap().get(method).is_some());
+        }
+    }
+    let list = "/api/items";
+    request("POST", list, r#"{"name":"  "}"#, 400);
+    let item = request("POST", list, r#"{"name":"Notebook"}"#, 200);
+    let path = format!("{list}/{}", item.get("id").unwrap().as_str().unwrap());
+    assert_eq!(request("GET", list, "", 200).as_arr().unwrap().len(), 1);
+    request("PATCH", &path, r#"{"name":"Journal"}"#, 200);
+    assert_eq!(
+        request("GET", &path, "", 200).get("name").unwrap().as_str(),
+        Some("Journal")
+    );
+    request("DELETE", &path, "", 200);
+    request("GET", &path, "", 404);
+    assert!(request("GET", list, "", 200).as_arr().unwrap().is_empty());
+    drop(server);
+    fs::remove_dir_all(dir).unwrap();
 }

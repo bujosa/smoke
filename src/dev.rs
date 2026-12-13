@@ -3,7 +3,7 @@
 //! Features (zero external crates):
 //! - Loads `.env` next to the entry file (or cwd) and reloads on edit
 //! - Persists `.aether-dev/secret` so HMAC auth sessions survive restarts
-//! - Polls mtimes of all files in `FileMap` + `.env` every 200ms
+//! - Polls mtimes of source files, CSS imports, externs and `.env` every 200ms
 //! - Writes `.aether-dev/hmr.json` atomically and serves SSE `/_aether/hmr` via `AETHER_DEV_HOOK`
 //! - Injects auto-reload + compile-error overlay into HTML only in dev mode
 //! - Restarts backend child ONLY when `server.mjs` or `.env` changes; closes child cleanly on stdin EOF
@@ -180,6 +180,7 @@ fn collect_watch_paths(
     entry_path: &Path,
 ) -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    paths.extend(program.stylesheets.iter().map(|sheet| sheet.path.clone()));
     for fe in &files.entries {
         if let Some(abs) = &fe.abs_path {
             paths.push(abs.clone());
@@ -202,6 +203,16 @@ fn collect_watch_paths(
         paths.push(parent.join(".env"));
     }
     paths
+}
+
+#[cfg(test)]
+#[test]
+fn watches_local_stylesheets_alongside_the_entry_point() {
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luna/app.oki");
+    let app = analyze_file(&entry).unwrap();
+    assert!(!app.has_errors(), "{:?}", app.diagnostics);
+    let watched = collect_watch_paths(&app.program, &app.files, None, &entry);
+    assert!(watched.contains(&entry.with_file_name("tema.css").canonicalize().unwrap()));
 }
 
 fn detect_runtime() -> &'static str {
@@ -311,7 +322,53 @@ fn stop_child(child: &mut Option<Child>) {
     }
 }
 
+// Only advertise a directly usable example when the API has one public,
+// argument-free GET. Keep the API explorer available for all other cases.
+fn single_get(program: &Program) -> Option<&str> {
+    let mut routes = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Service(s) => Some(&s.methods),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|method| Some((method, method.http_route.as_ref()?)));
+    let (method, route) = routes.next()?;
+    if routes.next().is_some()
+        || route.method != "GET"
+        || !method.params.is_empty()
+        || !method.uses.is_empty()
+        || !route
+            .path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+    {
+        return None;
+    }
+    Some(&route.path)
+}
+
+#[test]
+fn dev_links_only_unambiguous_get_examples() {
+    let greeting = crate::analyze("hello.oki", include_str!("../examples/hello.oki"));
+    assert_eq!(single_get(&greeting.program), Some("/hello"));
+    for method in [
+        r#"@get "/hello/:name" fn hi(name: String) -> String { name }"#,
+        r#"@post "/hello" fn hi() -> String { "ok" }"#,
+        r#"@get "/hello" fn hi() -> String uses [auth.user] { "ok" }"#,
+        r#"@get "/a" fn a() -> Int { 1 } @get "/b" fn b() -> Int { 2 }"#,
+    ] {
+        let api = crate::analyze("service.oki", format!("service Demo {{ {method} }}"));
+        assert!(!api.has_errors(), "{:?}", api.diagnostics);
+        assert_eq!(single_get(&api.program), None);
+    }
+}
+
 pub fn run_dev(file_path: &str, port: &str) -> i32 {
+    let bin = crate::brand::Brand::from_source(std::path::Path::new(file_path))
+        .unwrap_or_default()
+        .binary();
     let entry_path = PathBuf::from(file_path);
     let out_dir = PathBuf::from(".aether-dev");
 
@@ -349,7 +406,13 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         return 1;
     }
 
-    if let Err(e) = build_program_with_files(&initial.program, &initial.files, BuildTarget::All, &out_dir) {
+    if crate::codegen::console::is_console(&initial.program) {
+        eprintln!("Console program detected. Use '{bin} run' instead.");
+        return 1;
+    }
+    if let Err(e) =
+        build_program_with_files(&initial.program, &initial.files, BuildTarget::All, &out_dir)
+    {
         eprintln!("Build failed: {}", e);
         return 1;
     }
@@ -361,20 +424,35 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     let mut last_server_fp = server_fingerprint(&initial.program, &server_path);
     let mut pending_env_restart = false;
     let (mut dotenv_path, mut dotenv_vars) = load_dotenv_for(&entry_path);
-    let mut watched_paths = collect_watch_paths(&initial.program, &initial.files, dotenv_path.as_deref(), &entry_path);
+    let mut watched_paths = collect_watch_paths(
+        &initial.program,
+        &initial.files,
+        dotenv_path.as_deref(),
+        &entry_path,
+    );
     let mut last_mtimes = snapshot_mtimes(&watched_paths);
 
     let runtime = detect_runtime();
     println!(
-        "[aether] Compiled '{}' ({} file(s)) in {}ms",
+        "[{bin}] Compiled '{}' ({} file(s)) in {}ms",
         file_path,
         initial.files.entries.len(),
         start.elapsed().as_millis()
     );
+    let preview = if crate::codegen::find_root_view(&initial.program).is_none() {
+        "/_orkalio/docs"
+    } else {
+        ""
+    };
     println!(
-        "[aether] Watching for changes — live dev server ({}) at http://localhost:{}",
-        runtime, port
+        "[{bin}] Watching for changes — live dev server ({runtime}) at http://localhost:{port}{preview}"
     );
+
+    if !preview.is_empty() {
+        if let Some(path) = single_get(&initial.program) {
+            println!("[{bin}] GET http://localhost:{port}{path}");
+        }
+    }
 
     let mut child = match spawn_server(
         runtime,
@@ -399,7 +477,10 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         if let Some(c) = child.as_mut() {
             if let Ok(Some(status)) = c.try_wait() {
                 if !status.success() {
-                    eprintln!("[aether] Dev server exited with {}. Waiting for next edit...", status);
+                    eprintln!(
+                        "[{bin}] Dev server exited with {}. Waiting for next edit...",
+                        status
+                    );
                 }
                 child = None;
             }
@@ -421,12 +502,17 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
 
         match analyze_file(&entry_path) {
             Ok(res) => {
-                watched_paths = collect_watch_paths(&res.program, &res.files, dotenv_path.as_deref(), &entry_path);
+                watched_paths = collect_watch_paths(
+                    &res.program,
+                    &res.files,
+                    dotenv_path.as_deref(),
+                    &entry_path,
+                );
                 last_mtimes = snapshot_mtimes(&watched_paths);
                 build_id += 1;
 
                 if res.has_errors() {
-                    eprintln!("\n[aether] Compile error(s) detected:");
+                    eprintln!("\n[{bin}] Compile error(s) detected:");
                     for d in &res.diagnostics {
                         eprint!("{}", d.render_human_with_map(&res.files));
                     }
@@ -440,8 +526,14 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                     continue;
                 }
 
-                if let Err(e) = build_program_with_files(&res.program, &res.files, BuildTarget::All, &out_dir) {
-                    eprintln!("[aether] Build failed: {}", e);
+                if crate::codegen::console::is_console(&res.program) {
+                    eprintln!("[{bin}] The entry is a console program. Use '{bin} run'.");
+                    continue;
+                }
+                if let Err(e) =
+                    build_program_with_files(&res.program, &res.files, BuildTarget::All, &out_dir)
+                {
+                    eprintln!("[{bin}] Build failed: {}", e);
                     continue;
                 }
 
@@ -454,7 +546,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
 
                 if server_changed {
                     println!(
-                        "[aether] Rebuilt in {}ms — restarting backend & reloading browser...",
+                        "[{bin}] Rebuilt in {}ms — restarting backend & reloading browser...",
                         rebuild_start.elapsed().as_millis()
                     );
                     stop_child(&mut child);
@@ -475,13 +567,13 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                     }
                 } else {
                     println!(
-                        "[aether] Rebuilt UI in {}ms — hot-reloading browser...",
+                        "[{bin}] Rebuilt UI in {}ms — hot-reloading browser...",
                         rebuild_start.elapsed().as_millis()
                     );
                 }
             }
             Err(e) => {
-                eprintln!("[aether] Read error: {}", e);
+                eprintln!("[{bin}] Read error: {}", e);
             }
         }
     }

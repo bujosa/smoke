@@ -1,0 +1,19 @@
+model Task {
+  title: String
+  done: Bool = false
+}
+
+api Task {
+  crud
+}
+
+page Home {
+  title "{{My tasks|Mis tareas}}"
+
+  input "{{New task|Nueva tarea}}" -> Task.create
+
+  for task in Task.all {
+    checkbox task.done
+    text task.title
+  }
+}

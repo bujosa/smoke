@@ -163,8 +163,7 @@ impl<'a> Parser<'a> {
                                 let low = self.parse_hex4()?;
                                 if (0xDC00..=0xDFFF).contains(&low) {
                                     let combined = 0x10000
-                                        + (((code as u32 - 0xD800) << 10)
-                                            | (low as u32 - 0xDC00));
+                                        + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
                                     if let Some(ch) = char::from_u32(combined) {
                                         out.push(ch);
                                         continue;
@@ -217,8 +216,7 @@ impl<'a> Parser<'a> {
         let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
             .map_err(|_| "Invalid UTF-8 in \\uXXXX escape".to_string())?;
         self.pos += 4;
-        u16::from_str_radix(hex, 16)
-            .map_err(|_| format!("Invalid hex escape '\\u{}'", hex))
+        u16::from_str_radix(hex, 16).map_err(|_| format!("Invalid hex escape '\\u{}'", hex))
     }
 
     fn parse_number(&mut self) -> Result<JsonVal, String> {

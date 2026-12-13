@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 166" role="img" aria-label="Toco">
+<g>
+  <path fill="#0A2143" d="M3 83C19 24 61 4 111 20L118 80C91 91 85 103 97 121L121 157H70C32 139 10 113 13 79Z"/>
+  <path fill="#FFFDF8" d="M89 28C60 23 27 51 28 80C29 105 54 122 80 126C66 112 67 99 83 88L109 39Z"/>
+  <path fill="#FF700C" d="M84 89C74 73 75 39 90 28C111 9 162 16 192 32C218 46 232 65 236 87C190 67 120 68 84 89Z"/>
+  <path fill="#071933" d="M197 77C196 57 202 46 213 44C229 56 236 70 237 88C224 82 211 79 197 77Z"/>
+  <circle cx="62" cy="57" r="15" fill="#00C5CC"/>
+  <circle cx="63" cy="57" r="9" fill="#071933"/>
+  <circle cx="66" cy="53" r="3" fill="#FFFDF8"/>
+</g>
+</svg>

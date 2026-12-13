@@ -13,8 +13,10 @@ pub enum SdkLang {
     Python,
 }
 
-impl SdkLang {
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl std::str::FromStr for SdkLang {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().as_str() {
             "ts" | "typescript" => Ok(SdkLang::TypeScript),
             "py" | "python" => Ok(SdkLang::Python),
@@ -24,7 +26,9 @@ impl SdkLang {
             )),
         }
     }
+}
 
+impl SdkLang {
     pub fn filename(self) -> &'static str {
         match self {
             SdkLang::TypeScript => "aether-client.ts",
@@ -47,23 +51,50 @@ fn ts_type(ty: &TypeExpr) -> String {
         "Bool" => "boolean".to_string(),
         "Void" => "void".to_string(),
         "Option" => {
-            let inner = ty.args.first().map(ts_type).unwrap_or_else(|| "unknown".to_string());
+            let inner = ty
+                .args
+                .first()
+                .map(ts_type)
+                .unwrap_or_else(|| "unknown".to_string());
             format!("Option<{}>", inner)
         }
         "Result" => {
-            let ok_t = ty.args.first().map(ts_type).unwrap_or_else(|| "unknown".to_string());
-            let err_t = ty.args.get(1).map(ts_type).unwrap_or_else(|| "string".to_string());
+            let ok_t = ty
+                .args
+                .first()
+                .map(ts_type)
+                .unwrap_or_else(|| "unknown".to_string());
+            let err_t = ty
+                .args
+                .get(1)
+                .map(ts_type)
+                .unwrap_or_else(|| "string".to_string());
             format!("Result<{}, {}>", ok_t, err_t)
         }
         "List" => {
-            let inner = ty.args.first().map(ts_type).unwrap_or_else(|| "unknown".to_string());
+            let inner = ty
+                .args
+                .first()
+                .map(ts_type)
+                .unwrap_or_else(|| "unknown".to_string());
             format!("{}[]", inner)
         }
         "Map" => {
-            let k = ty.args.first().map(ts_type).unwrap_or_else(|| "string".to_string());
-            let v = ty.args.get(1).map(ts_type).unwrap_or_else(|| "unknown".to_string());
+            let k = match ty.args.as_slice() {
+                [key, _] => ts_type(key),
+                _ => "string".to_string(),
+            };
+            let v = ty
+                .args
+                .last()
+                .map(ts_type)
+                .unwrap_or_else(|| "unknown".to_string());
             format!("Record<{}, {}>", k, v)
         }
+        other if !ty.args.is_empty() => format!(
+            "{other}<{}>",
+            ty.args.iter().map(ts_type).collect::<Vec<_>>().join(", ")
+        ),
         other => other.to_string(),
     }
 }
@@ -76,33 +107,68 @@ fn py_type(ty: &TypeExpr) -> String {
         "Bool" => "bool".to_string(),
         "Void" => "None".to_string(),
         "Option" => {
-            let inner = ty.args.first().map(py_type).unwrap_or_else(|| "Any".to_string());
+            let inner = ty
+                .args
+                .first()
+                .map(py_type)
+                .unwrap_or_else(|| "Any".to_string());
             format!("Optional[{}]", inner)
         }
         "Result" => "dict[str, Any]".to_string(),
         "List" => {
-            let inner = ty.args.first().map(py_type).unwrap_or_else(|| "Any".to_string());
+            let inner = ty
+                .args
+                .first()
+                .map(py_type)
+                .unwrap_or_else(|| "Any".to_string());
             format!("list[{}]", inner)
         }
         "Map" => {
-            let k = ty.args.first().map(py_type).unwrap_or_else(|| "str".to_string());
-            let v = ty.args.get(1).map(py_type).unwrap_or_else(|| "Any".to_string());
+            let k = match ty.args.as_slice() {
+                [key, _] => py_type(key),
+                _ => "str".to_string(),
+            };
+            let v = ty
+                .args
+                .last()
+                .map(py_type)
+                .unwrap_or_else(|| "Any".to_string());
             format!("dict[{}, {}]", k, v)
         }
+        other if !ty.args.is_empty() => format!(
+            "{other}[{}]",
+            ty.args.iter().map(py_type).collect::<Vec<_>>().join(", ")
+        ),
         other => other.to_string(),
     }
 }
 
 pub fn emit_sdk(program: &Program, lang: SdkLang) -> String {
-    match lang {
+    let brand = crate::brand::Brand::for_program(program);
+    let mut out = match lang {
         SdkLang::TypeScript => emit_ts_sdk(program),
         SdkLang::Python => emit_python_sdk(program),
+    };
+    // Keep existing imports and avoid masking a user-defined type.
+    if brand == crate::brand::Brand::Orkalio
+        && !program.items.iter().any(|item| match item {
+            Item::Model(m) => m.name == "OrkalioClient",
+            Item::Enum(e) => e.name == "OrkalioClient",
+            _ => false,
+        })
+    {
+        out.push_str(match lang {
+            SdkLang::TypeScript => "\nexport { AetherClient as OrkalioClient };\n",
+            SdkLang::Python => "\nOrkalioClient = AetherClient\n",
+        });
     }
+    out
 }
 
 fn emit_ts_sdk(program: &Program) -> String {
     let mut out = String::new();
-    out.push_str("// Generated by Aether Compiler v1.3 — Zero-Dependency TypeScript SDK\n");
+    let compiler = crate::brand::Brand::for_program(program).compiler_label();
+    out.push_str(&format!("// Generated by {compiler} for TypeScript\n"));
     out.push_str("export type Option<T> = { _tag: \"Some\"; value: T } | { _tag: \"None\" };\n");
     out.push_str("export type Result<T, E = string> = { _tag: \"Ok\"; value: T } | { _tag: \"Err\"; error: E };\n\n");
 
@@ -112,18 +178,36 @@ fn emit_ts_sdk(program: &Program) -> String {
                 .variants
                 .iter()
                 .map(|v| match &v.payload {
-                    Some(p) => format!("{{ _tag: {}; value: {} }}", escape_str(&v.name), ts_type(p)),
+                    Some(p) => {
+                        format!("{{ _tag: {}; value: {} }}", escape_str(&v.name), ts_type(p))
+                    }
                     None => escape_str(&v.name),
                 })
                 .collect();
-            out.push_str(&format!("export type {} = {};\n", e.name, variants.join(" | ")));
+            out.push_str(&format!(
+                "export type {} = {};\n",
+                e.name,
+                variants.join(" | ")
+            ));
         }
     }
     out.push('\n');
 
     for item in &program.items {
         if let Item::Model(m) = item {
-            out.push_str(&format!("export interface {} {{\n", m.name));
+            let suffix = if m.type_params.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<{}>",
+                    m.type_params
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            out.push_str(&format!("export interface {}{suffix} {{\n", m.name));
             for f in &m.fields {
                 out.push_str(&format!("  {}: {};\n", f.name, ts_type(&f.ty)));
             }
@@ -227,17 +311,33 @@ export class AetherClient {
 
 fn emit_python_sdk(program: &Program) -> String {
     let mut out = String::new();
-    out.push_str("# Generated by Aether Compiler v1.3 — Zero-Dependency Python 3.10+ SDK\n");
+    let compiler = crate::brand::Brand::for_program(program).compiler_label();
+    out.push_str(&format!("# Generated by {compiler} for Python 3.10+\n"));
     out.push_str("from __future__ import annotations\n");
     out.push_str("from dataclasses import dataclass\n");
-    out.push_str("from typing import Any, Optional\n");
+    out.push_str("from typing import Any, Optional, Generic, TypeVar\n");
     out.push_str("import json\n");
     out.push_str("import urllib.request\n\n");
 
     for item in &program.items {
         if let Item::Model(m) = item {
+            let suffix = if m.type_params.is_empty() {
+                String::new()
+            } else {
+                for param in &m.type_params {
+                    out.push_str(&format!("{} = TypeVar('{}')\n", param.name, param.name));
+                }
+                format!(
+                    "(Generic[{}])",
+                    m.type_params
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
             out.push_str("@dataclass\n");
-            out.push_str(&format!("class {}:\n", m.name));
+            out.push_str(&format!("class {}{suffix}:\n", m.name));
             if m.fields.is_empty() {
                 out.push_str("    pass\n");
             } else {

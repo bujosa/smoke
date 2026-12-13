@@ -5,14 +5,43 @@
 //! in a single ~300-600 token response instead of 4-6 separate tool calls.
 
 use crate::ast::*;
+use crate::brand::Brand;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::json::Json;
 use crate::span::FileMap;
+
+fn stylesheet_names(program: &Program, files: &FileMap) -> Vec<String> {
+    let root = files
+        .entries
+        .first()
+        .and_then(|e| e.abs_path.as_deref())
+        .and_then(|p| p.parent());
+    program
+        .stylesheets
+        .iter()
+        .map(|sheet| {
+            root.and_then(|dir| sheet.path.strip_prefix(dir).ok())
+                .unwrap_or(&sheet.path)
+                .display()
+                .to_string()
+        })
+        .collect()
+}
 
 pub fn build_context_markdown(
     program: &Program,
     files: &FileMap,
     diagnostics: &[Diagnostic],
+) -> String {
+    let brand = Brand::from_source(std::path::Path::new(&files.primary().name)).unwrap_or_default();
+    build_context_markdown_for(program, files, diagnostics, brand)
+}
+
+pub fn build_context_markdown_for(
+    program: &Program,
+    files: &FileMap,
+    diagnostics: &[Diagnostic],
+    brand: Brand,
 ) -> String {
     let mut out = String::new();
     let errors: Vec<&Diagnostic> = diagnostics
@@ -25,7 +54,8 @@ pub fn build_context_markdown(
         .count();
 
     out.push_str(&format!(
-        "# Aether Context: {}\n",
+        "# {} Context: {}\n",
+        brand.title(),
         files.primary().name
     ));
     let file_parts: Vec<String> = files
@@ -37,6 +67,16 @@ pub fn build_context_markdown(
         })
         .collect();
     out.push_str(&format!("Files: {}\n", file_parts.join(", ")));
+    if !program.themes.is_empty() {
+        let names: Vec<_> = program.themes.iter().map(|t| t.name.as_str()).collect();
+        out.push_str(&format!("Themes: {}\n", names.join(", ")));
+    }
+    if !program.stylesheets.is_empty() {
+        out.push_str(&format!(
+            "CSS (web, desktop): {}\n",
+            stylesheet_names(program, files).join(", ")
+        ));
+    }
     let mut seen_pkgs = std::collections::BTreeSet::new();
     let mut pkg_labels = Vec::new();
     for m in &program.modules {
@@ -58,9 +98,10 @@ pub fn build_context_markdown(
         out.push_str("Status: OK (0 errors)\n");
     } else {
         out.push_str(&format!(
-            "Status: {} error(s) ({} auto-fixable via `aether fix`)\n",
+            "Status: {} error(s) ({} auto-fixable via `{} fix`)\n",
             errors.len(),
-            fixable
+            fixable,
+            brand.binary()
         ));
         for d in errors.iter().take(6) {
             let (entry, local) = files.resolve_entry(d.span);
@@ -89,7 +130,7 @@ pub fn build_context_markdown(
             Item::Route(r) => routes.push(r),
             Item::Fn(f) => fns.push(f),
             Item::Test(_) => test_count += 1,
-            Item::Import(_) => {}
+            Item::Import(_) | Item::Const(_) => {}
         }
     }
 
@@ -102,7 +143,11 @@ pub fn build_context_markdown(
                 .map(|f| {
                     let mut tags = Vec::new();
                     if let Some(fk) = &f.foreign_key {
-                        tags.push(format!("@ref({},{})", fk.target_model, fk.on_delete.as_str()));
+                        tags.push(format!(
+                            "@ref({},{})",
+                            fk.target_model,
+                            fk.on_delete.as_str()
+                        ));
                     }
                     if f.unique {
                         tags.push("@unique".to_string());
@@ -161,6 +206,12 @@ pub fn build_context_markdown(
                 if let Some((rpm, _)) = m.rate_limit_rpm {
                     meta.push(format!("@rate_limit {}", rpm));
                 }
+                if let Some((topic, _)) = &m.worker_topic {
+                    meta.push(format!("@worker {topic}"));
+                    if let Some((attempts, _)) = &m.worker_retries {
+                        meta.push(format!("@retries {attempts}"));
+                    }
+                }
                 if let Some(sc) = &m.schedule {
                     match &sc.kind {
                         ScheduleKind::EverySeconds(n) => meta.push(format!("@every {}s", n)),
@@ -193,7 +244,11 @@ pub fn build_context_markdown(
             out.push_str(&format!("- route \"{}\" -> {}\n", r.path, r.view_name));
         }
         for v in views {
-            let kind = if v.params.is_empty() { "view" } else { "component" };
+            let kind = if v.params.is_empty() {
+                "view"
+            } else {
+                "component"
+            };
             let states: Vec<&str> = v.states.iter().map(|s| s.name.as_str()).collect();
             let live: Vec<&str> = v
                 .on_live
@@ -270,6 +325,7 @@ pub fn build_context_json(
         .collect();
     let mut http_routes = 0usize;
     let mut jobs = 0usize;
+    let mut workers = Vec::new();
     let mut tests = 0usize;
     for item in &program.items {
         match item {
@@ -277,6 +333,16 @@ pub fn build_context_json(
                 for m in &s.methods {
                     if m.http_route.is_some() {
                         http_routes += 1;
+                    }
+                    if let Some((topic, _)) = &m.worker_topic {
+                        workers.push(Json::obj(vec![
+                            ("topic", Json::s(topic)),
+                            (
+                                "max_attempts",
+                                Json::Num(m.worker_retries.map_or(3, |r| r.0)),
+                            ),
+                            ("handler", Json::s(format!("{}.{}", s.name, m.name))),
+                        ]));
                     }
                     if m.schedule.is_some() {
                         jobs += 1;
@@ -291,13 +357,30 @@ pub fn build_context_json(
         ("ok", Json::Bool(errors.is_empty())),
         ("entry", Json::s(&files.primary().name)),
         ("files", Json::Arr(file_items)),
+        (
+            "themes",
+            Json::Arr(program.themes.iter().map(|t| Json::s(&t.name)).collect()),
+        ),
+        (
+            "stylesheets",
+            Json::Arr(
+                stylesheet_names(program, files)
+                    .into_iter()
+                    .map(Json::s)
+                    .collect(),
+            ),
+        ),
         ("error_count", Json::n(errors.len())),
         ("fixable_count", Json::n(fixable)),
         ("http_routes", Json::n(http_routes)),
         ("jobs", Json::n(jobs)),
+        ("workers", Json::Arr(workers)),
         ("tests", Json::n(tests)),
         ("errors", Json::Arr(err_items)),
-        ("brief", Json::s(build_context_markdown(program, files, diagnostics))),
+        (
+            "brief",
+            Json::s(build_context_markdown(program, files, diagnostics)),
+        ),
     ])
     .to_pretty()
 }

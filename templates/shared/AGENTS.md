@@ -1,11 +1,15 @@
-# {{NAME}} — AI-Agent Instructions (Aether)
+# {{NAME}} — Aether
 
-This project is written in **Aether (`.ae`)**.
+Run these commands from the folder containing `aether.json`.
+Aether reads the entry file from the manifest. An explicit file takes precedence.
 
-## Quick Agent Workflow
-1. Load the 1-page spec: `aether spec`
-2. Inspect project structure cheaply: `aether outline app.ae --json`
-3. Verify types, effects, and server/client boundaries: `aether check app.ae --json`
-4. Auto-apply deterministic fixes: `aether fix app.ae --json`
-5. Run inline tests (isolated SQLite per test): `aether test app.ae --json`
-6. Run live full-stack dev server with hot-reload: `aether dev app.ae --port 3000`
+1. Read the language reference with `aether spec`.
+2. Inspect the project with `aether context --json`.
+3. Check types, effects and server/client boundaries with `aether check --json`.
+4. Review suggested fixes before using `aether fix --json`, which edits files in place.
+5. Use `aether verify --json` to check types, run inline tests and build on success. Run tests only in a trusted workspace.
+6. For console programs use `aether run`. For web apps, use `aether dev` to preview and `aether build` to compile for the project target. For packages, use `aether pkg audit` and `aether pkg pack`.
+
+Use `aether generate crud Product --dry-run` to inspect an optional resource before adding it. Check for existing routes first.
+
+Use `aether help build` for options or `aether help --es` for help in Spanish.

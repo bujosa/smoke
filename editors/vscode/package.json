@@ -1,22 +1,42 @@
 {
   "name": "aether-lang",
-  "displayName": "Aether (.ae)",
-  "description": "Syntax highlighting and zero-dependency Language Server Protocol (LSP) for Aether (.ae) full-stack language.",
-  "version": "1.3.0",
+  "displayName": "Orkalio · Full-stack language",
+  "description": "Create, edit and verify Orkalio projects. Syntax highlighting, snippets and diagnostics for .oki, .toco and .ae.",
+  "version": "1.5.0",
   "publisher": "aether-lang",
   "engines": {
     "vscode": "^1.80.0"
   },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:aether"],
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:aether"
+  ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
         "id": "aether",
-        "aliases": ["Aether", "aether"],
-        "extensions": [".ae"],
-        "configuration": "./language-configuration.json"
+        "aliases": [
+          "Orkalio",
+          "orkalio",
+          "oki",
+          "Toco",
+          "toco",
+          "Aether",
+          "aether"
+        ],
+        "extensions": [
+          ".oki",
+          ".toco",
+          ".ae"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./orkalio.png",
+          "dark": "./orkalio.png"
+        }
       }
     ],
     "grammars": [
@@ -27,14 +47,66 @@
       }
     ],
     "configuration": {
-      "title": "Aether",
+      "title": "Orkalio",
       "properties": {
         "aether.binaryPath": {
           "type": "string",
           "default": "aether",
-          "description": "Path to the `aether` compiler binary."
+          "description": "Path to the `aether` compiler binary.",
+          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
+        },
+        "toco.binaryPath": {
+          "type": "string",
+          "default": "toco",
+          "scope": "machine",
+          "description": "Path to the Toco compiler. The default uses toco on PATH.",
+          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
+        },
+        "orkalio.binaryPath": {
+          "type": "string",
+          "default": "orkalio",
+          "scope": "machine",
+          "description": "Absolute path to the Orkalio compiler. Defaults to orkalio on PATH."
         }
       }
+    },
+    "snippets": [
+      {
+        "language": "aether",
+        "path": "./snippets.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "orkalio.newProject",
+        "category": "Orkalio",
+        "title": "New Project",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.generate",
+        "category": "Orkalio",
+        "title": "Generate Module",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.verify",
+        "category": "Orkalio",
+        "title": "Verify Project",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ]
+  },
+  "icon": "orkalio.png",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax and snippets are available. Project commands and the compiler require workspace trust.",
+      "restrictedConfigurations": [
+        "toco.binaryPath",
+        "aether.binaryPath",
+        "orkalio.binaryPath"
+      ]
     }
   }
 }

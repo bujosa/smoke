@@ -1,0 +1,6 @@
+
+.ae-scene { position: relative; width: 100%; overflow: hidden; border-radius: 20px; isolation: isolate; }
+.ae-shape { display: block; width: 100%; pointer-events: none; }
+.ae-scene .ae-shape { overflow: visible; }
+.ae-scene path, .ae-scene stop { transition: fill 620ms ease, stop-color 620ms ease; }
+.ae-scene .ae-shape, .ae-scene .ae-motion { position: absolute; inset: 0; width: 100%; height: 100%; }

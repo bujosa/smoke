@@ -1,0 +1,43 @@
+import { compilerPath, root as projectRoot } from "../scripts/local-compiler.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { preparar, comprobar } from "../scripts/preparar-tiendas.mjs";
+
+test("prepara una copia móvil sin sobrescribir la fuente ni incluir datos locales",async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),"orkalio-store-"));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,"mobile"), target=path.join(root,"tiendas");
+  execFileSync(compilerPath(),
+    ["build",path.join(projectRoot,"examples/orbita.oki"),"--target","mobile","--out",root]);
+  const config=async (dir,name="app.json")=>JSON.parse(await fs.readFile(path.join(dir,name),"utf8"));
+  await fs.writeFile(path.join(source,".env"),"");
+  await assert.rejects(preparar(source,target,"mal nombre","1"),/identificador/);
+  await assert.rejects(preparar(source,target,"org.example.orbita","0"),/positivo/);
+  await preparar(source,target,"org.example.orbita","14");
+  const {expo}=await config(target);
+  assert.equal(expo.ios.bundleIdentifier,"org.example.orbita");
+  assert.equal(expo.android.package,expo.ios.bundleIdentifier);
+  assert.equal(expo.ios.buildNumber,"14");
+  assert.equal(expo.android.versionCode,14);
+  assert.equal((await config(target,"eas.json")).build.production.android.buildType,"app-bundle");
+  assert.equal((await config(source)).expo.ios.bundleIdentifier,undefined);
+  assert.ok(!(await fs.readdir(target)).includes(".env"));
+  assert.deepEqual(await comprobar(target),{id:"org.example.orbita",version:expo.version,build:"14"});
+  const command = execFileSync(process.execPath,[path.join(projectRoot,"scripts/preparar-tiendas.mjs"),"--check",target],{encoding:"utf8"});
+  assert.deepEqual(JSON.parse(command),await comprobar(target));
+  const eas=await config(target,"eas.json");
+  eas.build.production.ios={simulator:true};
+  await fs.writeFile(path.join(target,"eas.json"),JSON.stringify(eas));
+  await assert.rejects(comprobar(target),/perfiles/);
+  expo.android.versionCode++;
+  await fs.writeFile(path.join(target,"app.json"),JSON.stringify({expo}));
+  await assert.rejects(comprobar(target),/versiones/);
+  await assert.rejects(preparar(source,target,"org.example.orbita","15"),/EEXIST/);
+  await fs.rename(path.join(source,"app.json"),path.join(source,"saved.json"));
+  await fs.symlink("saved.json",path.join(source,"app.json"));
+  await assert.rejects(preparar(source,path.join(root,"otra"),"org.example.orbita","15"),/no admitido/);
+});

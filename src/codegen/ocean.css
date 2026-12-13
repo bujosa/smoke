@@ -1,0 +1,26 @@
+
+:root[data-ae-theme="ocean"] {
+  --bg: #081526;
+  --surface: #193B50;
+  --surface-2: #0F2338;
+  --surface-border: #233B50;
+  --text: #F2FAFF;
+  --muted: #A6BBD0;
+  --accent: #76EAD1;
+  --accent-hover: #A0F5E3;
+  --accent-soft: #193B50;
+  --focus-ring: #76EAD1;
+}
+.ae-page-ocean { max-width: 672px; padding-block: 32px; }
+.ae-page-ocean .ae-heading { font-size: 38px; letter-spacing: -.04em; font-weight: 800; }
+.ae-page-ocean .ae-subheading { font-size: 11px; color: var(--accent); font-weight: 700; letter-spacing: .06em; }
+.ae-page-ocean .ae-btn { border-radius: 32px; padding-inline: 20px; }
+.ae-page-ocean .ae-btn-primary, .ae-page-ocean .ae-btn-active { color: #082135; }
+.ae-page-ocean .ae-tabs { border-radius: 17px; }
+.ae-page-ocean .ae-tab { border-radius: 12px; flex: 1; min-height: 42px; }
+.ae-page-ocean .ae-tab-active { background: var(--surface); color: var(--accent); }
+@media (max-width: 480px) {
+  .ae-page-ocean { padding-block: 22px; }
+  .ae-page-ocean .ae-heading { font-size: 32px; }
+  .ae-page-ocean .ae-btn { padding-inline: 15px; }
+}

@@ -109,7 +109,6 @@ pub fn run_benchmark(path: impl AsRef<Path>, iterations: usize) -> Result<BenchR
     let mut mobile_bytes = 0usize;
     let mut edge_bytes = 0usize;
     let mut web_js_sample = String::new();
-    let mut web_css_sample = String::new();
 
     for i in 0..iters {
         let t_s = Instant::now();
@@ -136,7 +135,6 @@ pub fn run_benchmark(path: impl AsRef<Path>, iterations: usize) -> Result<BenchR
             mobile_bytes = m.len();
             edge_bytes = e.len();
             web_js_sample = w.js;
-            web_css_sample = w.css;
         }
     }
 
@@ -154,8 +152,9 @@ pub fn run_benchmark(path: impl AsRef<Path>, iterations: usize) -> Result<BenchR
     };
 
     let web_js_min_bytes = minify::minify_js(&web_js_sample).len();
-    let web_css_min_bytes = minify::minify_css(&web_css_sample).len();
-    let context_bytes = build_context_markdown(&warmup.program, &warmup.files, &warmup.diagnostics).len();
+    let web_css_min_bytes = web::emit_styles(&warmup.program, true).len();
+    let context_bytes =
+        build_context_markdown(&warmup.program, &warmup.files, &warmup.diagnostics).len();
 
     Ok(BenchReport {
         file: path_str,
@@ -200,8 +199,11 @@ pub fn format_bench_human(r: &BenchReport) -> String {
     } else {
         0.0
     };
+    let brand = crate::brand::Brand::from_source(Path::new(&r.file)).unwrap_or_default();
+    let title = brand.title();
+    let bin = brand.binary();
     format!(
-        "Aether Compiler Benchmark ({} iterations)\n\
+        "{title} Compiler Benchmark ({} iterations)\n\
          Source:   {} ({} file(s), {} lines, {})\n\
          Symbols:  {} models · {} services · {} views · {} routes\n\
          \n\
@@ -214,7 +216,7 @@ pub fn format_bench_human(r: &BenchReport) -> String {
            Full 4-Target Pipeline:           {:>9}\n\
          \n\
          AI-Agent Context Footprint:\n\
-           aether context: {} ({:.1}% of raw source)\n",
+           {bin} context: {} ({:.1}% of raw source)\n",
         r.iterations,
         r.file,
         r.source_files,

@@ -1,0 +1,19 @@
+// {{TITLE}} — a stateless HTTP handler for the Fetch API.
+
+model Greeting {
+  message: String
+}
+
+service Greetings {
+  @get "/api/hello/:name"
+  fn hello(name: String) -> Result<Greeting, String> {
+    let who = name.trim()
+    if who.is_empty() { return err("A name is required") }
+    ok(Greeting(message: "Hello, {who}!"))
+  }
+}
+
+test "Greeting trims names and rejects blank input" {
+  assert Greetings.hello(" Ada ").unwrap().message == "Hello, Ada!"
+  assert Greetings.hello(" ").is_err()
+}

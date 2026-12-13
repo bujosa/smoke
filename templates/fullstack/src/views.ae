@@ -7,37 +7,65 @@ view HomePage() uses [ui, net] {
   state body: String = ""
   state loading: Bool = true
   state error_msg: String = ""
+  state saving: Bool = false
+  state refreshing: Bool = false
+  state refresh_pending: Bool = false
+  state sync_error: String = ""
 
   on_mount {
     refresh()
   }
 
+  on_live [Note] {
+    refresh()
+  }
+
   fn refresh() uses [net] {
-    loading = true
-    match Notes.list() {
-      Ok(list) => { notes = list }
-      Err(e) => { error_msg = e }
+    refresh_pending = true
+    if refreshing { return }
+    refreshing = true
+    while refresh_pending {
+      refresh_pending = false
+      match Notes.list() {
+        Ok(list) => {
+          notes = list
+          sync_error = ""
+        }
+        Err(e) => { sync_error = e }
+      }
+      loading = false
     }
-    loading = false
+    refreshing = false
   }
 
   fn add_note() uses [ui, net] {
+    if saving { return }
+    if title.trim().is_empty() {
+      error_msg = "{{Enter a title for the note.|Escribe un título para la nota.}}"
+      return
+    }
+    saving = true
     error_msg = ""
-    match Notes.create(title, body) {
+    let sent_title = title
+    let sent_body = body
+    match Notes.create(sent_title, sent_body) {
       Ok(_) => {
-        title = ""
-        body = ""
-        ui.toast("Note saved")
+        if title == sent_title && body == sent_body {
+          title = ""
+          body = ""
+        }
+        ui.toast("{{Note saved|Nota guardada}}")
         refresh()
       }
-      Err(e) => { error_msg = e }
+      Err(_) => { error_msg = "{{Save not confirmed. Check the list before trying again.|No se confirmó el guardado. Revisa la lista antes de volver a guardar.}}" }
     }
+    saving = false
   }
 
   fn toggle_note(id: String) uses [net] {
     match Notes.toggle(id) {
       Ok(_) => { refresh() }
-      Err(e) => { error_msg = e }
+      Err(e) => { sync_error = e }
     }
   }
 
@@ -45,33 +73,39 @@ view HomePage() uses [ui, net] {
     Page(title: "{{TITLE}}", theme: "focus") {
       Column(gap: 16, width: "lg") {
         Heading("{{TITLE}}")
-        Subheading("Full-stack Aether app — Backend (SQLite), Web & Mobile")
+        Subheading("{{Keep your notes in sync across web and mobile.|Consulta tus notas desde la web o el móvil.}}")
 
         Card(padding: 16, variant: "elevated", radius: "md") {
           Column(gap: 10) {
-            Input(value: bind title, placeholder: "Note title...", label: "Title", on_submit: add_note)
-            Textarea(value: bind body, rows: 3, placeholder: "Details (optional)...", label: "Body", on_submit: add_note)
+            Input(value: bind title, placeholder: "{{Note title...|Título de la nota}}", label: "{{Title|Título}}", on_submit: add_note)
+            Textarea(value: bind body, rows: 3, placeholder: "{{Details (optional)...|Detalles (opcional)}}", label: "{{Body|Detalles}}", on_submit: add_note)
             if error_msg != "" {
               Banner(tone: "error", text: error_msg)
             }
-            Button(label: "+ Add Note", variant: "primary", on_click: add_note)
+            Button(label: if saving { "{{Saving…|Guardando…}}" } else { "{{+ Add Note|+ Guardar nota}}" }, variant: "primary", disabled: saving, on_click: add_note)
           }
         }
 
+        if sync_error != "" {
+          if error_msg == "" {
+            Banner(tone: "error", text: sync_error)
+          }
+          Button(label: "{{Refresh list|Actualizar lista}}", variant: "secondary", disabled: refreshing, on_click: refresh)
+        }
         if loading {
-          Spinner(label: "Loading notes...", size: "md")
-        } else if len(notes) == 0 {
-          EmptyState(title: "No notes yet", subtitle: "Create your first note above.")
-        } else {
+          Spinner(label: "{{Loading notes...|Cargando notas…}}", size: "md")
+        } else if len(notes) == 0 && sync_error == "" {
+          EmptyState(title: "{{No notes yet|Aún no hay notas}}", subtitle: "{{Create your first note above.|Escribe un título para crear la primera.}}")
+        } else if len(notes) > 0 {
           Card(padding: 0, variant: "list") {
             for n in notes {
               Card(padding: 14, variant: "item", key: n.id) {
-                Row(gap: 10, align: "center", justify: "between") {
-                  Row(gap: 8, align: "center") {
-                    Checkbox(checked: n.done, label: "Toggle {n.title}", on_change: (_) => toggle_note(n.id))
+                Row(gap: 10, align: "center", justify: "between", compact: "keep") {
+                  Row(gap: 8, align: "center", grow: true, compact: "keep") {
+                    Checkbox(checked: n.done, label: "{{Toggle |Cambiar estado de }}{n.title}", on_change: (_) => toggle_note(n.id))
                     Text(n.title, strike: n.done)
                   }
-                  Link(to: "/note/{n.id}", label: "Open →", variant: "muted")
+                  Link(to: "/note/{n.id}", label: "{{Open →|Abrir →}}", variant: "muted")
                 }
               }
             }
@@ -95,11 +129,11 @@ view NoteDetailPage(id: String) uses [ui, net] {
   }
 
   render {
-    Page(title: "Note Detail", theme: "focus") {
+    Page(title: "{{Note Detail|Detalle de la nota}}", theme: "focus") {
       Column(gap: 16, width: "md") {
-        Link(to: "/", label: "← Back to all notes", variant: "button")
+        Link(to: "/", label: "{{← Back to all notes|← Volver a las notas}}", variant: "button")
         if loading {
-          Spinner(label: "Loading...", size: "md")
+          Spinner(label: "{{Loading...|Cargando…}}", size: "md")
         } else {
           if let Some(n) = note {
             Card(padding: 18, variant: "elevated") {
@@ -108,12 +142,12 @@ view NoteDetailPage(id: String) uses [ui, net] {
                 if n.body != "" {
                   Text(n.body)
                 } else {
-                  Subheading("No body text.")
+                  Subheading("{{No body text.|Sin detalles.}}")
                 }
               }
             }
           } else {
-            EmptyState(title: "Note not found", subtitle: "This note does not exist.")
+            EmptyState(title: "{{Note not found|Nota no encontrada}}", subtitle: "{{This note does not exist.|Esta nota no existe.}}")
           }
         }
       }

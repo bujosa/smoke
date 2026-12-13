@@ -1,0 +1,5 @@
+{
+  "name": "{{NAME}}",
+  "entry": "app.ae",
+  "target": "mobile"
+}

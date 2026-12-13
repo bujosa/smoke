@@ -1,8 +1,8 @@
+mod support;
+
 use std::fs;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 use aether::analyze;
 use aether::bench::{format_bench_human, format_bench_json, run_benchmark};
@@ -60,7 +60,9 @@ service Bot {
     let res_eff = analyze("missing_ai.ae", missing_eff);
     assert!(
         res_eff.diagnostics.iter().any(|d| d.code == "E0201"
-            && d.suggested_fixes.iter().any(|f| f.replacement.contains("uses [ai]"))),
+            && d.suggested_fixes
+                .iter()
+                .any(|f| f.replacement.contains("uses [ai]"))),
         "expected E0201 with uses [ai] auto-fix, got: {:?}",
         res_eff.diagnostics
     );
@@ -218,7 +220,7 @@ view CatalogView uses [ui] {
         .spawn()
         .expect("spawn server");
 
-    thread::sleep(Duration::from_millis(500));
+    support::wait_for_server(&mut child, port);
 
     let script = format!(
         r#"
@@ -268,7 +270,11 @@ console.log("METRICS_OK", mj.http_requests_total, mj.http_duration_ms_p95);
         port = port
     );
 
-    let out = Command::new(rt).arg("-e").arg(&script).output().expect("run metrics probe");
+    let out = Command::new(rt)
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .expect("run metrics probe");
     let _ = child.kill();
     let _ = child.wait();
     let _ = fs::remove_dir_all(&out_dir);
@@ -329,7 +335,11 @@ console.log("EDGE_OBS_OK");
         worker_path.display()
     );
 
-    let out = Command::new(rt).arg("-e").arg(&script).output().expect("exec edge worker");
+    let out = Command::new(rt)
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .expect("exec edge worker");
     let _ = fs::remove_dir_all(&out_dir);
     assert!(
         out.status.success(),
@@ -357,12 +367,20 @@ view PortalView uses [ui] {
     let bundle = web::emit_web(&res.program);
     assert!(bundle.html.contains("<title>Aether Portal</title>"));
     assert!(bundle.html.contains("data-theme=\"docs\""));
-    assert!(bundle.html.contains("name=\"theme-color\" content=\"#090b10\""));
-    assert!(bundle.html.contains("property=\"og:title\" content=\"Aether Portal\""));
-    assert!(bundle.html.contains("Zero-dependency compiler with AI-native primitives"));
+    assert!(bundle
+        .html
+        .contains("name=\"theme-color\" content=\"#090b10\""));
+    assert!(bundle
+        .html
+        .contains("property=\"og:title\" content=\"Aether Portal\""));
+    assert!(bundle
+        .html
+        .contains("Zero-dependency compiler with AI-native primitives"));
     assert!(bundle.html.contains("data:image/svg+xml"));
     assert!(bundle.html.contains("data-ae-ssr=\"1\""));
-    assert!(bundle.html.contains("<h1>Build Full-Stack Apps Faster</h1>"));
+    assert!(bundle
+        .html
+        .contains("<h1>Build Full-Stack Apps Faster</h1>"));
     assert!(bundle.html.contains("<noscript>"));
     assert!(bundle.js.contains("data-ae-ssr"));
 }
@@ -385,13 +403,21 @@ fn v110_bench_engine_and_mcp_13th_tool() {
     let mut srv = McpServer::new();
     let list_req = parse_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
     let list_resp = srv.handle_message(&list_req).unwrap();
-    assert!(list_resp.contains("aether_bench"), "MCP tools/list missing aether_bench: {}", list_resp);
+    assert!(
+        list_resp.contains("aether_bench"),
+        "MCP tools/list missing aether_bench: {}",
+        list_resp
+    );
 
     let call_req = parse_json(
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_bench","arguments":{"file":"apps/shop.ae","iterations":2}}}"#,
     )
     .unwrap();
     let call_resp = srv.handle_message(&call_req).unwrap();
-    assert!(call_resp.contains("throughput_kloc_per_sec"), "aether_bench MCP call failed: {}", call_resp);
+    assert!(
+        call_resp.contains("throughput_kloc_per_sec"),
+        "aether_bench MCP call failed: {}",
+        call_resp
+    );
     assert!(!call_resp.contains("\"isError\":true"));
 }

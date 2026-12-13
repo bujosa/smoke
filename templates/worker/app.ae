@@ -1,0 +1,49 @@
+// {{TITLE}} — turn article titles into URL slugs in the background.
+// The SQLite transaction saves the article and its job together.
+
+model Article {
+  id: String
+  title: String
+  slug: String = ""
+}
+
+service Articles {
+  @post "/api/articles"
+  fn submit(title: String) -> Result<Article, String> uses [db.write]
+    requires len(title.trim()) > 0
+  {
+    let article = Article(id: "article-{uid()}", title: title.trim())
+    db.transaction(() => {
+      db.insert("Article", article)
+      let job = queue.enqueue("article.slug", article.id)
+      ok(article)
+    })
+  }
+
+  @get "/api/articles/:id"
+  fn read(id: String) -> Result<Article, String> uses [db.read] {
+    db.find("Article", id).ok_or("Article not found")
+  }
+
+  @worker "article.slug"
+  @retries 2
+  fn assign_slug(id: String) -> Result<Article, String> uses [db.read, db.write] {
+    let article = db.find("Article", id).ok_or("Article not found")?
+    if article.slug != "" { return ok(article) }
+    let updated = article.with(slug: article.title.to_lower().replace(" ", "-"))
+    db.update("Article", id, updated)
+    ok(updated)
+  }
+}
+
+test "Background work can be delivered twice" {
+  assert Articles.submit(" ").is_err()
+  let article = Articles.submit("Hello World").unwrap()
+  assert queue.pending("article.slug") == 1
+  let processed = queue.drain()
+  assert processed == 1
+  assert Articles.read(article.id).unwrap().slug == "hello-world"
+  assert Articles.assign_slug(article.id).unwrap().slug == "hello-world"
+  assert queue.pending("article.slug") == 0
+  assert queue.dead_letters("article.slug") == 0
+}

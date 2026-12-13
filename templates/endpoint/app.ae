@@ -1,0 +1,10 @@
+service {{Greetings|Saludos}} {
+  @get "/hello"
+  fn {{hello|saludar}}() -> String {
+    "Hello, world!"
+  }
+}
+
+test "{{returns the greeting|devuelve el saludo}}" {
+  assert {{Greetings|Saludos}}.{{hello|saludar}}() == "Hello, world!"
+}

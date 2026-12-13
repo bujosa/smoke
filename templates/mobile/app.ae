@@ -1,0 +1,65 @@
+// {{TITLE}} — an offline session counter for Expo.
+
+theme Calma {
+  primary: "#18584C"
+  background: "#F5F6F1"
+  spacing: 18
+  radius: 16
+  motion: "rise"
+  duration: 420
+}
+
+fn next_count(count: Int, change: Int) -> Int {
+  let total = count + change
+  if total < 0 { return 0 }
+  if total > 5 { return 5 }
+  total
+}
+
+view Sessions() uses [ui, device.haptics] {
+  state count: Int = 0
+
+  fn complete() uses [device.haptics] {
+    count = next_count(count, 1)
+    device.haptics.impact("light")
+  }
+
+  fn undo() {
+    count = next_count(count, -1)
+  }
+
+  fn restart() {
+    count = 0
+  }
+
+  render {
+    Page(title: "{{TITLE}}", theme: "Calma") {
+      Column(width: "md") {
+        Subheading("{{TITLE}}")
+        Motion() {
+          Heading("{{Focus sessions|Sesiones de enfoque}}")
+        }
+        Card(variant: "elevated") {
+          Column() {
+            ProgressBar(value: count, max: 5, label: "{count} {{of 5 sessions|de 5 sesiones}}")
+            if count == 5 {
+              Badge("{{Goal reached|Meta alcanzada}}", tone: "success")
+              Button(label: "{{Start a new round|Empezar otra ronda}}", variant: "primary", on_click: restart)
+            } else {
+              Button(label: "{{Finish a session|Completar una sesión}}", variant: "primary", on_click: complete)
+            }
+            Button(label: "{{Undo last session|Deshacer la última sesión}}", variant: "secondary", disabled: count == 0, on_click: undo)
+          }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> Sessions
+
+test "Focus count stays within the round" {
+  assert next_count(0, -1) == 0
+  assert next_count(1, 1) == 2
+  assert next_count(5, 1) == 5
+}

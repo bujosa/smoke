@@ -1,38 +1,137 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.3 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.5.0-dev.12 — AI-Agent Quick Reference
 
-Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/Bun HTTP REST/Webhooks + Native AI/LLM `ai.*` & streaming + Durable Job Queues `@worker`/`queue.*` + Email `email.*` + AES-256-GCM `crypto.*` + Turso/LibSQL Cloud Sync + Binary Uploads `/_aether/upload` + RFC 6455 WebSockets + Prometheus `/_aether/metrics` + OpenAPI 3.1 + Cache/RateLimit + Cron + Live SSE + SQLite FKs + Auth), Reactive Web (DOM + SSR/SEO + Optimistic UI + FileUpload + SVG Charts + Accordion), Mobile (Expo), Edge Workers (`--target edge`), Typed TS/Python SDKs (`aether sdk`), and Deploy Bundles (`aether deploy`).
+Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/Bun HTTP REST/Webhooks + Native AI/LLM `ai.*` & streaming + Local SQLite Job Queues `@worker`/`queue.*` + Email `email.*` + AES-256-GCM `crypto.*` + Turso/LibSQL Cloud Sync + Binary Uploads `/_aether/upload` + RFC 6455 WebSockets + Prometheus `/_aether/metrics` + OpenAPI 3.1 + Cache/RateLimit + Cron + Live SSE + SQLite FKs + Auth), Reactive Web (DOM + SSR/SEO + Optimistic UI + FileUpload + SVG Charts + Accordion), Mobile (Expo), Edge Workers (`--target edge`), Typed TS/Python SDKs (`aether sdk`), and Deploy Bundles (`aether deploy`).
+
+## Start here
+Save as `hello.ae` and run `aether run hello.ae`. Run its tests with `aether test hello.ae`.
+```aether
+model Item { name: String price: Float }
+enum Size { Small, Large(Int) }
+let TAX = 0.21   // a fixed top-level value is visible in every function
+
+fn total(items: List<Item>) -> Float {
+  items.map((item) => item.price).sum() * (1 + TAX)
+}
+
+fn half(n: Int) -> Result<Int, String> {
+  if n % 2 != 0 { return err("{n} is odd") }
+  ok(floor(n / 2))
+}
+
+let cart = [Item(name: "Tea", price: 4.5), Item(name: "Cup", price: 9.0)]
+for item in cart { print("{item.name}: {item.price}") }
+print("Total: {total(cart)}")
+
+match cart.find((item) => item.name == "Tea") {
+  some(item) => print("Found {item.name}")
+  none => print("Not found")
+}
+
+let mut count = 0
+while count < 3 { count += 1 }
+if count == 3 { print("three") } else { print("other") }
+
+match Size.Large(42) {
+  Size.Small => print("small")
+  Size.Large(n) => print("large {n}")
+}
+print(half(10), half(3))   // ok(5) err("3 is odd")
+let five = half(10)?       // here '?' would stop the program with "error: ..." on a failure
+print(five)
+
+test "total adds prices and tax" {
+  assert total([Item(name: "A", price: 100.0), Item(name: "B", price: 100.0)]) == 242.0
+}
+```
 
 ## Core Rules
-1. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`.
-2. NO `async`/`await` — inferred transitively across calls (`E0304`/`E0305` reject async inside `derived`/`render`/non-handler lambdas; use `for`/`while`).
-3. Strict equality `==`/`!=` (NEVER `===`). Compound ops: `+=`, `-=`, `*=`, `/=`. Loops: `for x in xs {}`, `while cond {}`, `break`, `continue`.
-4. NO `null`/`undefined` — use `Option<T>` (`some(x)`/`None`) & `Result<T, E>` (`ok(x)`/`err(e)`). Unwrap safely via `match` (exhaustive `E0120`), `if let Some(x) = opt`, `.unwrap_or(def)`, or `?` + `.ok_or("msg")`.
-5. Strings interpolate `{expr}`. Use raw strings `r"..."` or `r#"{"a":1}"#` for JSON/regex without escaping `{`.
-6. Map literals: `{ "key": val }` and empty `{:}` (index `m["k"]`, `.get(k)->Option`, `.has(k)`, `.set(k, v)`, `.remove(k)->Bool`, `.keys()`, `.values()`). Ranges: `0..n` & `0..=n`.
-7. Unified `snake_case` stdlib:
-   - `String`: `.len()`, `.is_empty()`, `.trim()`, `.to_lower()`, `.to_upper()`, `.contains(s)`, `.starts_with(s)`, `.ends_with(s)`, `.split(sep)`, `.chars()`, `.repeat(n)`, `.replace(a, b)`, `.slice(a, b)`, `.parse_int()->Option<Int>`, `.parse_float()->Option<Float>`
-   - `List<T>`: `.len()`, `.is_empty()`, `.first()->Option`, `.last()->Option`, `.find(f)->Option`, `.contains(x)`, `.push(x)`, `.filter(f)`, `.map(f)`, `.flat_map(f)`, `.reduce(init, f)`, `.sum()`, `.unique()`, `.any(f)`, `.all(f)`, `.sorted(f)`, `.take(n)`, `.skip(n)`, `.reverse()`, `.join(sep)`
-   - `Int`/`Float`/`Bool`: `.to_string()` | `Option`/`Result`: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap()`, `.unwrap_or(def)`, `.ok_or(msg)`
-8. Explicit effects `uses [...]` (static boundaries `E0301`/`E0302`):
-   - Server-only: `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `ai`, `auth.user`, `auth.admin`
+1. A file holds declarations (`fn`, `model`, `enum`, `service`, `view`, `test`...) and, for programs, statements at the top level that run in order. Write either top-level statements or `fn main() { ... }`, not both. A top-level `let` with a fixed value (number, text, list, map, model, enum value, or arithmetic on other such values) is a constant: every function, test and importing file can read it, in any order, and nothing can change it. A top-level value that changes (`let mut`) or is computed while running (`let started = time.now()`) is visible only to the top-level statements, so pass it to functions as an argument. So is a top-level `let` named like a built-in (`email`, `max`, `time`): rename it to share it. Another file is read with `import "./config"`, which makes its declarations and constants visible, or with `import "./config" as cfg` to write `cfg.LIMIT`.
+2. `let` (immutable) / `let mut` (mutable) — NEVER `const`/`var`. `fn` — NEVER `function`/`def`. Every parameter has a type: `fn add(a: Int, b: Int) -> Int { a + b }`. The last expression is the result. `return` exits early. Leave out `-> Type` when a function returns nothing. A `let` may state its type: `let total: Float = 0.0`. Changing a list or map in place (`.push`, `.set`, `.remove`) needs `let mut`.
+3. Equality `==`/`!=` (NEVER `===`). Logic `&&`, `||`, `!` (NEVER `and`/`or`/`not`). Compound ops `+=`, `-=`, `*=`, `/=` (NEVER `i++`). `/` always gives a Float, so use `floor(a / b)` for an Int. Loops: `for x in xs {}`, `for i in 0..n {}`, `while cond {}`, `break`, `continue`. Branches: `if a {} else if b {} else {}`.
+4. NO `null`/`undefined` — use `Option<T>` (`some(x)`/`none`) & `Result<T, E>` (`ok(x)`/`err(e)`). Unwrap safely via `match` (exhaustive `E0120`), `if let some(x) = opt`, `.unwrap_or(def)`, or `?` + `.ok_or("msg")`. A `Result` must be used (`E0123`): handle it with `match`, pass it on with `?`, or drop it on purpose with `let _ = save(x)`. In a test write `save(x).unwrap()`. `?` passes a failure to the caller, so that function returns `Result` (or `Option`). In the starting point (top-level statements or `fn main`) `?` stops the program: it prints `error: <reason>` and exits with code 1, as a failed `unwrap()` or `assert` does.
+5. Strings interpolate `{expr}` and show the value as `print` does. A quote inside the braces is written `\"`: `"{greet(\"Ana\")}"`. Use raw strings `r"..."` or `r#"{"a":1}"#` for JSON/regex without escaping `{`. `print(a, b)` shows `ok(5)`, `some("x")`, `none`, `["a", "b"]`, and `{name: "Tea"}` for a model or a map. A whole Float prints without decimals (`9.0` shows `9`) and any other Float in full (`0.1 + 0.2` shows `0.30000000000000004`), so round for display with `price.toFixed(2)`.
+6. Data with named fields is a `model`, built with `Item(name: "Tea", price: 4.5)` and read with `item.name`. Maps `Map<T>` have string keys: `{ "key": val }` and empty `{:}` (index `m["k"]`, `.get(k)->Option`, `.has(k)`, `.set(k, v)`, `.remove(k)->Bool`, `.keys()`, `.values()`). Ranges: `0..n` & `0..=n`. An `enum` variant carries no value or one (`Large(Int)`); for several, carry a model: `Rect(Size)` and `Shape.Rect(s) => s.width * s.height`.
+7. NO `async`/`await` — calls wait for their result automatically (`E0304`/`E0305` reject async inside `derived`/`render`/synchronous list callbacks).
+8. Effects: a function that touches the outside world lists what it uses, `fn load() -> List<Task> uses [db.read] { ... }`, and so does every function that calls it. The compiler names the missing effect (`E0201`). The starting point of a program (top-level statements or `fn main`) needs no `uses`.
+   - Server-only: `db.read`, `db.write`, `fs.read`, `fs.write`, `env`, `secrets`, `ai`, `auth.user`, `auth.admin`, `server.tasks`
    - Client-only: `ui`, `storage.local` | Mobile-only: `device.camera|gps|haptics|push|biometrics` | Universal: `net`, `time`, `rand`, `log`
+9. Unified `snake_case` stdlib:
+   - `String`: `.len()`, `.is_empty()`, `.trim()`, `.to_lower()`, `.to_upper()`, `.contains(s)`, `.starts_with(s)`, `.ends_with(s)`, `.split(sep)`, `.chars()`, `.repeat(n)`, `.replace(a, b)`, `.slice(a, b)`, `.parse_int()->Option<Int>`, `.parse_float()->Option<Float>`
+   - `List<T>`: `.len()`, `.is_empty()`, `.first()->Option`, `.last()->Option`, `.find(f)->Option`, `.contains(x)`, `.push(x)`, `.filter(f)`, `.map(f)`, `.flat_map(f)`, `.flat()` (one level), `.concat(other)`, `.reduce(init, f)`, `.sum()`, `.unique()`, `.any(f)`, `.all(f)`, `.sorted()` (ascending numbers, strings or booleans), `.sorted((a, b) => a.price - b.price)` (a negative number puts `a` first), `.take(n)`, `.skip(n)`, `.reverse()`, `.join(sep)`
+   - `Int`/`Float`/`Bool`: `.to_string()` | `Option`/`Result`: `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap()`, `.unwrap_or(def)`, `.ok_or(msg)`
+   - Named synchronous functions and immutable aliases keep their signatures as list callbacks. `let f = double` then `xs.filter(even).map(f).reduce(0, add)`. Use one parameter for map/filter, two for reduce/sorted. Use `parallel.map` for bounded concurrent work or `for` to run sequentially.
+   - Numeric `.toFixed(digits)` accepts 0 through 100 decimal places and `.toString(radix)` accepts bases 2 through 36. Both arguments are optional. E0145 flags an out-of-range integer literal. Check computed values before calling.
+   - `match` and `if let` accept both `Some(n)` and `some(n)`, likewise `Ok`, `Err` and `None`. Match user enums by their qualified name. Keep `unwrap_or` defaults and propagated `?` errors type-compatible.
+   - Pure numeric functions accept Int and Float without `uses`. `math.pi()`, `math.sin(radians)`, `math.cos(radians)`, `math.atan2(y, x)`, `math.sqrt(value)`, `math.lerp(start, end, fraction)` and `physics.fall(y, velocity, gravity, seconds)` return Float. `physics.bounce(y, velocity, gravity, floor, restitution, seconds)` returns Float with restitution from 0 (stop) to 1 (elastic). `physics.hit(x1, y1, radius1, x2, y2, radius2)` tests contact between two circles and returns Bool.
+
+## Lambdas and generics
+- Local lambdas capture their scope. `let double = (n) => n * 2` then `double(21)`, or `((n) => n * 2)(21)`. Use immutable `let` for async functions. Storing them in lists, maps or other contexts that erase the await contract is E0305. A local async lambda must stay in known direct calls or concurrent groups. Local `?` returns a failure from that lambda only.
+- Generic top-level functions infer types from arguments. `fn identity<T>(x: T) -> T { x }` works with strings, models and collections. Declare each type parameter in a value parameter. Methods and externs use concrete signatures. Model parameters are inferred in constructors like `model Box<T> { value: T }` and `Box(value: 42)`. Use `fn twice<T: Number>(x: T) -> T { x+x }` for Int and Float. Persist concrete models with an id.
+
+## Concurrency (console and server)
+```aether
+fn price(id: Int) -> Int uses [time] { time.wait(10) id * 100 }
+
+print(parallel.map([1, 2, 3], price))          // ok([100, 200, 300])
+print(parallel.all([price(1), price(2)]))      // ok([100, 200])
+
+let inbox = channel<String>()
+let sender = spawn { inbox.send("hello") }
+print(inbox.receive())                         // ok("hello")
+print(sender.join())                           // ok(true)
+```
+- `parallel.map(items, work)` runs up to 8 jobs at once with 30000 ms for the entire group and returns ordered `Result<List<T>,String>`. To choose both write `parallel.map(items, 2, 1000, work)` (limit 1..32, timeout 1..2147483647 ms). `work` is a named function, an immutable local lambda or `(n) => ...`. `parallel.settle` has the same shapes and keeps per-item errors in `Result<List<Result<T,String>>,String>`. Empty input succeeds.
+- A job returns a plain value when it cannot fail, or `Result<T,String>` when it can. `err(reason)` fails the group. A job without a value yields `true`. A job that ends in `if` needs an `else` with the other value.
+- `parallel.all([task1(), () => task2()])` takes a literal list of 1..32 calls or zero-argument functions (named or anonymous) and an optional timeout, `parallel.all([...], 1000)`. `all` and `map` stop on the first observed error. `race` returns the first result, `any` the first success or the first input error if all fail. Cancellation interrupts cooperative waits and HTTP requests and joins started work. Side effects are not undone. A direct task call and its arguments obey the same rules as `() => call()`, including `?`. Assertions and invalid unwraps fail the caller even in `any` and `settle`.
+- `channel<String>()` waits for a reader. `channel<String>(16)` buffers 1..65536 messages FIFO. `send` returns `Result<Bool,String>` and `receive` returns `Result<T,String>`. Their optional final timeout is in ms, default 30000. `inbox.close()` rejects writers, then readers drain buffered values. `parallel.select([a, b])` receives just one message from 1..32 channels of the same type, breaks ties in input order and takes an optional timeout.
+- `spawn { ... }` is a statement or a direct let initializer. Up to 32 children run per lexical block. Use `handle.cancel()` to request cooperative cancellation, `handle.join()` to get its result as `Result<T,String>`. On block exit unfinished children are cancelled and joined. Use a queue for durable work.
+- Outside the starting point, a function that uses `parallel.*`, `spawn` or channels declares `uses [server.tasks]` plus the effects of its jobs.
+
+## Programs, servers and builds
+- Console: `aether run hello.ae` runs the file. `aether build --target console` creates `dist/console/main.mjs`.
+- First endpoint: `aether new endpoint greeting` creates a tested API. To write one by hand use `service Greetings { @get "/hello" fn hello() -> String { "Hello, world!" } }`. Save as hello.ae, run `aether dev hello.ae` and GET http://localhost:3000/hello. JSON strings include quotes. Path parameters may be `String` or `Int`; a non-numeric value for an `Int` gets a 400.
+- On Node/Bun servers `ORKALIO_HOST=127.0.0.1` binds to loopback. `ORKALIO_ORIGINS` accepts a comma-separated list of HTTP(S) origins. Use explicit authorization for private data.
+- Built-in routes and settings have two spellings. Every `/_aether/...` route also answers at `/_orkalio/...`, and a setting named `AETHER_X` may be written `ORKALIO_X`. A POST, PUT, PATCH or DELETE to an unknown path gets a 404 whose JSON lists the declared routes.
+- `aether build --target postgres` emits `dist/postgres/server.mjs`, `schema.sql` and `package.json`. Review and apply the SQL and install dependencies before starting with `ORKALIO_POSTGRES_URL`. Use idempotent workers. Default builds keep their original database driver.
+- Experimental `aether build --target native` uses rustc to create dist/native/main (main.exe on Windows) for pure console functions with immutable locals, print, scalar literals and string interpolation. Unsupported syntax fails explicitly. Use console for general programs.
+
+## Shared list in one file
+Start with `aether new simple tasks` or ask `aether_examples` for template `simple`. This is a public shared list with writable REST and RPC routes. Use explicit services for per-user authorization.
+```aether
+model Task { title: String done: Bool = false }
+api Task { crud }
+page Home {
+  title "My tasks"
+  input "New task" -> Task.create
+  for task in Task.all {
+    checkbox task.done
+    text task.title
+  }
+}
+```
+Place model, api and page together. CRUD assigns id: String and creates TaskApi.list/by_id/create/update/remove and set_done for the flag. POST takes required fields. PUT replaces editable fields. PATCH /api/tasks/:id/done takes the desired Boolean. Page owns /, reads live data and supports one list. Optional input needs one required String. Optional checkbox needs a Bool. Use view for custom layouts.
 
 ## Declarations
 - `import "./m.ae"` | `import "pkg"` | `import "pkg/sub"` | `import "pkg" as p` | `import { A, B as C } from "pkg"` — bare imports resolve via `aether.json` dependencies with compile-time capability sandboxing (`E0309` enforces package `permissions`).
 - `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`.
 - `model M { id: String; @ref(Parent, cascade) @index @unique f: Type [where expr] [= def] }` — `db.*` requires `id: String` (`E0116`); `@ref(Target[, restrict|cascade|set_null])` enforces SQLite & JSON FKs; `rec.with(f: v)` updates immutably.
 - `fn f(a: T) -> R [uses [...]] [requires expr] { ... }` | `extern fn f(...) -> R from "./mod.mjs" uses [...]`
-- `service S { @get "/api/x/:id" @cache 30 @rate_limit 120 fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete`), auto OpenAPI 3.1 (`/_aether/openapi.json` + `/_aether/docs`), sliding-window `@rate_limit N` (429), DB-write-invalidated `@cache N` (X-Aether-Cache), and background jobs (`@every`/`@cron`).
+- `service S { @get "/api/x/:id" @cache 30 @rate_limit 120 fn get_x(id: String) -> Result<X, String> ...; @post "/webhooks/hook" fn hook(body: String) ...; @every 60 fn tick() ...; @cron "0 9 * * *" fn daily() ... }` -> exposes typed RPC (`POST /_aether/rpc/S/m`), declarative HTTP REST/Webhook routes (`@get|@post|@put|@patch|@delete`), auto OpenAPI 3.1 (`/_aether/openapi.json` + `/_aether/docs`), a JSON body that fills the parameters by name (`{"title": "Tea"}` for `fn add(title: String)`; a lone `body: String` parameter receives the raw body), sliding-window `@rate_limit N` (429), DB-write-invalidated `@cache N` (X-Aether-Cache), and background jobs (`@every`/`@cron`).
 - `view V(p: T) uses [ui, net] { state x: T = init; derived d = expr; on_mount {} on_live [M1, M2] {} on_channel "room" (msg: String) {} fn act() { optimistic { ... } } render { ... Slot() ... } }` (`E0310` restricts `optimistic` to views; auto-rolls back state on `Err`).
-- `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`).
+- `route "/path/:id" -> V` (`E0132` param check) | `test "name" { assert cond }` (isolated `:memory:` SQLite, auth, env, fs & `net.mock`). Call a service method as `S.method(args)`, in tests too. A failed `assert a == b` reports both values.
+
+- Literal route segments win over parameters. Avoid equivalent paths such as `/items/:id` and `/items/:slug`. Use `Option<T>` for optional query parameters.
+- `test --json` puts output in each case's optional `logs`. `verify --json` checks, tests, then builds. Check the exit status and parse stdout once.
 
 ## Backend APIs
-- `db` (`db.read`/`db.write`): `db.all("M")`, `db.find("M", id)->Option<M>`, `db.exists("M", id)->Bool`, `db.search("M", query [, limit, offset])->List<M>`, `db.children("Child", "fk", parent_id)->List<Child>`, `db.parent("Parent", fk_id)->Option<Parent>`, `db.where("M", f: v, f_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int)->List<M>`, `db.first(...)`, `db.count(...)`, `db.insert("M", r)` (strict), `db.upsert("M", r)`, `db.update("M", id, r)`, `db.patch("M", id, f: v, ...)->Option<M>`, `db.delete("M", id)->Bool`, `db.delete_where("M", f: v, ...)->Int`, `db.transaction(() => { ... ok(v) })`; optional zero-dep Turso/LibSQL HTTP cloud sync via `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
+- `db` (`db.read`/`db.write`): `db.all("M")`, `db.find("M", id)->Option<M>`, `db.exists("M", id)->Bool`, `db.search("M", query [, limit, offset])->List<M>`, `db.children("Child", "fk", parent_id)->List<Child>`, `db.parent("Parent", fk_id)->Option<Parent>`, `db.where("M", f: v, f_gt|gte|lt|lte|ne|contains|in: ..., order_by: "col"|"-col", limit: Int, offset: Int)->List<M>`, `db.first(...)`, `db.count(...)`, `db.insert("M", r)->M` (strict), `db.upsert("M", r)->M`, `db.update("M", id, r)->M`, `db.patch("M", id, f: v, ...)->Option<M>`, `db.delete("M", id)->Bool`, `db.delete_where("M", f: v, ...)->Int`, `db.transaction(() => { ... ok(v) })`; optional zero-dep Turso/LibSQL HTTP cloud sync via `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
 - `auth`: `auth.issue_token(id, role)`, `auth.verify_token(tok)`, `auth.hash_password(pwd)`, `auth.verify_password(pwd, hash)`, `auth.hmac_sha256(secret, payload)`, `auth.timing_safe_eq(a, b)` (`uses [secrets]`); `auth.user`, `auth.admin`; `auth.act_as(id, role)` (test-only).
+- REST unwraps the outer `Option` (404 for None) and `Result`. Model constraints apply to copies and writes (400), duplicate unique values return 409. Edge development sessions live for up to 24h on a single isolate and require a fresh sign-in after restarts.
 - `http` (server-only): `http.header(name)->Option<String>`, `http.cookie(name)->Option<String>`, `http.method()`, `http.path()`, `http.ip()`; `http.set_header(k, v)` (test-only).
-- `queue` (`db.read`/`db.write`) & `@worker "topic" @retries 3`: `queue.enqueue(topic, payload)->String`, `queue.pending(topic)->Int`, `queue.dead_letters(topic)->Int`, `queue.drain()->Int`; `GET /_aether/queues`.
+- `queue` (`db.read`/`db.write`) & `@worker "topic" @retries 3`: `queue.enqueue(topic, payload)->String`, `queue.pending(topic)->Int`, `queue.dead_letters(topic)->Int`, `queue.drain()->Int`, `queue.retry(jobId)->Bool`. Reads need db.read. Other operations need db.write. Use one worker per topic taking zero arguments or one String. @retries sets the total attempt limit (default 3). E0143 invalid topic/signature, E0144 duplicate topic.
+- Enqueue a record ID in the same db.transaction as the record. On a file-backed server, SQLite keeps pending jobs, dead letters and completed counts across restarts. Delivery may repeat. Make effects idempotent. After exhaustion, retry a dead job once per replay by its job ID. GET /_aether/queues reports counts, storage and topics. JSON, :memory: and edge queues are volatile. In tests and edge call queue.drain() explicitly outside transactions.
 - `email` (`uses [net]`): `email.send(to:, subject:, body:, html?:, from?:)->Result<String,String>` (Resend/SendGrid/Postmark/dev mailbox `GET /_aether/mailbox`), `email.sent()`/`last_to()`/`last_subject()` (test-only).
 - `crypto`: `crypto.sha256(s)`, `crypto.base64_encode(s)`, `crypto.base64_decode(s)->Result`, `crypto.uuid()` (pure universal); `crypto.encrypt(s)`/`decrypt(s)->Result` (AES-256-GCM, `uses [secrets]`).
 - `fs` (`fs.read`/`fs.write`, sandboxed): `fs.read_text(p)->Result<String,String>`, `fs.write_text(p, s)->Result<Bool,String>`, `fs.exists(p)->Bool`, `fs.delete(p)->Result<Bool,String>`.
@@ -40,16 +139,57 @@ Compiles modular `.ae` files & capability-sandboxed packages into Backend (Node/
 - `net` (`net`): `net.get(url [, headers, auth, timeout_ms])`, `net.post(url, body [, headers, auth, timeout_ms])`, `net.mock(pat, status, body)` (test-only).
 - `json`: `json.encode(x)`, `json.decode("M", text)->Result<M, String>`.
 - `realtime` (`uses [net]`, Server/Web/Mobile): `realtime.publish(channel, payload)->Bool`, `realtime.presence(channel)->Int`; WebSocket endpoint `GET /_aether/ws?channel=<name>` + `on_channel "room" (msg: String) {}`.
-- `ai` (`uses [ai]`, Server/Edge): `ai.complete(prompt [, system, model, temperature, max_tokens])->Result<String,String>`, `ai.stream(prompt [, channel, on_token, system, model])->Result<String,String>` (live SSE/WS token streaming), `ai.extract("Model", prompt [, system, model, temperature])->Result<Model,String>` (compile-time schema + `where` validation), `ai.embed(text [, model])->Result<List<Float>,String>`, `ai.cosine(a, b)->Float` (pure universal), `ai.mock(pattern, response)` (test-only).
+- `ai` (`uses [ai]`, Server/Edge): `ai.complete(prompt [, system, model, temperature, max_tokens])->Result<String,String>`, `ai.stream(prompt [, channel, on_token, system, model])->Result<String,String>` (live SSE/WS token streaming), `ai.extract("Model", prompt [, system, model, temperature])->Result<Model,String>` (input JSON Schema via `aether_schema`, runtime `where` validation), `ai.embed(text [, model])->Result<List<Float>,String>`, `ai.cosine(a, b)->Float` (pure universal), `ai.mock(pattern, response)` (test-only).
 - Media & Observability: `POST /_aether/upload` (raw/JSON/multipart) + `GET /_aether/files/:key` (immutable ETag); automatic `X-Request-Id`, `Server-Timing: app;dur=...`, and `GET /_aether/metrics` (Prometheus text or `?format=json`).
 - Universal: `len`, `uid()`, `now()`, `print`, `floor`, `ceil`, `round`, `min`, `max`, `abs`, `time.wait(ms)`, `time.now()`, `time.iso()`, `rand.int(a, b)`, `rand.float()`, `rand.bool()`, `rand.uuid()`, `rand.pick(xs)`, `log.info/warn/error`.
 
 ## UI Primitives & Tokens
-- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark|docs")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
-- Display (20): `CodeBlock(code, lang?, title?, copyable?)`, `Chart(kind: "bar|line|area", title?, labels, values, tone?)`, `Accordion(title, open?) { ... }`, `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
-- Controls (7): `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button`, `Checkbox`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`, `FileUpload(label?, accept?, on_upload: (url) => ...)`
+- Shared themes use `theme Aurora { primary: "#55368A" background: "#F8F6FC" font: "serif" spacing: 18 radius: 16 motion: "rise" duration: 520 }`. Apply with `Page(theme: "Aurora")` or `page Home(theme: "Aurora")`. Other optional fields are `on_primary`, `text`, `muted`, `surface`, `border`, `font_size` and `title_size`. Colors are #RRGGBB. Wrap the elements to animate in `Motion()`. Explicit component options win. See `context --json` for theme names.
+- For web and desktop use a local bare CSS import, e.g. `import "./theme.css"`, and `Heading("Hello", class: "hero")`. Built-in elements except Slot accept `class: String`, including conditional strings. Compact lists accept `page Home(class: "tasks") { ... }`. CSS is global in first-import order after the base styles. Use local UTF-8 files under the entry directory. No CSS preprocessing or asset copying. Native mobile uses themes and component props.
+- Layout (`width: "auto|full|sm|md|lg"`, `grow: Bool`, `radius: "none|sm|md|lg|full"`, `tone`, `hide_on: "mobile|desktop"`): `Page(title, theme: "focus|store|dark|docs|ocean")`, `Column`, `Row`, `Grid`, `Split`, `Card`, `Divider`, `Slot`
+- Display (20): `CodeBlock(code, lang?, title?, copyable?)`, `Chart(kind: "bar|line|area", title?, labels, values, tone?)`, `Accordion(title, open?) { ... }`, `Link(to, label, variant: "default|muted|button")`, `Spinner(label, size: "sm|md|lg")`, `Avatar(name, src?, size: "sm|md|lg", tone?)`, `Table(columns: List<String>, rows: List<List<String>>, empty_text?)`, `Image`, `Price`, `SpecRow`, `Heading(text, control_id?)`, `Subheading`, `Text`, `Badge`, `Stat`, `ProgressBar`, `Banner`, `EmptyState`, `Splash`, `Modal`
+- Controls (7): `Input(value: bind s, kind: "text|password|email|number|search|tel|url|date", placeholder, label, on_submit)`, `Textarea`, `Select`, `Button(label, accessibility_label?, on_click, on_long_press?)`, `Checkbox`, `Tabs(items: List<String>, active: String, on_change: (tab) => ...)`, `FileUpload(label?, accept?, on_upload: (url) => ..., on_error: (message) => ...)`
+- Animated drawing: `aether new animation orbit` then `aether verify`. Inside `Canvas(width: 960, height: 540, fps: 30, duration: 8000) { Circle(x: 60 + 840 * progress, y: 270, radius: 40) }` each frame binds `progress` (0..1), `seconds` (Float) and `frame_ms` (Int). Use Rect, Circle, Line, Shape, Shader(kind: "aurora"|"plasma"|"ocean") and Particles(kind: "snow"|"rain"|"stars"|"sparks"). Put buttons outside Canvas. Set `paused` or seek with `time` in ms.
+- Inside Canvas, `Shader(field: 0.5 + 0.5 * math.sin(6 * u + seconds), color: "#161642", accent: "#59F6CE")` mixes two colors. Normalized pixel coordinates u and v start at the top left. Supports numeric variables, + - * /, abs, min, max, math.pi(), math.sin, math.cos, math.sqrt, math.lerp and math.atan2. Preset props kind, speed and intensity cannot be combined with field.
+- `aether video app.ae --out clip.mp4` runs trusted local code with one unconditional Canvas or Landscape in the root view. Renders initial state without controls. Optional `--audio track.mp3` uses a local audio track, trimmed or padded with silence to match the drawing and encoded as AAC. Silent by default. Requires Node, FFmpeg with libx264, and `npm install --prefix target/render --no-save @napi-rs/canvas@0.1.100`. Never overwrites existing files.
+- Animation and drawing (11). Wrap UI in `Motion(effect: "rise", duration: 520, delay: 0, paused: false) { ... }`. Entries are `fade`, `rise`, `slide`, `pop`, `flip`, `bounce` and `spring`. Cycles are `float`, `drift`, `sway`, `spin`, `breathe` and `twinkle`. Use milliseconds and change `key` to replay. `amount` controls distance, angle or scale percentage. System reduced motion takes priority.
+- `Landscape(sky: "aurora", terrain: "fjord", wind: 42, paused: false, alt: "Northern lights")` is an animated 16:9 scene. Pick sky aurora/night/dawn, terrain fjord/islands/open, wind and intensity 0..100, speed 0..300 percent, seed 0..65535, village Bool. Optional time 0..20000 pins a frame in ms. Omit time for playback. Web and macOS use Canvas, Expo uses a local WebView. No child nodes.
+- `Solid(kind: "crystal", speed: 18, particles: 72, paused: false, alt: "Crystal")` projects a draggable 3D solid with inertia. Choose `crystal`, `cube`, `diamond` or `torus`. Speed is -180 to 180 degrees per second. Particles range from 0 to 160. Use `Motion(effect: "flip", key: screen)` for keyed screen transitions.
+- `Scene(width: 100, height: 100, alt: "Triangle") { Shape(path: "M50 5L95 95H5Z", fill: "#65F6D2") }`. Layers paint in order. Group paths in a Motion inside a Scene to animate them together. Shape accepts a vertical gradient via `end`, `stroke`, `weight` and `opacity` from 0 to 100. Use #RRGGBB or none for colors.
 - Client helpers: `ui.navigate`, `ui.back`, `ui.copy`, `ui.set_token`, `ui.clear_token`, `ui.get_token`, `ui.toast`, `ui.focus`, `ui.celebrate`, `ui.pulse`, `ui.burst`, `storage.get/set/remove`, `device.haptics.impact`, `device.camera.capture`, `device.gps.current`, `device.biometrics.authenticate`, `device.push.request_permission`.
 
+FileUpload picks one document and posts multipart data to `/_aether/upload`. The callback receives a relative server path like `/_aether/files/...`. Both handlers take String. Cancellation calls neither handler. The sample endpoint is public. Use test files up to 5 MiB.
+
 ## CLI & MCP
-`aether new [--template fullstack|api|minimal|package]` · `add <pkg> --path|--git` · `install` · `pkg audit|pack` · `migrate [--dialect sqlite|postgres] [--out]` · `sdk [--lang ts|python] [--out]` · `bench [--iterations N] [--json]` · `deploy [--out deploy] [--json]` · `context [--json]` · `check --json` · `fix --json` · `fmt [--write|--check]` · `outline --json` · `openapi [--out]` · `doctor [--json]` · `test --json` · `dev --port 3000` · `build --target all|edge [--minify]` · `lsp` · `mcp` (15 tools)
+Prefer relative imports such as `import "./src/models"`. Import resolution tries the source file’s own extension first.
+From the project root, use `aether help --json` for commands, options and examples. Inspect allowed UI properties with `aether help ui Button --json`. Project commands take an optional `[file.ae]`. Explicit files override `aether.json` and the local `app.ae` fallback. Use `aether help build --es` for Spanish help.
+- Create and run with `aether new hello`, `cd hello`, `aether dev` for apps, `aether run` for console projects. One name creates a fullstack app. Choose a template with `aether new api catalog` or `aether new catalog --template api`.
+- Templates: fullstack (notes), simple (shared list), endpoint (GET /hello and a test), api (REST + SQLite), web (static), mobile (Expo), edge (Fetch handler), worker (local SQLite queue), minimal (one UI file), animation (Canvas to HTML), console (terminal), routines (bounded tasks, try `aether new routines demo`), package (library). Use `aether new --list --json` for examples and `aether new web demo --dry-run --json` to preview files.
+- `aether build` uses the optional app manifest `target` (fallback all = server, web and mobile). An explicit file skips manifest defaults. Use `--target` to override the destination. For libraries run `aether pkg pack`.
+- Export a single local UI page to a portable `dist/html/index.html` with `aether build --target html --minify`. Scripts and CSS are embedded. Use only local drawing or data URLs for images.
+- For a local UI-only page on macOS use `aether build --target desktop` then `bash dist/desktop/build.sh`. Services, external modules and multi-page routing require another target.
+- Offline library registry: `aether pkg publish utils --registry registry` and `aether add utils --registry registry --version 0.1.0`. Dependencies must come from the same registry and are pinned by version and integrity. Verify the entire graph with `aether pkg audit --locked` before building.
+- For Expo, build, then run `npm install`, `npm run typecheck` and `npm start` in `dist/mobile`. Use Expo Go for SDK 52. Set `EXPO_PUBLIC_ORKALIO_API_URL` before starting Expo for a physical device or a custom server port. Never put secrets in public variables.
+- Every check is always on: numeric narrowing (an `Int` never takes a `Float`), list and map literals of one type, and callback parameter types. Division of two numbers yields Float. Use floor, ceil or round to choose an Int deliberately. `--strict` (MCP `strict: true`) is still accepted and changes nothing.
+- `aether spec --core` (MCP `aether_spec` with `core: true`) prints only the language: syntax, rules, lambdas and concurrency.
+- Inspect with `aether context [--json]`, `outline --json` and `check --json`. Review diagnostics before `fix --json` or `fmt --write`, which edit files. Verify with `test --json` and `build --target all|web|server|mobile|edge|console|desktop [--minify]`.
+- Use `aether schema --model Note` (MCP `aether_schema`), `openapi`, `migrate [--from old.ae] [--dialect sqlite|postgres] [--out path] [--json]` or `aether sdk --lang ts|python`.
+- Extend a project with `aether generate crud Product --dry-run` (also model, service, view). Run again without --dry-run to add a new file and its import. Check, test, then build with `aether verify --minify`.
+- For MCP clients start `aether mcp` in a workspace. Use aether_examples, aether_ui, aether_plan, aether_new, aether_generate and aether_verify. Pass es: true to aether_examples, aether_plan and aether_new for Spanish guides and localized mobile and fullstack screens. Pass dir for an existing project, file for single-file tools. Review suggested fixes before calling aether_fix.
+- Packages support `add <pkg> --path dir` or `--git url`, `install` and `pkg audit|pack`. Use `aether pkg audit --locked --json` or `aether_pkg_audit` with `locked: true` to check installed direct dependencies against aether.lock without rewriting it. Other tools include `doctor`, `bench`, `deploy` (local files), `lsp` and `mcp` (23 tools). Preview package contents without writing with `aether pkg pack --dry-run --json` or `aether_pkg_preview`.
 "##;
+
+/// The language alone: syntax, rules, lambdas and concurrency, without the UI, backend
+/// and tooling catalogues. For a first read or a small context window.
+pub fn core() -> String {
+    let language = AETHER_AGENT_SPEC
+        .split("\n## Shared list in one file")
+        .next()
+        .unwrap_or(AETHER_AGENT_SPEC);
+    // The second paragraph lists every build target, which the full reference covers.
+    let mut parts = language.splitn(3, "\n\n");
+    let (title, rest) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
+    format!(
+        "{title}\n\nThe language only. For UI components, backend APIs, the CLI and MCP tools read the full reference with `aether spec`.\n\n{rest}\n"
+    )
+}

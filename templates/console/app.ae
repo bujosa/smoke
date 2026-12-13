@@ -1,0 +1,9 @@
+fn greet(name: String) -> String {
+  "Hello, {name}!"
+}
+
+print(greet("world"))
+
+test "{{greeting|saludo}}" {
+  assert greet("Ada") == "Hello, Ada!"
+}

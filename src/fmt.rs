@@ -11,14 +11,45 @@ use std::fs;
 use std::path::Path;
 
 pub fn format_source(input: &str) -> String {
-    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    // Format a multiline literal as part of its opening line. A physical
+    // newline inside a token is data, including leading spaces and CRLFs.
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(input).tokenize();
+    if diagnostics
+        .iter()
+        .any(|d| matches!(d.code.as_str(), "E0001" | "E0003"))
+    {
+        return input.to_owned();
+    }
+    let mut literals = tokens
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.kind,
+                crate::lexer::TokenKind::StringLit(_) | crate::lexer::TokenKind::RawStringLit(_)
+            )
+        })
+        .peekable();
+    let mut offset = 0;
+    let lines = input.split(|c: char| {
+        let at = offset;
+        offset += c.len_utf8();
+        if !matches!(c, '\r' | '\n') {
+            return false;
+        }
+        while literals.peek().is_some_and(|t| t.span.end <= at) {
+            literals.next();
+        }
+        // Treat a CRLF outside strings as one line break.
+        (c != '\r' || input.as_bytes().get(offset) != Some(&b'\n'))
+            && !literals.peek().is_some_and(|t| at >= t.span.start)
+    });
     let mut out_lines: Vec<String> = Vec::new();
     // Stack of (open_delim, indent_level_of_line_that_opened_it)
     let mut stack: Vec<(u8, usize)> = Vec::new();
     let mut in_block_comment = false;
     let mut pending_blank = false;
 
-    for raw_line in normalized.split('\n') {
+    for raw_line in lines {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             if !out_lines.is_empty() {
@@ -140,7 +171,7 @@ fn starts_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
 fn scan_line_delimiters(
     line: &str,
     start_idx: usize,
-    line_indent: usize,
+    mut line_indent: usize,
     stack: &mut Vec<(u8, usize)>,
     in_block_comment: &mut bool,
 ) {
@@ -161,7 +192,10 @@ fn scan_line_delimiters(
             continue;
         }
         if let Some(h) = raw_str_hashes {
-            if b == b'"' && bytes[i + 1..].len() >= h && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#') {
+            if b == b'"'
+                && bytes[i + 1..].len() >= h
+                && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#')
+            {
                 raw_str_hashes = None;
                 i += 1 + h;
             } else {
@@ -203,7 +237,11 @@ fn scan_line_delimiters(
                 stack.push((b, line_indent));
             }
             b'}' | b')' | b']' => {
-                pop_matching(stack, b);
+                // In `alt: "...") {` the continuation ends before the
+                // body starts. Anchor the new block to the original call.
+                if let Some((_, origin)) = pop_matching(stack, b) {
+                    line_indent = line_indent.min(origin);
+                }
             }
             _ => {}
         }
@@ -239,7 +277,10 @@ fn normalize_line_spacing(line: &str) -> String {
             continue;
         }
         if let Some(h) = raw_str_hashes {
-            if b == b'"' && bytes[i + 1..].len() >= h && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#') {
+            if b == b'"'
+                && bytes[i + 1..].len() >= h
+                && bytes[i + 1..i + 1 + h].iter().all(|&x| x == b'#')
+            {
                 out.push('"');
                 for _ in 0..h {
                     out.push('#');
@@ -320,7 +361,12 @@ fn normalize_line_spacing(line: &str) -> String {
         if b == b',' {
             out.push(',');
             if let Some(&next_b) = bytes.get(i + 1) {
-                if next_b != b' ' && next_b != b'\t' && next_b != b')' && next_b != b']' && next_b != b'}' {
+                if next_b != b' '
+                    && next_b != b'\t'
+                    && next_b != b')'
+                    && next_b != b']'
+                    && next_b != b'}'
+                {
                     out.push(' ');
                 }
             }

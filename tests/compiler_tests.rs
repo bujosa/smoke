@@ -1,8 +1,8 @@
-use aether::{analyze, analyze_file};
 use aether::codegen::{build_program, test_runner, BuildTarget};
 use aether::diagnostic::{diagnostics_to_json, diagnostics_to_json_with_map};
 use aether::fixer::{apply_fixes, apply_fixes_file};
 use aether::outline::{build_outline_json, build_outline_json_with_map};
+use aether::{analyze, analyze_file};
 
 #[test]
 fn tasks_example_passes_all_checks_and_tests() {
@@ -31,10 +31,26 @@ fn broken_boundary_emits_structured_ai_diagnostics_and_fixes() {
     assert!(res.has_errors());
 
     let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(codes.contains(&"E0201"), "Expected missing effect E0201, got {:?}", codes);
-    assert!(codes.contains(&"E0301"), "Expected boundary error E0301, got {:?}", codes);
-    assert!(codes.contains(&"E0108"), "Expected invalid bind E0108, got {:?}", codes);
-    assert!(codes.contains(&"E0104"), "Expected unknown route view E0104, got {:?}", codes);
+    assert!(
+        codes.contains(&"E0201"),
+        "Expected missing effect E0201, got {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"E0301"),
+        "Expected boundary error E0301, got {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"E0108"),
+        "Expected invalid bind E0108, got {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"E0104"),
+        "Expected unknown route view E0104, got {:?}",
+        codes
+    );
 
     let json = diagnostics_to_json(&res.file, &res.diagnostics);
     assert!(json.contains("\"suggested_fixes\""));
@@ -52,7 +68,7 @@ fn builds_all_three_targets_cleanly() {
     let out = std::env::temp_dir().join(format!("aether_build_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let artifacts = build_program(&res.program, BuildTarget::All, &out).expect("build failed");
-    assert_eq!(artifacts.len(), 7); // server.mjs, index.html, app.js, styles.css, App.tsx, package.json, app.json
+    assert_eq!(artifacts.len(), 9); // tsconfig.json, server.mjs, index.html, app.js, styles.css, App.tsx, aether-runtime.js, package.json, app.json
 
     let server_js = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
     assert!(server_js.contains("/_aether/rpc/"));
@@ -713,7 +729,11 @@ fn bad_checks(t: Task) -> Result<Int, String> uses [db.read] {
     assert!(codes.contains(&"E0403"), "Expected E0403, got {:?}", codes);
 
     // Check deterministic fixes
-    let e0110 = res.diagnostics.iter().find(|d| d.code == "E0110" && d.message.contains("titel")).unwrap();
+    let e0110 = res
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E0110" && d.message.contains("titel"))
+        .unwrap();
     assert_eq!(e0110.suggested_fixes[0].replacement, "title");
 
     let e0112 = res.diagnostics.iter().find(|d| d.code == "E0112").unwrap();
@@ -1009,7 +1029,11 @@ fn broken_json() -> String {
 }
 "#;
     let bad_res = analyze("bad_interp.ae", bad_src);
-    let e0020_count = bad_res.diagnostics.iter().filter(|d| d.code == "E0020").count();
+    let e0020_count = bad_res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0020")
+        .count();
     assert_eq!(
         e0020_count, 2,
         "Expected 2 E0020 errors for invalid interpolations, got {:?}",
@@ -1566,7 +1590,11 @@ fn multi_file_outline_and_autofix_resolve_exact_files_and_lines() {
     let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
     assert!(!res.has_errors(), "Errors: {:?}", res.diagnostics);
     let outline = build_outline_json_with_map(&res.program, &res.files);
-    assert!(outline.contains("child.ae"), "Outline missing child.ae:\n{}", outline);
+    assert!(
+        outline.contains("child.ae"),
+        "Outline missing child.ae:\n{}",
+        outline
+    );
     assert!(
         outline.contains("\"lines\": [\n        1,\n        4\n      ]"),
         "Expected Item to report lines [1, 4] in child.ae, got:\n{}",
@@ -1641,14 +1669,6 @@ route "/card" -> SharedCard
     let _ = std::fs::remove_dir_all(&out);
 }
 
-
-
-
-
-
-
-
-
 // =====================================================================================
 // v0.5 Track A: Section 0 fixes, relational SQLite, external interop, module aliases
 // =====================================================================================
@@ -1704,7 +1724,10 @@ fn v05_run_everywhere(program: &aether::ast::Program, expected_passed: usize) {
     }
     if v05_cmd_ok("bun", &["--version"]) {
         matrix.push(vec![("AETHER_TEST_RUNTIME", "bun")]);
-        matrix.push(vec![("AETHER_TEST_RUNTIME", "bun"), ("AETHER_DB_DRIVER", "json")]);
+        matrix.push(vec![
+            ("AETHER_TEST_RUNTIME", "bun"),
+            ("AETHER_DB_DRIVER", "json"),
+        ]);
     }
     for env in matrix {
         let (ok, output) = test_runner::run_inline_tests_with_env(program, &env)
@@ -1729,11 +1752,18 @@ struct V05Server {
 
 impl V05Server {
     /// Returns `Err(log)` when the process exits before it starts listening.
-    fn start(runtime: &str, script: &std::path::Path, envs: &[(&str, &str)]) -> Result<Self, String> {
+    fn start(
+        runtime: &str,
+        script: &std::path::Path,
+        envs: &[(&str, &str)],
+    ) -> Result<Self, String> {
         use std::io::BufRead;
         let mut cmd = std::process::Command::new(runtime);
         cmd.arg(script)
             .env("PORT", "0")
+            // Bind to loopback so the OS never hands out a port that another local
+            // program already holds on 127.0.0.1, where the requests below connect.
+            .env("ORKALIO_HOST", "127.0.0.1")
             .env_remove("AETHER_DB_MEMORY")
             .env_remove("AETHER_DB_DRIVER")
             .env_remove("AETHER_DB_PATH")
@@ -1753,7 +1783,10 @@ impl V05Server {
         ] {
             let sink = log.clone();
             std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                for line in std::io::BufReader::new(stream)
+                    .lines()
+                    .map_while(Result::ok)
+                {
                     let mut guard = sink.lock().unwrap();
                     guard.push_str(&line);
                     guard.push('\n');
@@ -1779,7 +1812,10 @@ impl V05Server {
             if std::time::Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("timeout waiting for server:\n{}", log.lock().unwrap()));
+                return Err(format!(
+                    "timeout waiting for server:\n{}",
+                    log.lock().unwrap()
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -1832,7 +1868,12 @@ impl Drop for V05Server {
 
 fn v05_build_server(src: &str, name: &str, out: &std::path::Path) -> std::path::PathBuf {
     let res = analyze(name, src);
-    assert!(!res.has_errors(), "Errors in {}: {:#?}", name, res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Errors in {}: {:#?}",
+        name,
+        res.diagnostics
+    );
     let _ = std::fs::remove_dir_all(out);
     build_program(&res.program, BuildTarget::Server, out).expect("server build failed");
     out.join("server/server.mjs")
@@ -1908,19 +1949,37 @@ test "transitive async calls are awaited" {
     let out = v05_dir("async_graph");
     build_program(&res.program, BuildTarget::All, &out).expect("build failed");
     let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
-    assert!(server.contains("async function slow_double(x)"), "leaf fn must be async");
-    assert!(server.contains("async function indirect(x)"), "transitive fn must be async");
+    assert!(
+        server.contains("async function slow_double(x)"),
+        "leaf fn must be async"
+    );
+    assert!(
+        server.contains("async function indirect(x)"),
+        "transitive fn must be async"
+    );
     assert!(server.contains("(await slow_double(x))"));
-    assert!(server.contains("async run(x)"), "service method calling async fn must be async");
+    assert!(
+        server.contains("async run(x)"),
+        "service method calling async fn must be async"
+    );
     assert!(server.contains("(await indirect(x))"));
-    assert!(!server.contains("async function pure_add"), "sync fns stay sync");
-    assert!(!server.contains("async fast("), "sync service methods stay sync on the server");
+    assert!(
+        !server.contains("async function pure_add"),
+        "sync fns stay sync"
+    );
+    assert!(
+        !server.contains("async fast("),
+        "sync service methods stay sync on the server"
+    );
     assert!(!server.contains("await pure_add"));
 
     let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
     assert!(web.contains("async function indirect(x)"));
     assert!(web.contains("(await indirect(state.n))"));
-    assert!(web.contains("(await Jobs.fast(state.n))"), "client RPC calls are always awaited");
+    assert!(
+        web.contains("(await Jobs.fast(state.n))"),
+        "client RPC calls are always awaited"
+    );
     assert!(!web.contains("async function pure_add"));
 
     let mobile = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
@@ -1986,8 +2045,17 @@ route "/" -> V
     v05_assert_code(&res, "E0304", 1);
     let e0305 = res.diagnostics.iter().find(|d| d.code == "E0305").unwrap();
     let json = diagnostics_to_json(&res.file, std::slice::from_ref(e0305));
-    assert!(json.contains("'for' loop"), "E0305 must hint at a for loop: {}", json);
-    assert_eq!(res.diagnostics.len(), 3, "Unexpected extra diagnostics: {:#?}", res.diagnostics);
+    assert!(
+        json.contains("'for' loop"),
+        "E0305 must hint at a for loop: {}",
+        json
+    );
+    assert_eq!(
+        res.diagnostics.len(),
+        3,
+        "Unexpected extra diagnostics: {:#?}",
+        res.diagnostics
+    );
 }
 
 // ---- Section 0: named argument reordering --------------------------------------------
@@ -2058,11 +2126,23 @@ test "argument expressions still evaluate in source order" {
     let out = v05_dir("named_args");
     build_program(&res.program, BuildTarget::All, &out).expect("build failed");
     let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
-    assert!(!server.contains("sub(1, 10)"), "named args must not be emitted positionally in source order");
+    assert!(
+        !server.contains("sub(1, 10)"),
+        "named args must not be emitted positionally in source order"
+    );
     let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
-    assert!(web.contains("sub(state.out, 1)"), "top-level fn call in render must be reordered");
-    assert!(web.contains("apply(9, 2)"), "view method call must be reordered");
-    assert!(web.contains("Arith.sub(a, b)"), "service call from the client must be reordered");
+    assert!(
+        web.contains("sub(state.out, 1)"),
+        "top-level fn call in render must be reordered"
+    );
+    assert!(
+        web.contains("apply(9, 2)"),
+        "view method call must be reordered"
+    );
+    assert!(
+        web.contains("Arith.sub(a, b)"),
+        "service call from the client must be reordered"
+    );
     let _ = std::fs::remove_dir_all(&out);
 
     let bad = analyze(
@@ -2142,48 +2222,130 @@ fn v05_rpc_arguments_are_decoded_and_validated_over_http() {
     );
     assert_eq!(status, 200, "{}", body);
     assert!(body.contains("\"_tag\":\"Ok\""), "{}", body);
-    assert!(body.contains("\"pinned\":false") && body.contains("\"level\":\"Low\""), "{}", body);
-    assert!(!body.contains("zzz") && !body.contains("polluted"), "unknown keys must be stripped: {}", body);
+    assert!(
+        body.contains("\"pinned\":false") && body.contains("\"level\":\"Low\""),
+        "{}",
+        body
+    );
+    assert!(
+        !body.contains("zzz") && !body.contains("polluted"),
+        "unknown keys must be stripped: {}",
+        body
+    );
 
     // Result-returning methods reject bad arguments with Err(...), not a crash.
     for (payload, needle) in [
-        (r#"{"args":[{"id":"n2","title":""}]}"#, "Model constraint failed on Note.title"),
-        (r#"{"args":[{"id":"n2"}]}"#, "note.title: missing required field"),
-        (r#"{"args":[{"id":"n2","title":"t","pinned":"yes"}]}"#, "note.pinned: expected Bool, got String"),
-        (r#"{"args":[{"id":"n2","title":"t","tags":["a",1]}]}"#, "note.tags[1]: expected String, got Int"),
-        (r#"{"args":[{"id":"n2","title":"t","level":"Urgent"}]}"#, "'Urgent' is not a variant of Level"),
-        (r#"{"args":["not a note"]}"#, "expected Note object, got String"),
+        (
+            r#"{"args":[{"id":"n2","title":""}]}"#,
+            "Model constraint failed on Note.title",
+        ),
+        (
+            r#"{"args":[{"id":"n2"}]}"#,
+            "note.title: missing required field",
+        ),
+        (
+            r#"{"args":[{"id":"n2","title":"t","pinned":"yes"}]}"#,
+            "note.pinned: expected Bool, got String",
+        ),
+        (
+            r#"{"args":[{"id":"n2","title":"t","tags":["a",1]}]}"#,
+            "note.tags[1]: expected String, got Int",
+        ),
+        (
+            r#"{"args":[{"id":"n2","title":"t","level":"Urgent"}]}"#,
+            "'Urgent' is not a variant of Level",
+        ),
+        (
+            r#"{"args":["not a note"]}"#,
+            "expected Note object, got String",
+        ),
         (r#"{"args":[]}"#, "expected 1 argument(s), got 0"),
     ] {
         let (status, body) = server.rpc("Notes/add", payload);
         assert_eq!(status, 200, "payload {} -> {}", payload, body);
-        assert!(body.contains("\"_tag\":\"Err\""), "payload {} -> {}", payload, body);
-        assert!(body.contains("Invalid RPC arguments for Notes.add"), "payload {} -> {}", payload, body);
-        assert!(body.contains(needle), "payload {} should mention '{}': {}", payload, needle, body);
+        assert!(
+            body.contains("\"_tag\":\"Err\""),
+            "payload {} -> {}",
+            payload,
+            body
+        );
+        assert!(
+            body.contains("Invalid RPC arguments for Notes.add"),
+            "payload {} -> {}",
+            payload,
+            body
+        );
+        assert!(
+            body.contains(needle),
+            "payload {} should mention '{}': {}",
+            payload,
+            needle,
+            body
+        );
     }
 
     // Non-Result methods reject bad arguments with HTTP 400.
     for (endpoint, payload, needle) in [
-        ("Notes/count_pinned", r#"{"args":[1]}"#, "pinned: expected Bool, got Int"),
-        ("Notes/count_pinned", r#"{"args":[true,false]}"#, "expected 1 argument(s), got 2"),
-        ("Notes/list", r#"{"args":["x"]}"#, "expected 0 argument(s), got 1"),
+        (
+            "Notes/count_pinned",
+            r#"{"args":[1]}"#,
+            "pinned: expected Bool, got Int",
+        ),
+        (
+            "Notes/count_pinned",
+            r#"{"args":[true,false]}"#,
+            "expected 1 argument(s), got 2",
+        ),
+        (
+            "Notes/list",
+            r#"{"args":["x"]}"#,
+            "expected 0 argument(s), got 1",
+        ),
         ("Notes/list", r#"{"args":"x"}"#, "'args' must be an array"),
         ("Notes/list", r#"[1,2]"#, "body must be a JSON object"),
-        ("Notes/tag", r#"{"args":["n1",["a"],"Urgent",null]}"#, "is not a variant of Level"),
-        ("Notes/tag", r#"{"args":["n1","a","Low",null]}"#, "tags: expected List, got String"),
-        ("Notes/tag", r#"{"args":["n1",["a"],"Low",5]}"#, "meta: expected String, got Int"),
-        ("Notes/tag", r#"{"args":[1.5,["a"],"Low",null]}"#, "id: expected String, got Float"),
+        (
+            "Notes/tag",
+            r#"{"args":["n1",["a"],"Urgent",null]}"#,
+            "is not a variant of Level",
+        ),
+        (
+            "Notes/tag",
+            r#"{"args":["n1","a","Low",null]}"#,
+            "tags: expected List, got String",
+        ),
+        (
+            "Notes/tag",
+            r#"{"args":["n1",["a"],"Low",5]}"#,
+            "meta: expected String, got Int",
+        ),
+        (
+            "Notes/tag",
+            r#"{"args":[1.5,["a"],"Low",null]}"#,
+            "id: expected String, got Float",
+        ),
     ] {
         let (status, body) = server.rpc(endpoint, payload);
         assert_eq!(status, 400, "{} {} -> {}", endpoint, payload, body);
-        assert!(body.contains(needle), "{} {} should mention '{}': {}", endpoint, payload, needle, body);
+        assert!(
+            body.contains(needle),
+            "{} {} should mention '{}': {}",
+            endpoint,
+            payload,
+            needle,
+            body
+        );
     }
     let (status, body) = server.rpc("Notes/list", "{not json");
     assert_eq!(status, 400, "{}", body);
     assert!(body.contains("Invalid JSON body"));
 
     // Valid calls still work, with every Option wire form (including plain JSON value) accepted.
-    for meta in ["null", r#"{"_tag":"None"}"#, r#"{"_tag":"Some","value":"m"}"#, r#""m""#] {
+    for meta in [
+        "null",
+        r#"{"_tag":"None"}"#,
+        r#"{"_tag":"Some","value":"m"}"#,
+        r#""m""#,
+    ] {
         let (status, body) = server.rpc(
             "Notes/tag",
             &format!(r#"{{"args":["n1",["a","b"],"High",{}]}}"#, meta),
@@ -2194,7 +2356,11 @@ fn v05_rpc_arguments_are_decoded_and_validated_over_http() {
     assert_eq!((status, body.as_str()), (200, r#"{"result":1}"#));
     let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
     assert_eq!(status, 200);
-    assert!(body.contains("\"id\":\"n1\"") && !body.contains("n2"), "rejected calls must not write: {}", body);
+    assert!(
+        body.contains("\"id\":\"n1\"") && !body.contains("n2"),
+        "rejected calls must not write: {}",
+        body
+    );
 
     // Preserved v0.4 hardening: non-POST RPC -> 405, unknown endpoint -> 404.
     let (status, _) = server.request("GET", "/_aether/rpc/Notes/list", "");
@@ -2228,7 +2394,10 @@ test "uid shape" {
     assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
     v05_run_everywhere(&res.program, 1);
     let harness = test_runner::emit_test_harness(&res.program);
-    assert!(harness.contains("randomBytes(8)"), "uid must draw 64 random bits");
+    assert!(
+        harness.contains("randomBytes(8)"),
+        "uid must draw 64 random bits"
+    );
 }
 
 #[test]
@@ -2282,12 +2451,36 @@ test "the original row survives" {{
     let res = analyze("strict_insert.ae", failing);
     assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
     for env in [vec![], vec![("AETHER_DB_DRIVER", "json")]] {
-        let (ok, output) = test_runner::run_inline_tests_with_env(&res.program, &env).expect("harness crashed");
-        assert!(!ok, "duplicate insert must fail the test (env {:?}):\n{}", env, output);
-        assert!(output.contains("duplicate id 'a' in table 'Item'"), "env {:?}:\n{}", env, output);
-        assert!(output.contains("db.upsert"), "error should point to db.upsert:\n{}", output);
-        assert!(output.contains("\"passed\": 1"), "env {:?}:\n{}", env, output);
-        assert!(output.contains("\"failed\": 1"), "env {:?}:\n{}", env, output);
+        let (ok, output) =
+            test_runner::run_inline_tests_with_env(&res.program, &env).expect("harness crashed");
+        assert!(
+            !ok,
+            "duplicate insert must fail the test (env {:?}):\n{}",
+            env, output
+        );
+        assert!(
+            output.contains("duplicate id 'a' in table 'Item'"),
+            "env {:?}:\n{}",
+            env,
+            output
+        );
+        assert!(
+            output.contains("db.upsert"),
+            "error should point to db.upsert:\n{}",
+            output
+        );
+        assert!(
+            output.contains("\"passed\": 1"),
+            "env {:?}:\n{}",
+            env,
+            output
+        );
+        assert!(
+            output.contains("\"failed\": 1"),
+            "env {:?}:\n{}",
+            env,
+            output
+        );
     }
 }
 
@@ -2327,7 +2520,11 @@ service S {
     assert!(json.contains("Did you mean 'db.upsert'?"));
 
     let report = apply_fixes("db_methods.ae", src);
-    assert!(report.applied.len() >= 3, "expected the db method fixes to apply: {:?}", report.applied);
+    assert!(
+        report.applied.len() >= 3,
+        "expected the db method fixes to apply: {:?}",
+        report.applied
+    );
     assert!(report.source.contains("db.find(\"Note\", \"1\")"));
     assert!(report.source.contains("db.where(\"Note\")"));
     assert!(report.source.contains("db.upsert(\"Note\""));
@@ -2401,12 +2598,29 @@ service S {
     v05_assert_code(&res, "E0111", 1);
     v05_assert_code(&res, "E0102", 1);
     v05_assert_code(&res, "E0201", 1);
-    assert_eq!(res.diagnostics.len(), 8, "Unexpected diagnostics: {:#?}", res.diagnostics);
+    assert_eq!(
+        res.diagnostics.len(),
+        8,
+        "Unexpected diagnostics: {:#?}",
+        res.diagnostics
+    );
 
     let fixed = apply_fixes("db_diag.ae", src).source;
-    assert!(fixed.contains("db.where(\"Note\", title: \"x\")"), "E0117 autofix:\n{}", fixed);
-    assert!(fixed.contains("model Loose {\n  id: String\n  name: String"), "E0116 autofix:\n{}", fixed);
-    assert!(fixed.contains("fn missing_effect() -> Int uses [db.read]"), "E0201 autofix:\n{}", fixed);
+    assert!(
+        fixed.contains("db.where(\"Note\", title: \"x\")"),
+        "E0117 autofix:\n{}",
+        fixed
+    );
+    assert!(
+        fixed.contains("model Loose {\n  id: String\n  name: String"),
+        "E0116 autofix:\n{}",
+        fixed
+    );
+    assert!(
+        fixed.contains("fn missing_effect() -> Int uses [db.read]"),
+        "E0201 autofix:\n{}",
+        fixed
+    );
 }
 
 #[test]
@@ -2550,9 +2764,16 @@ test "update and delete keep rows relational" {
         r#"{ name: "coupon", kind: "text", opt: true"#,
         r#"{ name: "priority", kind: "int", opt: true"#,
     ] {
-        assert!(server.contains(column), "schema descriptor missing {}", column);
+        assert!(
+            server.contains(column),
+            "schema descriptor missing {}",
+            column
+        );
     }
-    assert!(!server.contains("\"Address\": { fields"), "models without an id are not tables");
+    assert!(
+        !server.contains("\"Address\": { fields"),
+        "models without an id are not tables"
+    );
     assert!(server.contains(r#"db.where("Order", { customer: customer, status: Status.Open })"#));
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -2579,15 +2800,28 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
     let dir = v05_dir("evolution");
     let db_path = dir.join("data.db");
     let db_env = [("AETHER_DB_PATH", db_path.to_str().unwrap())];
-    let app = |fields: &str| format!("model Note {{\n  id: String\n  title: String\n{}}}\n{}", fields, V05_EVOLVE_SERVICE);
+    let app = |fields: &str| {
+        format!(
+            "model Note {{\n  id: String\n  title: String\n{}}}\n{}",
+            fields, V05_EVOLVE_SERVICE
+        )
+    };
 
     // v1: two columns, two rows.
     let v1 = v05_build_server(&app(""), "v1.ae", &dir.join("v1"));
     {
-        let server = V05Server::start(runtime, &v1, &db_env).unwrap_or_else(|l| panic!("v1 boot failed:\n{}", l));
-        assert!(server.log().contains("db=sqlite"), "expected the SQLite driver:\n{}", server.log());
+        let server = V05Server::start(runtime, &v1, &db_env)
+            .unwrap_or_else(|l| panic!("v1 boot failed:\n{}", l));
+        assert!(
+            server.log().contains("db=sqlite"),
+            "expected the SQLite driver:\n{}",
+            server.log()
+        );
         for id in ["a", "b"] {
-            let (status, body) = server.rpc("Notes/add", &format!(r#"{{"args":[{{"id":"{}","title":"note {}"}}]}}"#, id, id));
+            let (status, body) = server.rpc(
+                "Notes/add",
+                &format!(r#"{{"args":[{{"id":"{}","title":"note {}"}}]}}"#, id, id),
+            );
             assert_eq!(status, 200, "{}", body);
         }
     }
@@ -2596,7 +2830,8 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
     let v2_fields = "  pinned: Bool = true\n  rank: Int = 7\n  score: Float = 1.5\n  tags: List<String> = [\"new\"]\n  meta: Option<String> = none\n";
     let v2 = v05_build_server(&app(v2_fields), "v2.ae", &dir.join("v2"));
     {
-        let server = V05Server::start(runtime, &v2, &db_env).unwrap_or_else(|l| panic!("v2 boot failed:\n{}", l));
+        let server = V05Server::start(runtime, &v2, &db_env)
+            .unwrap_or_else(|l| panic!("v2 boot failed:\n{}", l));
         let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
         assert_eq!(status, 200, "{}", body);
         assert_eq!(
@@ -2612,9 +2847,16 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
     }
 
     // v3: a new required field without a default is a breaking change -> clean boot error.
-    let v3 = v05_build_server(&app(&format!("{}  owner: String\n", v2_fields)), "v3.ae", &dir.join("v3"));
+    let v3 = v05_build_server(
+        &app(&format!("{}  owner: String\n", v2_fields)),
+        "v3.ae",
+        &dir.join("v3"),
+    );
     let log = match V05Server::start(runtime, &v3, &db_env) {
-        Ok(server) => panic!("v3 must refuse to boot, but it is listening:\n{}", server.log()),
+        Ok(server) => panic!(
+            "v3 must refuse to boot, but it is listening:\n{}",
+            server.log()
+        ),
         Err(log) => log,
     };
     assert!(log.contains("Aether schema migration failed"), "{}", log);
@@ -2625,15 +2867,23 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
     let v4_fields = v2_fields.replace("rank: Int = 7", "rank: String = \"seven\"");
     let v4 = v05_build_server(&app(&v4_fields), "v4.ae", &dir.join("v4"));
     let log = match V05Server::start(runtime, &v4, &db_env) {
-        Ok(server) => panic!("v4 must refuse to boot, but it is listening:\n{}", server.log()),
+        Ok(server) => panic!(
+            "v4 must refuse to boot, but it is listening:\n{}",
+            server.log()
+        ),
         Err(log) => log,
     };
     assert!(log.contains("Aether schema migration failed"), "{}", log);
-    assert!(log.contains("'Note.rank' changed storage type from INTEGER to TEXT"), "{}", log);
+    assert!(
+        log.contains("'Note.rank' changed storage type from INTEGER to TEXT"),
+        "{}",
+        log
+    );
 
     // Failed migrations roll back: v2 still boots and sees all three rows untouched.
     {
-        let server = V05Server::start(runtime, &v2, &db_env).unwrap_or_else(|l| panic!("v2 reboot failed:\n{}", l));
+        let server = V05Server::start(runtime, &v2, &db_env)
+            .unwrap_or_else(|l| panic!("v2 reboot failed:\n{}", l));
         let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
         assert_eq!(status, 200, "{}", body);
         assert_eq!(body.matches("\"id\":").count(), 3, "{}", body);
@@ -2693,13 +2943,26 @@ db.close();
         ),
     )
     .unwrap();
-    let seeded = std::process::Command::new(runtime).arg(&seed).arg(&db_path).output().unwrap();
-    assert!(seeded.status.success(), "seed failed: {}", String::from_utf8_lossy(&seeded.stderr));
+    let seeded = std::process::Command::new(runtime)
+        .arg(&seed)
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(
+        seeded.status.success(),
+        "seed failed: {}",
+        String::from_utf8_lossy(&seeded.stderr)
+    );
 
     let script = v05_build_server(V05_NOTES_APP, "notes.ae", &dir.join("build"));
     {
-        let server = V05Server::start(runtime, &script, &db_env).unwrap_or_else(|l| panic!("boot failed:\n{}", l));
-        assert!(server.log().contains("Migrated 2 legacy record(s)"), "{}", server.log());
+        let server = V05Server::start(runtime, &script, &db_env)
+            .unwrap_or_else(|l| panic!("boot failed:\n{}", l));
+        assert!(
+            server.log().contains("Migrated 2 legacy record(s)"),
+            "{}",
+            server.log()
+        );
         let (status, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
         assert_eq!(status, 200, "{}", body);
         assert_eq!(
@@ -2717,24 +2980,56 @@ db.close();
         assert_eq!(body, r#"{"result":1}"#);
     }
 
-    let inspected = std::process::Command::new(runtime).arg(&inspect).arg(&db_path).output().unwrap();
+    let inspected = std::process::Command::new(runtime)
+        .arg(&inspect)
+        .arg(&db_path)
+        .output()
+        .unwrap();
     let report = String::from_utf8_lossy(&inspected.stdout).to_string();
-    assert!(inspected.status.success(), "inspect failed: {}", String::from_utf8_lossy(&inspected.stderr));
+    assert!(
+        inspected.status.success(),
+        "inspect failed: {}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
     assert!(report.contains("\"Note\""), "{}", report);
-    assert!(report.contains("\"aether_records_v04\""), "legacy table must be kept as a backup: {}", report);
-    assert!(!report.contains("\"aether_records\""), "legacy table must be renamed: {}", report);
-    assert!(report.contains("\"legacy\":3"), "backup keeps every legacy row: {}", report);
+    assert!(
+        report.contains("\"aether_records_v04\""),
+        "legacy table must be kept as a backup: {}",
+        report
+    );
+    assert!(
+        !report.contains("\"aether_records\""),
+        "legacy table must be renamed: {}",
+        report
+    );
+    assert!(
+        report.contains("\"legacy\":3"),
+        "backup keeps every legacy row: {}",
+        report
+    );
 
     // Second boot: nothing left to migrate, data intact and ordered.
     {
-        let server = V05Server::start(runtime, &script, &db_env).unwrap_or_else(|l| panic!("reboot failed:\n{}", l));
-        assert!(!server.log().contains("Migrated"), "migration must run once:\n{}", server.log());
+        let server = V05Server::start(runtime, &script, &db_env)
+            .unwrap_or_else(|l| panic!("reboot failed:\n{}", l));
+        assert!(
+            !server.log().contains("Migrated"),
+            "migration must run once:\n{}",
+            server.log()
+        );
         let (_, body) = server.rpc("Notes/list", r#"{"args":[]}"#);
         let order: Vec<usize> = ["\"id\":\"b\"", "\"id\":\"a\"", "\"id\":\"c\""]
             .iter()
-            .map(|needle| body.find(needle).unwrap_or_else(|| panic!("missing {} in {}", needle, body)))
+            .map(|needle| {
+                body.find(needle)
+                    .unwrap_or_else(|| panic!("missing {} in {}", needle, body))
+            })
             .collect();
-        assert!(order[0] < order[1] && order[1] < order[2], "insertion order lost: {}", body);
+        assert!(
+            order[0] < order[1] && order[1] < order[2],
+            "insertion order lost: {}",
+            body
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2857,7 +3152,14 @@ test "the database stays usable after rollbacks" {
     v05_run_everywhere(&res.program, 5);
 
     let harness = test_runner::emit_test_harness(&res.program);
-    for needle in ["BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", "SAVEPOINT ae_", "ROLLBACK TO SAVEPOINT", "__aeBail"] {
+    for needle in [
+        "BEGIN IMMEDIATE",
+        "COMMIT",
+        "ROLLBACK",
+        "SAVEPOINT ae_",
+        "ROLLBACK TO SAVEPOINT",
+        "__aeBail",
+    ] {
         assert!(harness.contains(needle), "runtime must contain {}", needle);
     }
 
@@ -2881,10 +3183,20 @@ test "setup then crash inside a transaction" {
 }
 "#,
     );
-    assert!(!throwing.has_errors(), "Errors: {:#?}", throwing.diagnostics);
+    assert!(
+        !throwing.has_errors(),
+        "Errors: {:#?}",
+        throwing.diagnostics
+    );
     for env in [vec![], vec![("AETHER_DB_DRIVER", "json")]] {
-        let (ok, output) = test_runner::run_inline_tests_with_env(&throwing.program, &env).expect("harness crashed");
-        assert!(!ok && output.contains("duplicate id 'a'"), "env {:?}:\n{}", env, output);
+        let (ok, output) = test_runner::run_inline_tests_with_env(&throwing.program, &env)
+            .expect("harness crashed");
+        assert!(
+            !ok && output.contains("duplicate id 'a'"),
+            "env {:?}:\n{}",
+            env,
+            output
+        );
     }
 }
 
@@ -2958,7 +3270,12 @@ service Bank {
     v05_assert_code(&res, "E0403", 1);
     v05_assert_code(&res, "E0401", 1);
     v05_assert_code(&res, "E0201", 1);
-    assert_eq!(res.diagnostics.len(), 8, "Unexpected diagnostics: {:#?}", res.diagnostics);
+    assert_eq!(
+        res.diagnostics.len(),
+        8,
+        "Unexpected diagnostics: {:#?}",
+        res.diagnostics
+    );
     let json = diagnostics_to_json(&res.file, &res.diagnostics);
     assert!(json.contains("callback must return Result, found 'Int'"));
     assert!(json.contains("Cannot call async 'net.get' inside a 'db.transaction' callback"));
@@ -3069,11 +3386,17 @@ test "json.encode / json.decode validate against the model" {
     let out = v05_dir("interop");
     build_program(&res.program, BuildTarget::Server, &out).expect("build failed");
     let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
-    assert!(server.contains("async fetch_quote(symbol)"), "net.get makes the method async");
+    assert!(
+        server.contains("async fetch_quote(symbol)"),
+        "net.get makes the method async"
+    );
     assert!(server.contains("(await net.get("));
     assert!(server.contains("{ timeout_ms: 250, auth: "));
     assert!(server.contains("__ae_json_decode(__ae_decode_Quote, body)"));
-    assert!(!server.contains("async api_key("), "env access is synchronous");
+    assert!(
+        !server.contains("async api_key("),
+        "env access is synchronous"
+    );
     let _ = std::fs::remove_dir_all(&out);
 }
 
@@ -3155,7 +3478,11 @@ route "/" -> V
     v05_assert_code(&res, "E0201", 2);
     v05_assert_code(&res, "E0111", 2);
     v05_assert_code(&res, "E0102", 3);
-    assert!(v05_count(&res, "E0301") >= 1, "env is server-only: {:#?}", res.diagnostics);
+    assert!(
+        v05_count(&res, "E0301") >= 1,
+        "env is server-only: {:#?}",
+        res.diagnostics
+    );
     let json = diagnostics_to_json(&res.file, &res.diagnostics);
     assert!(json.contains("'net.get' has no option 'timeout'"));
     assert!(json.contains("Did you mean 'timeout_ms'?"));
@@ -3280,38 +3607,56 @@ test "extern return values are decoded into typed Aether values" {
     assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
     v05_run_everywhere(&res.program, 3);
     let harness = test_runner::emit_test_harness(&res.program);
-    assert!(harness.contains("file://"), "tests import host modules by absolute file:// URL");
+    assert!(
+        harness.contains("file://"),
+        "tests import host modules by absolute file:// URL"
+    );
 
     let out = dir.join("dist");
-    let artifacts = aether::codegen::build_program_with_files(&res.program, &res.files, BuildTarget::All, &out)
-        .expect("build failed");
+    let artifacts =
+        aether::codegen::build_program_with_files(&res.program, &res.files, BuildTarget::All, &out)
+            .expect("build failed");
     for target in ["server", "web", "mobile"] {
         let copied = out.join(target).join("extern/lib/host.mjs");
         assert!(copied.exists(), "{} must ship the host module", target);
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), V05_HOST_MODULE);
-        assert!(artifacts.iter().any(|a| a.path == copied), "artifact list must include {:?}", copied);
+        assert!(
+            artifacts.iter().any(|a| a.path == copied),
+            "artifact list must include {:?}",
+            copied
+        );
     }
-    assert_eq!(artifacts.len(), 10, "7 base artifacts + 3 extern copies");
+    assert_eq!(artifacts.len(), 12, "9 base artifacts + 3 extern copies");
 
     let server = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
     assert!(server.contains("await import(\"./extern/lib/host.mjs\")"));
     assert!(server.contains("async function charge(customer, cents)"));
     assert!(server.contains("async function slugify(s)"));
-    assert!(!server.contains("function fmt_money"), "client-only extern must not reach the server");
+    assert!(
+        !server.contains("function fmt_money"),
+        "client-only extern must not reach the server"
+    );
     assert!(server.contains("async pay(customer, cents)"));
 
     let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
     assert!(web.contains("await import(\"./extern/lib/host.mjs\")"));
     assert!(web.contains("async function fmt_money(cents)"));
     assert!(web.contains("(await fmt_money(cents))"));
-    assert!(!web.contains("function charge("), "server-only extern must not reach the browser");
+    assert!(
+        !web.contains("function charge("),
+        "server-only extern must not reach the browser"
+    );
     assert!(!web.contains("function lookup("));
 
     let mobile = std::fs::read_to_string(out.join("mobile/App.tsx")).unwrap();
     assert!(mobile.contains("fmt_money") && !mobile.contains("function charge("));
 
     for file in ["server/server.mjs", "web/app.js"] {
-        let check = std::process::Command::new("node").arg("--check").arg(out.join(file)).output().unwrap();
+        let check = std::process::Command::new("node")
+            .arg("--check")
+            .arg(out.join(file))
+            .output()
+            .unwrap();
         assert!(check.status.success(), "{} has a syntax error", file);
     }
 
@@ -3322,12 +3667,28 @@ test "extern return values are decoded into typed Aether values" {
     assert_eq!(artifacts2.len(), 2);
 
     // The built server really loads the copied module.
-    let server_proc = V05Server::start("node", &out.join("server/server.mjs"), &[("AETHER_DB_MEMORY", "1")])
-        .unwrap_or_else(|log| panic!("server failed to boot:\n{}", log));
+    let server_proc = V05Server::start(
+        "node",
+        &out.join("server/server.mjs"),
+        &[("AETHER_DB_MEMORY", "1")],
+    )
+    .unwrap_or_else(|log| panic!("server failed to boot:\n{}", log));
     let (status, body) = server_proc.rpc("Billing/pay", r#"{"args":["Grace Hopper",990]}"#);
-    assert_eq!((status, body.as_str()), (200, r#"{"result":{"_tag":"Ok","value":"paid:ch_grace-hopper_990"}}"#));
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            200,
+            r#"{"result":{"_tag":"Ok","value":"paid:ch_grace-hopper_990"}}"#
+        )
+    );
     let (status, body) = server_proc.rpc("Billing/rate", r#"{"args":["plain"]}"#);
-    assert_eq!((status, body.as_str()), (200, r#"{"result":{"_tag":"Ok","value":{"id":"r2","label":"Plain","weight":1}}}"#));
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            200,
+            r#"{"result":{"_tag":"Ok","value":{"id":"r2","label":"Plain","weight":1}}}"#
+        )
+    );
     drop(server_proc);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3404,9 +3765,16 @@ route "/" -> V
     v05_assert_code(&res, "E0304", 1);
     v05_assert_code(&res, "E0201", 1);
     v05_assert_code(&res, "E0102", 1);
-    assert!(v05_count(&res, "E0301") >= 1, "server.* extern in a view: {:#?}", res.diagnostics);
-    assert!(v05_count(&res, "E0302") + v05_count(&res, "E0303") + v05_count(&res, "E0301") >= 2,
-        "client.* extern inside a service must be a boundary error: {:#?}", res.diagnostics);
+    assert!(
+        v05_count(&res, "E0301") >= 1,
+        "server.* extern in a view: {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        v05_count(&res, "E0302") + v05_count(&res, "E0303") + v05_count(&res, "E0301") >= 2,
+        "client.* extern inside a service must be a boundary error: {:#?}",
+        res.diagnostics
+    );
 
     let syntax = analyze(
         "extern_syntax.ae",
@@ -3521,16 +3889,33 @@ test "aliases resolve to the canonical declarations" {
     .unwrap();
 
     let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
-    assert!(res.diagnostics.is_empty(), "Expected a clean check, got: {:#?}", res.diagnostics);
+    assert!(
+        res.diagnostics.is_empty(),
+        "Expected a clean check, got: {:#?}",
+        res.diagnostics
+    );
     v05_run_everywhere(&res.program, 1);
 
     let out = dir.join("dist");
     build_program(&res.program, BuildTarget::All, &out).expect("build failed");
     let web = std::fs::read_to_string(out.join("web/app.js")).unwrap();
-    assert!(web.contains("(await Catalog.active())"), "module-qualified service call resolves to the service");
-    assert!(web.contains("__view_ProductChip("), "aliased child view resolves to the declared view");
-    assert!(!web.contains("shop."), "module aliases must not leak into generated code");
-    let check = std::process::Command::new("node").arg("--check").arg(out.join("web/app.js")).output().unwrap();
+    assert!(
+        web.contains("(await Catalog.active())"),
+        "module-qualified service call resolves to the service"
+    );
+    assert!(
+        web.contains("__view_ProductChip("),
+        "aliased child view resolves to the declared view"
+    );
+    assert!(
+        !web.contains("shop."),
+        "module aliases must not leak into generated code"
+    );
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(out.join("web/app.js"))
+        .output()
+        .unwrap();
     assert!(check.status.success(), "web/app.js syntax error");
 
     // Bare imports keep working unchanged next to the new forms.
@@ -3577,8 +3962,16 @@ fn d(p: lib.Produkt) -> Int {
 "#;
     std::fs::write(dir.join("main.ae"), main).unwrap();
     let res = analyze_file(dir.join("main.ae")).expect("analyze_file failed");
-    assert!(v05_count(&res, "E0042") >= 3, "unknown exports: {:#?}", res.diagnostics);
-    assert!(v05_count(&res, "E0045") >= 4, "alias collisions: {:#?}", res.diagnostics);
+    assert!(
+        v05_count(&res, "E0042") >= 3,
+        "unknown exports: {:#?}",
+        res.diagnostics
+    );
+    assert!(
+        v05_count(&res, "E0045") >= 4,
+        "alias collisions: {:#?}",
+        res.diagnostics
+    );
     let json = diagnostics_to_json_with_map(&res.files, &res.diagnostics);
     assert!(json.contains("Module './lib.ae' does not declare 'Prodct'"));
     assert!(json.contains("Did you mean 'Product'?"));
@@ -3601,13 +3994,25 @@ fn a(p: lib.Produkt, q: Item) -> Int {
     let typos = analyze_file(dir.join("typos.ae")).expect("analyze_file failed");
     v05_assert_code(&typos, "E0042", 3);
     let report = apply_fixes_file(dir.join("typos.ae")).expect("apply_fixes_file failed");
-    assert!(report.applied.len() >= 3, "expected 3 fixes, applied {:?}", report.applied);
+    assert!(
+        report.applied.len() >= 3,
+        "expected 3 fixes, applied {:?}",
+        report.applied
+    );
     assert_eq!(report.remaining_errors, 0);
     let fixed = std::fs::read_to_string(dir.join("typos.ae")).unwrap();
     assert!(fixed.contains("import { Product as Item }"), "{}", fixed);
-    assert!(fixed.contains("lib.Product") && fixed.contains("lib.double("), "{}", fixed);
+    assert!(
+        fixed.contains("lib.Product") && fixed.contains("lib.double("),
+        "{}",
+        fixed
+    );
     let healed = analyze_file(dir.join("typos.ae")).expect("analyze_file failed");
-    assert!(healed.diagnostics.is_empty(), "fixed file must be clean: {:#?}", healed.diagnostics);
+    assert!(
+        healed.diagnostics.is_empty(),
+        "fixed file must be clean: {:#?}",
+        healed.diagnostics
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3642,12 +4047,19 @@ service Relay {
         &format!(r#"{{"args":["{}","{{\"args\":[]}}"]}}"#, list_url),
     );
     assert_eq!(status, 200, "{}", body);
-    assert_eq!(body, r#"{"result":{"_tag":"Ok","value":"{\"result\":[]}"}}"#);
+    assert_eq!(
+        body,
+        r#"{"result":{"_tag":"Ok","value":"{\"result\":[]}"}}"#
+    );
 
     // Non-2xx responses become Err("HTTP <status>: ...").
     let (status, body) = server.rpc("Relay/fetch", &format!(r#"{{"args":["{}"]}}"#, list_url));
     assert_eq!(status, 200, "{}", body);
-    assert!(body.contains("\"_tag\":\"Err\"") && body.contains("HTTP 405: "), "{}", body);
+    assert!(
+        body.contains("\"_tag\":\"Err\"") && body.contains("HTTP 405: "),
+        "{}",
+        body
+    );
 
     // A peer that never answers trips the timeout instead of hanging the request.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3659,7 +4071,10 @@ service Relay {
     );
     assert_eq!(status, 200, "{}", body);
     assert!(body.contains("net.get timed out after 400ms"), "{}", body);
-    assert!(started.elapsed() < std::time::Duration::from_secs(8), "timeout must be enforced");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "timeout must be enforced"
+    );
     drop(silent);
 
     // Connection failures are values, not crashes.

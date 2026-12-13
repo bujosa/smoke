@@ -1,0 +1,10 @@
+.checklist {
+  --accent-hover: #392260;
+  padding-block: clamp(24px, 8vh, 88px);
+}
+
+.checklist .headline {
+  color: #332146;
+  font: 500 clamp(2rem, 6vw, 3.5rem) / 1.05 Georgia, serif;
+  letter-spacing: -0.04em;
+}

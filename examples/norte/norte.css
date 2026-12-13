@@ -1,0 +1,97 @@
+/* El dibujo lo hace Landscape. Estas reglas solo colocan los controles web. */
+body { background: #020911; }
+.norte.ae-page {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 24px;
+  isolation: isolate;
+  width: 100%;
+  max-width: none;
+  min-height: 100svh;
+  padding: clamp(22px, 4vw, 72px);
+  overflow: hidden;
+}
+.norte orkalio-landscape {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  height: 100%;
+  --landscape-position: 15% center;
+}
+.norte::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(0deg, #020911ed, #040d1e70 18%, transparent 36%);
+}
+.norte .lugar { align-items: flex-start; }
+.norte .ae-subheading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 600 11px/1.2 system-ui, sans-serif;
+  letter-spacing: .23em;
+  color: #aff8dc;
+}
+.norte .ae-subheading::before {
+  content: "";
+  width: 18px;
+  height: 21px;
+  background: currentColor;
+  clip-path: polygon(50% 0, 58% 39%, 80% 23%, 65% 44%, 100% 50%, 65% 56%, 80% 77%, 58% 61%, 50% 100%, 42% 61%, 20% 77%, 35% 56%, 0 50%, 35% 44%, 20% 23%, 42% 39%);
+}
+.norte .ae-heading {
+  margin: 0;
+  color: #fffdf1;
+  font: 400 clamp(42px, 5.6vw, 100px)/1.06 Georgia, "Times New Roman", serif;
+  letter-spacing: -.052em;
+}
+.norte .mandos { padding-bottom: 4px; }
+.norte .ae-tab, .norte .ae-btn {
+  font: 550 14px/1 system-ui, sans-serif;
+  border-radius: 100px;
+  min-height: 40px;
+  padding: 0 17px;
+  color: #ebf9ff;
+  box-shadow: none;
+}
+.norte .ae-tabs, .norte .ae-btn-secondary {
+  padding: 4px;
+  background: #071B2BB8;
+  border: 1px solid #edf8ff40;
+  border-radius: 100px;
+  backdrop-filter: blur(14px);
+}
+.norte .ae-btn { height: 50px; padding: 0 18px; gap: 9px; }
+.norte .ae-tab-active { background: #e4f5fc25; color: #b6ffe4; }
+.norte .ae-tab:hover, .norte .ae-btn-secondary:hover:not(:disabled) { background: #d6fffa40; }
+.norte .ae-btn-primary { background: #b0f9e0; color: #092629; }
+.norte .ae-btn-primary:hover:not(:disabled) { color: #073734; background: #d2ffee; }
+.norte .ae-btn-primary::after { display: none; }
+.norte .ae-btn::before { content: ""; width: 12px; height: 13px; background: currentColor; }
+.norte .pausa::before { clip-path: polygon(0 0,35% 0,35% 100%,65% 100%,65% 0,100% 0,100% 100%,0 100%); }
+.norte .play::before { clip-path: polygon(8% 0,100% 50%,8% 100%); }
+.norte .olas::before { content: "≈"; width: auto; height: auto; font: 22px/1 Georgia,serif; background: none; }
+.norte button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+@media (max-width: 960px) {
+  .norte.ae-page { grid-template-columns: 1fr; align-content: end; gap: 20px; }
+  .norte::before { background: linear-gradient(0deg, #020911fa, #03122b60 26%, transparent 47%); }
+}
+@media (max-aspect-ratio: 1/1) {
+  .norte.ae-page { min-height: min(100svh, 128vw); }
+  .norte orkalio-landscape { height: 75%; }
+  .norte::before { background: linear-gradient(0deg, #020911 25%, transparent 49%); }
+  .norte .mandos { padding: 0; }
+}
+@media (max-width: 560px) {
+  .norte.ae-page { min-height: max(540px, 93svh); }
+  .norte orkalio-landscape { height: 65%; }
+  .norte::before { background: linear-gradient(0deg, #020911 35%, transparent 57%); }
+  .norte .mandos { display: grid; grid-template-columns: 1fr 1fr; }
+  .norte .ae-tabs { grid-column: 1/-1; }
+  .norte .ae-tab, .norte .ae-btn { padding-inline: 10px; }
+}

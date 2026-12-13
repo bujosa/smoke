@@ -34,6 +34,20 @@ pub struct SymbolIndex {
 impl SymbolIndex {
     pub fn build(program: &Program, files: &FileMap) -> Self {
         let mut idx = SymbolIndex::default();
+        for t in &program.themes {
+            idx.top_level.insert(
+                t.name.clone(),
+                SymbolInfo {
+                    name: t.name.clone(),
+                    kind: "theme",
+                    hover_md: format!(
+                        "theme {} · {} / {} · {}",
+                        t.name, t.primary, t.background, t.font
+                    ),
+                    location: loc_for(files, t.span),
+                },
+            );
+        }
         for item in &program.items {
             match item {
                 Item::Model(m) => {
@@ -67,7 +81,11 @@ impl SymbolIndex {
                     for f in &m.fields {
                         let mut attrs = Vec::new();
                         if let Some(fk) = &f.foreign_key {
-                            attrs.push(format!("@ref({}, {})", fk.target_model, fk.on_delete.as_str()));
+                            attrs.push(format!(
+                                "@ref({}, {})",
+                                fk.target_model,
+                                fk.on_delete.as_str()
+                            ));
                         }
                         if f.unique {
                             attrs.push("@unique".to_string());
@@ -181,7 +199,10 @@ impl SymbolIndex {
                             lines.push(format!("Rate limit: `{} req/min` per IP", rpm));
                         }
                         if let Some((ttl, _)) = m.cache_ttl_secs {
-                            lines.push(format!("Cache TTL: `{}s` (auto-invalidates on DB writes)", ttl));
+                            lines.push(format!(
+                                "Cache TTL: `{}s` (auto-invalidates on DB writes)",
+                                ttl
+                            ));
                         }
                         let hover = lines.join("\n\n");
                         idx.members.insert(
@@ -245,6 +266,21 @@ impl SymbolIndex {
                         },
                     );
                 }
+                Item::Const(c) => {
+                    let annotation =
+                        c.ty.as_ref()
+                            .map(|t| format!(": {}", t.display()))
+                            .unwrap_or_default();
+                    idx.top_level.insert(
+                        c.name.clone(),
+                        SymbolInfo {
+                            name: c.name.clone(),
+                            kind: "const",
+                            hover_md: format!("```aether\nlet {}{}\n```", c.name, annotation),
+                            location: loc_for(files, c.name_span),
+                        },
+                    );
+                }
                 Item::Import(_) | Item::Route(_) | Item::Test(_) => {}
             }
         }
@@ -263,6 +299,7 @@ impl SymbolIndex {
                 Item::Service(s) => (s.name.as_str(), s.name_span),
                 Item::View(v) => (v.name.as_str(), v.name_span),
                 Item::Fn(f) => (f.name.as_str(), f.name_span),
+                Item::Const(c) => (c.name.as_str(), c.name_span),
                 _ => continue,
             };
             if let (Some(mod_idx), Some(info)) = (module_of(span), idx.top_level.get(name).cloned())
@@ -326,6 +363,18 @@ impl SymbolIndex {
     pub fn completions(&self, qualifier: Option<&str>) -> Vec<(String, &'static str, String)> {
         let mut out: Vec<(String, &'static str, String)> = Vec::new();
         if let Some(q) = qualifier {
+            if q == "parallel" {
+                return crate::tasks::METHODS
+                    .iter()
+                    .map(|&name| (name.to_string(), "method", crate::tasks::signature(name)))
+                    .collect();
+            }
+            if let Some(functions) = crate::numeric::namespace(q) {
+                return functions
+                    .iter()
+                    .map(|f| (f.name.to_string(), "method", f.signature(q)))
+                    .collect();
+            }
             let builtins: &[(&str, &str, &str)] = match q {
                 "db" => &[
                     ("all", "method", "db.all(\"Model\") -> List<Model>"),
@@ -436,6 +485,7 @@ impl SymbolIndex {
                     ("enqueue", "method", "queue.enqueue(topic: String, payload: String) -> String"),
                     ("pending", "method", "queue.pending(topic: String) -> Int"),
                     ("dead_letters", "method", "queue.dead_letters(topic: String) -> Int"),
+                    ("retry", "method", "queue.retry(job_id: String) -> Bool"),
                     ("drain", "method", "queue.drain() -> Int"),
                 ],
                 "email" => &[
@@ -484,7 +534,11 @@ impl SymbolIndex {
                 }
             }
             if self.top_level.get(q).map(|s| s.kind) == Some("enum") {
-                out.push(("values".to_string(), "method", format!("{}.values() -> List<String>", q)));
+                out.push((
+                    "values".to_string(),
+                    "method",
+                    format!("{}.values() -> List<String>", q),
+                ));
             }
             out.sort_by(|a, b| a.0.cmp(&b.0));
             return out;
@@ -500,22 +554,42 @@ impl SymbolIndex {
             out.push((info.name.clone(), info.kind, detail));
         }
         for kw in [
-            "import", "model", "enum", "service", "view", "route", "fn", "extern",
-            "state", "derived", "on_mount", "on_live", "render", "match", "if", "else",
-            "for", "while", "break", "continue", "let", "mut", "return", "uses", "requires", "ensures", "where", "test", "assert",
+            "import", "model", "api", "page", "theme", "crud", "enum", "service", "view", "route",
+            "fn", "extern", "state", "derived", "on_mount", "on_live", "render", "match", "if",
+            "else", "for", "while", "break", "continue", "let", "mut", "return", "uses",
+            "requires", "ensures", "where", "test", "assert",
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
-        for ns in ["db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand", "http", "device", "realtime", "ai", "queue", "email", "crypto"] {
-            out.push((ns.to_string(), "module", format!("Capability namespace '{}'", ns)));
-        }
-        for ui_el in [
-            "Page", "Column", "Row", "Split", "Grid", "Card", "Heading", "Subheading", "Text",
-            "Badge", "Stat", "ProgressBar", "Banner", "EmptyState", "Divider", "Image", "Price",
-            "SpecRow", "Splash", "Modal", "Slot", "Input", "Textarea", "Select", "Button",
-            "Checkbox", "Link", "Spinner", "Tabs", "Avatar", "Table", "CodeBlock", "FileUpload", "Chart", "Accordion",
+        for ns in [
+            "db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand",
+            "http", "device", "realtime", "ai", "queue", "email", "crypto", "parallel",
         ] {
-            out.push((ui_el.to_string(), "view", format!("Built-in UI primitive {}", ui_el)));
+            out.push((
+                ns.to_string(),
+                "module",
+                format!("Capability namespace '{}'", ns),
+            ));
+        }
+        out.push((
+            "spawn".into(),
+            "keyword",
+            "spawn { ok(value) } — start a block-scoped routine".into(),
+        ));
+        out.push((
+            "channel".into(),
+            "function",
+            "let messages = channel<String>(capacity)".into(),
+        ));
+        for ns in crate::numeric::NAMESPACES {
+            out.push((ns.to_string(), "module", format!("Pure functions in {ns}")));
+        }
+        for (ui_el, props) in crate::checker::UI_COMPONENTS {
+            out.push((
+                ui_el.to_string(),
+                "view",
+                format!("{}({})", ui_el, props.join(", ")),
+            ));
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out.dedup_by(|a, b| a.0 == b.0);

@@ -9,6 +9,7 @@
 //! - `aether_test`    — run inline tests in isolated SQLite `:memory:`
 //! - `aether_build`   — build Server / Web / Mobile targets
 //! - `aether_symbol`  — inspect exact source snippet & signature of a single symbol
+//! - `aether_schema`  — export the JSON Schema of a model or enum
 //! - `aether_fmt`     — canonically format an `.ae` source file
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -18,10 +19,11 @@ use std::path::PathBuf;
 use crate::analyze_file;
 use crate::ast::Item;
 use crate::bench::{format_bench_json, run_benchmark};
-use crate::codegen::{build_program_with_files, test_runner, BuildTarget};
+use crate::brand::Brand;
+use crate::codegen::test_runner;
+mod workflow;
 use crate::context::build_context_json;
 use crate::deploy::{format_deploy_json, generate_deploy_bundle};
-use crate::sdk::{emit_sdk, SdkLang};
 use crate::diagnostic::diagnostics_to_json_with_map;
 use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
@@ -29,6 +31,7 @@ use crate::json::Json;
 use crate::json_parse::{parse_json, JsonVal};
 use crate::openapi::build_openapi_json;
 use crate::outline::build_outline_json_with_map;
+use crate::sdk::{emit_sdk, SdkLang};
 use crate::spec::AETHER_AGENT_SPEC;
 use crate::symbols::SymbolIndex;
 
@@ -37,11 +40,12 @@ pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 #[derive(Default)]
 pub struct McpServer {
     initialized: bool,
+    brand: Brand,
 }
 
 impl McpServer {
     pub fn new() -> Self {
-        Self { initialized: false }
+        Self::default()
     }
 
     /// Handle a single parsed JSON-RPC 2.0 request/notification.
@@ -62,7 +66,7 @@ impl McpServer {
                     (
                         "serverInfo",
                         Json::obj(vec![
-                            ("name", Json::s("aether-mcp")),
+                            ("name", Json::s(format!("{}-mcp", self.brand.binary()))),
                             ("version", Json::s(env!("CARGO_PKG_VERSION"))),
                         ]),
                     ),
@@ -74,7 +78,10 @@ impl McpServer {
                 None
             }
             "ping" => Some(rpc_ok(id, Json::obj(vec![]))),
-            "tools/list" => Some(rpc_ok(id, Json::obj(vec![("tools", tools_manifest())]))),
+            "tools/list" => Some(rpc_ok(
+                id,
+                Json::obj(vec![("tools", tools_manifest(self.brand))]),
+            )),
             "tools/call" => {
                 let name = params
                     .and_then(|p| p.get("name"))
@@ -82,12 +89,15 @@ impl McpServer {
                     .unwrap_or("");
                 let arguments = params.and_then(|p| p.get("arguments"));
                 let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                    dispatch_tool(name, arguments)
+                    dispatch_tool(name, arguments, self.brand)
                 }));
                 let (text, is_error) = match outcome {
                     Ok(Ok(t)) => (t, false),
                     Ok(Err(e)) => (e, true),
-                    Err(_) => ("Internal compiler panic while executing tool".to_string(), true),
+                    Err(_) => (
+                        "Internal compiler panic while executing tool".to_string(),
+                        true,
+                    ),
                 };
                 let result = Json::obj(vec![
                     (
@@ -101,31 +111,45 @@ impl McpServer {
                 ]);
                 Some(rpc_ok(id, result))
             }
-            _ => id.map(|_| {
-                rpc_err(
-                    id,
-                    -32601,
-                    &format!("Method not found: '{}'", method),
-                )
-            }),
+            _ => id.map(|_| rpc_err(id, -32601, &format!("Method not found: '{}'", method))),
         }
     }
 }
 
 fn tool_schema(
+    brand: Brand,
     name: &str,
     description: &str,
     properties: Vec<(&str, Json)>,
     required: Vec<&str>,
 ) -> Json {
     Json::obj(vec![
-        ("name", Json::s(name)),
-        ("description", Json::s(description)),
+        ("name", Json::s(brand.text(name))),
+        ("description", Json::s(brand.text(description))),
         (
             "inputSchema",
             Json::obj(vec![
                 ("type", Json::s("object")),
-                ("properties", Json::obj(properties)),
+                (
+                    "properties",
+                    Json::obj(
+                        properties
+                            .into_iter()
+                            .map(|(key, mut prop)| {
+                                if let Json::Obj(fields) = &mut prop {
+                                    for (name, value) in fields.iter_mut() {
+                                        if name == "description" {
+                                            if let Json::Str(text) = value {
+                                                *text = brand.text(text);
+                                            }
+                                        }
+                                    }
+                                }
+                                (key, prop)
+                            })
+                            .collect(),
+                    ),
+                ),
                 (
                     "required",
                     Json::Arr(required.into_iter().map(Json::s).collect()),
@@ -149,52 +173,51 @@ fn bool_prop(desc: &str) -> Json {
     ])
 }
 
-fn tools_manifest() -> Json {
+fn tools_manifest(brand: Brand) -> Json {
     Json::Arr(vec![
-        tool_schema(
+        tool_schema(brand,
             "aether_spec",
-            "Return the compact 1-page Aether language specification for AI agents.",
-            vec![],
+            "Read the Aether language rules and the CLI and MCP workflow for agents. Pass core: true for the language alone.",
+            vec![("core", bool_prop("Return only the language: syntax, rules, lambdas and concurrency"))],
             vec![],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_check",
-            "Type-check, effect-check, and boundary-check an Aether (.ae) project and return structured diagnostics with deterministic suggested_fixes.",
+            "Check types, effects and server/client boundaries. Return diagnostics and suggested_fixes.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_fix",
-            "Automatically apply all deterministic compiler suggested_fixes in place across an .ae project.",
+            "Automatically apply all deterministic compiler suggested_fixes in place across the project.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_outline",
             "Return a compact multi-file semantic outline (models, enums, services, views, routes, functions, line ranges).",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_test",
-            "Execute all inline test blocks in an .ae project inside an isolated SQLite :memory: runtime.",
+            "Run inline tests with an isolated SQLite in-memory database.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
-            "aether_build",
-            "Compile an .ae project to Backend (Node/Bun), Web (DOM), and/or Mobile (React Native / Expo).",
-            vec![
-                ("file", str_prop("Path to the entry .ae file")),
-                (
-                    "target",
-                    str_prop("Build target: 'all' (default), 'server', 'web', 'mobile', or 'edge'"),
-                ),
-                ("out", str_prop("Output directory (default: 'dist')")),
-            ],
-            vec!["file"],
-        ),
-        tool_schema(
+        workflow::build_schema(brand,false),
+        workflow::build_schema(brand,true),
+        tool_schema(brand,"aether_examples","List the starter catalog or read a complete example with template. Does not create files.",
+            vec![("template",workflow::templates()),("es",bool_prop("Spanish descriptions and localized starter screens where available"))],vec![]),
+        tool_schema(brand,"aether_ui","List built-in UI components or inspect the accepted properties of a component.",
+            vec![("component",str_prop("Optional component name, e.g. Button"))],vec![]),
+        tool_schema(brand,"aether_new","Create a starter in an empty project folder. Set dry_run=true to preview.",
+            vec![("name",str_prop("New project directory relative to the workspace")),("template",workflow::templates()),("es",bool_prop("Spanish project guide and localized starter screens where available")),("dry_run",bool_prop("Preview only"))],vec!["name"]),
+        tool_schema(brand,"aether_generate","Add one checked module and its import. CRUD creates public REST example routes. Set dry_run=true to preview.",
+            vec![("name",str_prop("PascalCase name, e.g. Product")),("kind",workflow::kinds()),("dir",str_prop("Project folder, default .")),("dry_run",bool_prop("Preview only"))],vec!["kind","name"]),
+        tool_schema(brand,"aether_plan","Preview without writing. Provide a project name and optional template, or kind and a module name for an existing project.",
+            vec![("name",str_prop("Project folder or PascalCase module name")),("template",workflow::templates()),("es",bool_prop("Preview a Spanish project guide, for starters only")),("kind",workflow::kinds()),("dir",str_prop("Existing project for a module"))],vec!["name"]),
+        tool_schema(brand,
             "aether_symbol",
             "Inspect a single symbol (Model, Enum, Service, Service.method, View, or fn) and return its exact file, line range, signature, and source snippet.",
             vec![
@@ -206,9 +229,9 @@ fn tools_manifest() -> Json {
             ],
             vec!["file", "symbol"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_fmt",
-            "Canonically format an .ae source file (2-space indentation, comment-preserving, idempotent).",
+            "Format the source file (2-space indentation, comment-preserving, idempotent).",
             vec![
                 ("file", str_prop("Path to the .ae file to format")),
                 (
@@ -218,34 +241,53 @@ fn tools_manifest() -> Json {
             ],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
+            "aether_schema",
+            "Export JSON Schema for one Aether model or enum, including reachable types and supported where constraints.",
+            vec![
+                ("file", str_prop("Path to the entry .ae file")),
+                ("model", str_prop("Declared model or enum name")),
+            ],
+            vec!["file", "model"],
+        ),
+        tool_schema(brand,
             "aether_openapi",
-            "Generate an OpenAPI 3.1.0 JSON specification from an .ae project's models, enums, HTTP routes, and RPC endpoints.",
+            "Generate an OpenAPI 3.1.0 JSON specification from the project's models, enums, HTTP routes, and RPC endpoints.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_context",
             "Single-call ultra-compact project snapshot (files, packages, health/errors, models + FKs, services + REST/cache/rate_limit/cron, views + routes, tests) designed for instant AI-agent onboarding.",
             vec![("file", str_prop("Path to the entry .ae file"))],
             vec!["file"],
         ),
-        tool_schema(
-            "aether_pkg_audit",
-            "Audit all Aether package dependencies declared in aether.json (capabilities, actual effects used, extern FFI bindings, SHA-256 integrity, and E0309 violations).",
-            vec![("dir", str_prop("Project directory containing aether.json (default: '.')"))],
+        tool_schema(brand,
+            "aether_pkg_preview",
+            "Preview the files, declared permissions and SHA-256 content digest of a package. Does not create an archive or publish anything.",
+            vec![("dir", str_prop("Workspace-relative package directory. Defaults to the current directory."))],
             vec![],
         ),
-        tool_schema(
+        tool_schema(brand,
+            "aether_pkg_audit",
+            "Check dependency permissions, compilation, extern bindings and SHA-256 integrity. Set locked=true to compare installed direct dependencies with aether.lock.",
+            vec![
+                ("dir", str_prop("Project directory containing aether.json (default: '.')")),
+                ("locked", bool_prop("Also compare direct dependencies with the lockfile without modifying it")),
+            ],
+            vec![],
+        ),
+        tool_schema(brand,
             "aether_migrate",
-            "Generate a deterministic, idempotent SQLite or PostgreSQL DDL migration script (CREATE TABLE, @ref Foreign Keys, @index/@unique, SHA-256 schema fingerprint) for an .ae project.",
+            "Generate full SQLite or PostgreSQL DDL, or pass from to plan an additive migration. A blocked plan reports blockers and returns no SQL. Never executes SQL.",
             vec![
                 ("file", str_prop("Path to the entry .ae file")),
+                ("from", str_prop("Optional previous .ae entry file for a schema comparison")),
                 ("dialect", str_prop("SQL dialect: 'sqlite' (default) or 'postgres'")),
             ],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_bench",
             "Benchmark Aether compiler pipeline latency (analyze + Server/Web/Mobile/Edge emit in microseconds, KLOC/s) and output bundle/AI-context sizes.",
             vec![
@@ -263,7 +305,7 @@ fn tools_manifest() -> Json {
             ],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_deploy",
             "Generate a complete zero-dependency production deployment bundle (Dockerfile, docker-compose.yml, fly.toml, render.yaml, wrangler.toml, SQLite+PostgreSQL migrations, and minified Server/Web/Mobile/Edge builds).",
             vec![
@@ -273,9 +315,9 @@ fn tools_manifest() -> Json {
             ],
             vec!["file"],
         ),
-        tool_schema(
+        tool_schema(brand,
             "aether_sdk",
-            "Generate a zero-dependency typed TypeScript or Python client SDK directly from an .ae project's models, enums, and services.",
+            "Generate a zero-dependency typed TypeScript or Python client SDK directly from the project's models, enums, and services.",
             vec![
                 ("file", str_prop("Path to the entry .ae file")),
                 ("lang", str_prop("Target SDK language: 'ts' (default) or 'python'")),
@@ -292,12 +334,25 @@ fn req_str<'a>(args: Option<&'a JsonVal>, key: &str) -> Result<&'a str, String> 
         .ok_or_else(|| format!("Missing required string argument '{}'", key))
 }
 
-fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
+fn dispatch_tool(name: &str, args: Option<&JsonVal>, brand: Brand) -> Result<String, String> {
+    let normalized;
+    let name = if let Some(suffix) = name
+        .strip_prefix(brand.binary())
+        .and_then(|s| s.strip_prefix('_'))
+    {
+        normalized = format!("aether_{suffix}");
+        normalized.as_str()
+    } else {
+        name
+    };
     match name {
-        "aether_spec" => Ok(AETHER_AGENT_SPEC.to_string()),
+        "aether_examples" | "aether_new" | "aether_plan" | "aether_generate" | "aether_ui"
+        | "aether_build" | "aether_verify" => workflow::run(name, args, brand),
+        "aether_spec" if workflow::flag(args, "core")? => Ok(brand.text(&crate::spec::core())),
+        "aether_spec" => Ok(brand.text(AETHER_AGENT_SPEC)),
         "aether_check" => {
             let file = req_str(args, "file")?;
-            let res = analyze_file(file)?;
+            let res = crate::analyze_file_with_mode(file, workflow::flag(args, "strict")?)?;
             Ok(diagnostics_to_json_with_map(&res.files, &res.diagnostics))
         }
         "aether_fix" => {
@@ -332,7 +387,7 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
         }
         "aether_test" => {
             let file = req_str(args, "file")?;
-            let res = analyze_file(file)?;
+            let res = crate::analyze_file_with_mode(file, workflow::flag(args, "strict")?)?;
             if res.has_errors() {
                 return Err(diagnostics_to_json_with_map(&res.files, &res.diagnostics));
             }
@@ -342,50 +397,6 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             } else {
                 Err(output.trim().to_string())
             }
-        }
-        "aether_build" => {
-            let file = req_str(args, "file")?;
-            let target_str = args
-                .and_then(|a| a.get("target"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("all");
-            let out_dir = PathBuf::from(
-                args.and_then(|a| a.get("out"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("dist"),
-            );
-            let target = match target_str {
-                "all" => BuildTarget::All,
-                "server" | "backend" => BuildTarget::Server,
-                "web" | "frontend" => BuildTarget::Web,
-                "mobile" => BuildTarget::Mobile,
-                "edge" => BuildTarget::Edge,
-                other => {
-                    return Err(format!(
-                        "Unknown target '{}'. Expected all, server, web, or mobile.",
-                        other
-                    ))
-                }
-            };
-            let res = analyze_file(file)?;
-            if res.has_errors() {
-                return Err(diagnostics_to_json_with_map(&res.files, &res.diagnostics));
-            }
-            let artifacts = build_program_with_files(&res.program, &res.files, target, &out_dir)?;
-            let items = artifacts
-                .iter()
-                .map(|a| {
-                    Json::obj(vec![
-                        ("target", Json::s(&a.target)),
-                        ("path", Json::s(a.path.display().to_string())),
-                    ])
-                })
-                .collect();
-            Ok(Json::obj(vec![
-                ("ok", Json::Bool(true)),
-                ("artifacts", Json::Arr(items)),
-            ])
-            .to_pretty())
         }
         "aether_symbol" => {
             let file = req_str(args, "file")?;
@@ -448,6 +459,9 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             ])
             .to_pretty())
         }
+        "aether_schema" => {
+            crate::schema::export_schema(req_str(args, "file")?, req_str(args, "model")?)
+        }
         "aether_openapi" => {
             let file = req_str(args, "file")?;
             let res = analyze_file(file)?;
@@ -462,7 +476,19 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
         "aether_context" => {
             let file = req_str(args, "file")?;
             let res = analyze_file(file)?;
-            Ok(build_context_json(&res.program, &res.files, &res.diagnostics))
+            Ok(build_context_json(
+                &res.program,
+                &res.files,
+                &res.diagnostics,
+            ))
+        }
+        "aether_pkg_preview" => {
+            let dir = if args.and_then(|a| a.get("dir")).is_some() {
+                req_str(args, "dir")?
+            } else {
+                "."
+            };
+            Ok(crate::package::preview_package(workflow::local_path(dir)?)?.to_pretty())
         }
         "aether_pkg_audit" => {
             let dir = args
@@ -470,15 +496,26 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(".");
-            let (manifest, entries) = crate::package::audit_project(std::path::Path::new(dir))?;
+            let locked = workflow::flag(args, "locked")?;
+            let (manifest, entries) =
+                crate::package::audit_project_with_lock(std::path::Path::new(dir), locked)?;
             Ok(crate::package::format_audit_json(&manifest, &entries))
         }
         "aether_migrate" => {
             let file = req_str(args, "file")?;
             let dialect = match args.and_then(|a| a.get("dialect")).and_then(|v| v.as_str()) {
-                Some(d) => crate::migrate::SqlDialect::from_str(d)?,
+                Some(d) => d.parse::<crate::migrate::SqlDialect>()?,
                 None => crate::migrate::SqlDialect::Sqlite,
             };
+            if args.and_then(|a| a.get("from")).is_some() {
+                let from = req_str(args, "from")?;
+                let delta = crate::migrate::plan_delta(from, file, dialect)?;
+                return if delta.blockers.is_empty() {
+                    Ok(delta.to_json())
+                } else {
+                    Err(delta.to_json())
+                };
+            }
             let res = analyze_file(file)?;
             if res.has_errors() {
                 return Err(format!(
@@ -524,12 +561,15 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
         "aether_sdk" => {
             let file = req_str(args, "file")?;
             let lang = match args.and_then(|a| a.get("lang")).and_then(|v| v.as_str()) {
-                Some(l) => SdkLang::from_str(l)?,
+                Some(l) => l.parse::<SdkLang>()?,
                 None => SdkLang::TypeScript,
             };
             let res = analyze_file(file)?;
             if res.has_errors() {
-                return Err(format!("Cannot generate SDK: '{}' has compile errors", file));
+                return Err(format!(
+                    "Cannot generate SDK: '{}' has compile errors",
+                    file
+                ));
             }
             Ok(emit_sdk(&res.program, lang))
         }
@@ -590,53 +630,17 @@ fn id_to_json(id: Option<&JsonVal>) -> Json {
     }
 }
 
-fn json_compact(j: &Json) -> String {
-    let mut out = String::new();
-    write_compact(j, &mut out);
-    out
-}
-
-fn write_compact(j: &Json, out: &mut String) {
-    match j {
-        Json::Null => out.push_str("null"),
-        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Num(n) => out.push_str(&n.to_string()),
-        Json::Str(s) => out.push_str(&crate::json::escape_str(s)),
-        Json::Arr(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_compact(item, out);
-            }
-            out.push(']');
-        }
-        Json::Obj(entries) => {
-            out.push('{');
-            for (i, (k, v)) in entries.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&crate::json::escape_str(k));
-                out.push(':');
-                write_compact(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
 fn rpc_ok(id: Option<&JsonVal>, result: Json) -> String {
-    json_compact(&Json::obj(vec![
+    Json::obj(vec![
         ("jsonrpc", Json::s("2.0")),
         ("id", id_to_json(id)),
         ("result", result),
-    ]))
+    ])
+    .to_compact()
 }
 
 fn rpc_err(id: Option<&JsonVal>, code: i64, message: &str) -> String {
-    json_compact(&Json::obj(vec![
+    Json::obj(vec![
         ("jsonrpc", Json::s("2.0")),
         ("id", id_to_json(id)),
         (
@@ -646,15 +650,23 @@ fn rpc_err(id: Option<&JsonVal>, code: i64, message: &str) -> String {
                 ("message", Json::s(message)),
             ]),
         ),
-    ]))
+    ])
+    .to_compact()
 }
 
 pub fn run_mcp_stdio() -> i32 {
+    run_mcp_for(Brand::Aether)
+}
+
+pub fn run_mcp_for(brand: Brand) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    let mut server = McpServer::new();
+    let mut server = McpServer {
+        brand,
+        ..McpServer::new()
+    };
 
     loop {
         let mut line = String::new();

@@ -1,36 +1,33 @@
 #!/usr/bin/env bash
-# Aether (.ae) v1.0.0 Installer — Zero-Dependency Rust Full-Stack Compiler
+# Build the local Orkalio compiler and the compatible Toco and Aether commands.
 set -euo pipefail
 
-INSTALL_DIR="${AETHER_INSTALL_DIR:-$HOME/.aether/bin}"
-mkdir -p "$INSTALL_DIR"
-
+INSTALL_DIR="${ORKALIO_INSTALL_DIR:-${TOCO_INSTALL_DIR:-${AETHER_INSTALL_DIR:-$HOME/.orkalio/bin}}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-
-if [ -f "$SCRIPT_DIR/Cargo.toml" ]; then
-  echo "✦ Building Aether v1.0.0 release compiler (0 external Rust crates)..."
-  (cd "$SCRIPT_DIR" && cargo build --release --quiet)
-  cp "$SCRIPT_DIR/target/release/aether" "$INSTALL_DIR/aether"
-  chmod +x "$INSTALL_DIR/aether"
-else
+if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
   TMP_SRC="$(mktemp -d)"
   trap 'rm -rf "$TMP_SRC"' EXIT
-  echo "✦ Cloning Aether compiler..."
   git clone --depth 1 https://github.com/bujosa/aether.git "$TMP_SRC/aether"
-  (cd "$TMP_SRC/aether" && cargo build --release --quiet)
-  cp "$TMP_SRC/aether/target/release/aether" "$INSTALL_DIR/aether"
-  chmod +x "$INSTALL_DIR/aether"
+  SCRIPT_DIR="$TMP_SRC/aether"
 fi
 
-echo "✓ Installed Aether to $INSTALL_DIR/aether"
-"$INSTALL_DIR/aether" --version
-"$INSTALL_DIR/aether" doctor || true
+echo "Building Orkalio, Toco and Aether…"
+(cd "$SCRIPT_DIR" && cargo build --release --bins --quiet)
+BIN_DIR="$SCRIPT_DIR/target/release"
+if [ ! -x "$BIN_DIR/orkalio" ]; then
+  echo "Use the development checkout that includes Orkalio." >&2
+  exit 1
+fi
+mkdir -p "$INSTALL_DIR"
+for bin in orkalio toco aether; do
+  install -m 755 "$BIN_DIR/$bin" "$INSTALL_DIR/$bin"
+  "$INSTALL_DIR/$bin" --version
+done
+"$INSTALL_DIR/orkalio" doctor || true
 
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *)
-    echo ""
-    echo "Add Aether to your PATH:"
-    echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
-    ;;
+  *) printf '\nAdd the compiler directory to your PATH\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;;
 esac
+printf '\nCreate your first app\n  orkalio new hello\n  cd hello\n  orkalio dev\n'
+printf '\nHelp    orkalio help\nEspañol    orkalio help --es\n'

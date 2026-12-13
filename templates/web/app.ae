@@ -1,0 +1,83 @@
+// {{TITLE}} — A browser checklist with local storage.
+
+import "./styles.css"
+
+theme Tinta {
+  primary: "#55368A"
+  background: "#F8F6FC"
+  spacing: 20
+  radius: 16
+}
+
+fn progress(copy: Bool, links: Bool, preview: Bool) -> Int {
+  let mut total = 0
+  if copy { total += 1 }
+  if links { total += 1 }
+  if preview { total += 1 }
+  total
+}
+
+view Checklist() uses [ui, storage.local] {
+  state copy: Bool = storage.get("launch.copy") == "yes"
+  state links: Bool = storage.get("launch.links") == "yes"
+  state preview: Bool = storage.get("launch.preview") == "yes"
+  derived done = progress(copy, links, preview)
+
+  fn save() uses [storage.local] {
+    storage.set("launch.copy", if copy { "yes" } else { "no" })
+    storage.set("launch.links", if links { "yes" } else { "no" })
+    storage.set("launch.preview", if preview { "yes" } else { "no" })
+  }
+
+  fn reset() uses [storage.local] {
+    copy = false
+    links = false
+    preview = false
+    save()
+  }
+
+  render {
+    Page(title: "{{TITLE}}", theme: "Tinta", class: "checklist") {
+      Column(width: "md") {
+        Row(justify: "between", align: "center") {
+          Text("{{TITLE}}")
+          if done == 3 {
+            Badge("Ready to publish", tone: "success")
+          } else {
+            Badge("In progress", tone: "accent")
+          }
+        }
+        Heading("Launch checklist", class: "headline")
+        Card(padding: 20, radius: "lg", variant: "elevated") {
+          Column(gap: 18) {
+            ProgressBar(value: done, max: 3, label: "{done} of 3 complete")
+            Row(gap: 12, align: "center") {
+              Checkbox(checked: copy, label: "Proofread the page", on_change: (v) => { copy = v; save() })
+              Text("Proofread the page", strike: copy)
+            }
+            Row(gap: 12, align: "center") {
+              Checkbox(checked: links, label: "Check the links", on_change: (v) => { links = v; save() })
+              Text("Check the links", strike: links)
+            }
+            Row(gap: 12, align: "center") {
+              Checkbox(checked: preview, label: "Preview on a phone", on_change: (v) => { preview = v; save() })
+              Text("Preview on a phone", strike: preview)
+            }
+          }
+        }
+        Row(justify: "between", align: "center") {
+          Text("Saved in this browser", muted: true)
+          Button(label: "Reset checklist", variant: "secondary", disabled: done == 0, on_click: reset)
+        }
+      }
+    }
+  }
+}
+
+route "/" -> Checklist
+
+test "Checklist counts only completed tasks" {
+  assert progress(false, false, false) == 0
+  assert progress(true, false, true) == 2
+  assert progress(true, true, true) == 3
+}

@@ -1099,12 +1099,12 @@ test "R5 la fijación sobrevive a completar y reabrir" {
 }
 
 test "R6 combina estado categoría y búsqueda" {
-  Todos.create("a", "Enviar café", "Alta", "Trabajo")
-  Todos.create("b", "Comprar café", "Baja", "Personal")
-  Todos.create("c", "Pedir café", "Media", "Trabajo")
-  Todos.set_done("c", true)
-  Todos.create("d", "Archivar café", "Media", "Trabajo")
-  Todos.set_archived("d", true)
+  Todos.create("a", "Enviar café", "Alta", "Trabajo").unwrap()
+  Todos.create("b", "Comprar café", "Baja", "Personal").unwrap()
+  Todos.create("c", "Pedir café", "Media", "Trabajo").unwrap()
+  Todos.set_done("c", true).unwrap()
+  Todos.create("d", "Archivar café", "Media", "Trabajo").unwrap()
+  Todos.set_archived("d", true).unwrap()
   let items = Todos.list().unwrap()
   let pending = visible_todos(items, "Pendientes", "Trabajo", " CAFÉ ", "Más recientes")
   assert len(pending) == 1 && pending[0].id == "a"
@@ -1131,11 +1131,11 @@ test "R7 ordena grupos prioridad y empates sin mutar el origen" {
 }
 
 test "R8 el resumen excluye archivadas" {
-  Todos.create("a", "Pendiente", "Media", "Trabajo")
-  Todos.create("b", "Completada", "Media", "Trabajo")
-  Todos.set_done("b", true)
-  Todos.create("c", "Archivada", "Media", "Trabajo")
-  Todos.set_archived("c", true)
+  Todos.create("a", "Pendiente", "Media", "Trabajo").unwrap()
+  Todos.create("b", "Completada", "Media", "Trabajo").unwrap()
+  Todos.set_done("b", true).unwrap()
+  Todos.create("c", "Archivada", "Media", "Trabajo").unwrap()
+  Todos.set_archived("c", true).unwrap()
   let summary = summarize_todos(Todos.list().unwrap())
   assert summary.pending == 1 && summary.completed == 1 && summary.total == 2
   assert summarize_todos([]).total == 0
@@ -1143,8 +1143,8 @@ test "R8 el resumen excluye archivadas" {
 
 test "R9 restaurar conserva los datos originales" {
   let task = Todos.create("a", "Propuesta", "Alta", "Trabajo").unwrap()
-  Todos.set_pinned(task.id, true)
-  Todos.set_done(task.id, true)
+  Todos.set_pinned(task.id, true).unwrap()
+  Todos.set_done(task.id, true).unwrap()
   assert Todos.set_archived(task.id, true).unwrap().archived
   match Todos.edit(task.id, "Cambio", "Baja", "Personal") {
     Err(reason) => { assert reason == "Restaura la tarea para cambiarla." }

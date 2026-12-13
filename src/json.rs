@@ -25,6 +25,7 @@ pub enum Json {
     Null,
     Bool(bool),
     Num(i64),
+    Float(f64),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -65,6 +66,8 @@ impl Json {
             Json::Null => out.push_str("null"),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Json::Num(n) => out.push_str(&n.to_string()),
+            Json::Float(n) if n.is_finite() => out.push_str(&n.to_string()),
+            Json::Float(_) => out.push_str("null"),
             Json::Str(s) => out.push_str(&escape_str(s)),
             Json::Arr(items) => {
                 out.push('[');
@@ -96,6 +99,8 @@ impl Json {
             Json::Null => out.push_str("null"),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Json::Num(n) => out.push_str(&n.to_string()),
+            Json::Float(n) if n.is_finite() => out.push_str(&n.to_string()),
+            Json::Float(_) => out.push_str("null"),
             Json::Str(s) => out.push_str(&escape_str(s)),
             Json::Arr(items) => {
                 if items.is_empty() {

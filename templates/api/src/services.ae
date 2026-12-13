@@ -1,23 +1,60 @@
 import "./models.ae"
 
 service Items {
-  fn list() -> Result<List<Item>, String> uses [db.read, net] {
+  @get "/api/items"
+  fn list() -> Result<List<Item>, String> uses [db.read] {
     ok(db.all("Item"))
   }
 
+  @get "/api/items/:id"
+  fn by_id(id: String) -> Result<Item, String> uses [db.read] {
+    db.find("Item", id).ok_or("Item not found")
+  }
+
+  @post "/api/items"
   fn create(name: String) -> Result<Item, String>
-    uses [db.write, net]
+    uses [db.write]
     requires len(name.trim()) > 0
   {
     let item = Item(id: "item-{uid()}", name: name.trim(), created_at: now())
     db.insert("Item", item)
     ok(item)
   }
+
+  @patch "/api/items/:id"
+  fn rename(id: String, name: String) -> Result<Item, String>
+    uses [db.read, db.write]
+    requires len(name.trim()) > 0
+  {
+    let item = db.find("Item", id).ok_or("Item not found")?
+    let changed = item.with(name: name.trim())
+    db.update("Item", id, changed)
+    ok(changed)
+  }
+
+  @delete "/api/items/:id"
+  fn remove(id: String) -> Result<Bool, String> uses [db.write] {
+    if !db.delete("Item", id) { return err("Item not found") }
+    ok(true)
+  }
 }
 
-test "Items API creates and lists items" {
-  assert Items.create(" ").is_err()
-  let created = Items.create("Widget").unwrap()
-  assert created.name == "Widget"
+test "Create, read, rename and remove an item" {
+  let item = Items.create("  Notebook  ").unwrap()
+  assert Items.by_id(item.id).unwrap().name == "Notebook"
   assert len(Items.list().unwrap()) == 1
+  assert Items.rename(item.id, "Journal").unwrap().name == "Journal"
+  assert Items.by_id(item.id).unwrap().name == "Journal"
+  assert Items.remove(item.id).unwrap()
+  assert Items.by_id(item.id).is_err()
+  assert Items.list().unwrap().is_empty()
+}
+
+test "Reject blank names and unknown IDs" {
+  assert Items.create(" ").is_err()
+  let item = Items.create("Pen").unwrap()
+  assert Items.rename(item.id, "  ").is_err()
+  assert Items.by_id(item.id).unwrap().name == "Pen"
+  assert Items.rename("missing", "Pencil").is_err()
+  assert Items.remove("missing").is_err()
 }

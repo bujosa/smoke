@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use aether::codegen::{build_program_with_options, BuildOptions, BuildTarget};
@@ -11,7 +10,11 @@ fn js_runtime() -> String {
             return rt;
         }
     }
-    if Command::new("bun").arg("--version").output().map_or(false, |o| o.status.success()) {
+    if Command::new("bun")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
         "bun".to_string()
     } else {
         "node".to_string()
@@ -28,6 +31,9 @@ impl LiveWsServer {
         let mut child = Command::new(js_runtime())
             .arg(server_mjs)
             .env("PORT", "0")
+            // Bind to loopback so the OS never hands out a port that another local
+            // program already holds on 127.0.0.1, where the requests below connect.
+            .env("ORKALIO_HOST", "127.0.0.1")
             .env("AETHER_DB_MEMORY", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -124,7 +130,11 @@ route "/" -> OptimisticDemo
         .arg(dir.join("web/app.js"))
         .output()
         .unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     // 2. Execute live JS rollback simulation verifying Err restores pre-mutation state & Ok commits!
     let sim = Command::new(js_runtime())
@@ -227,7 +237,8 @@ route "/" -> ChatRoom
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 
     // Context snapshot surfaces `on_channel:[lobby]`
-    let ctx_md = aether::context::build_context_markdown(&res.program, &res.files, &res.diagnostics);
+    let ctx_md =
+        aether::context::build_context_markdown(&res.program, &res.files, &res.diagnostics);
     assert!(ctx_md.contains("on_channel:[lobby]"), "{}", ctx_md);
 
     let dir = std::env::temp_dir().join(format!("aether_v100_ws_{}", std::process::id()));
@@ -245,7 +256,14 @@ route "/" -> ChatRoom
     let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
     let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
     assert!(web_js.contains("__ae_subscribeChannel(\"lobby\""));
-    assert!(mob_tsx.contains("/_aether/ws?channel="));
+    let (module, root) = mob_tsx
+        .split_once("export default function ChatRoom()")
+        .unwrap();
+    assert!(!module.contains("useEffect("), "Hook outside ChatRoom");
+    assert_eq!(root.matches("/_aether/ws?channel=").count(), 1);
+    assert!(
+        root.find("const state = stateRef.current").unwrap() < root.find("const __wsUrl").unwrap()
+    );
 
     // Start live server (runs under Bun or Node 24 depending on AETHER_TEST_RUNTIME!)
     let srv = LiveWsServer::start(&dir.join("server/server.mjs"));
@@ -350,8 +368,7 @@ service Notes {
     let res = aether::analyze("edge_api.ae", src);
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 
-    let dir = PathBuf::from(std::env::temp_dir())
-        .join(format!("aether_v100_edge_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("aether_v100_edge_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let artifacts = build_program_with_options(
         &res.program,
@@ -361,8 +378,12 @@ service Notes {
         BuildOptions { minify: true },
     )
     .unwrap();
-    assert!(artifacts.iter().any(|a| a.path.ends_with("edge/worker.mjs")));
-    assert!(artifacts.iter().any(|a| a.path.ends_with("edge/wrangler.toml")));
+    assert!(artifacts
+        .iter()
+        .any(|a| a.path.ends_with("edge/worker.mjs")));
+    assert!(artifacts
+        .iter()
+        .any(|a| a.path.ends_with("edge/wrangler.toml")));
 
     let worker_path = dir.join("edge/worker.mjs");
     let worker_src = fs::read_to_string(&worker_path).unwrap();
@@ -373,8 +394,16 @@ service Notes {
     assert!(worker_src.contains("export default"));
 
     // Verify syntax + execute `worker.fetch(new Request(...))` directly!
-    let chk = Command::new("node").arg("--check").arg(&worker_path).output().unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    let chk = Command::new("node")
+        .arg("--check")
+        .arg(&worker_path)
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     let driver = format!(
         r#"

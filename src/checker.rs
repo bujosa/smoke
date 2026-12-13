@@ -9,37 +9,180 @@ pub(crate) const BUILTIN_TYPES: &[&str] = &[
     "String", "Int", "Float", "Bool", "Void", "List", "Option", "Result", "Map", "Id", "Action",
 ];
 
-const UI_COMPONENTS: &[(&str, &[&str])] = &[
-    ("Page", &["title", "theme", "key"]),
-    ("Column", &["gap", "padding", "width", "grow", "radius", "tone", "hide_on", "key"]),
-    ("Grid", &["columns", "gap", "padding", "width", "hide_on", "key"]),
-    ("Split", &["gap", "padding", "width", "hide_on", "key"]),
-    ("Image", &["src", "alt", "height", "on_click", "key"]),
-    ("Price", &["cents", "size", "key"]),
-    ("SpecRow", &["label", "value", "key"]),
-    ("Splash", &["title", "subtitle", "badge", "visible", "key"]),
-    ("Modal", &["open", "title", "subtitle", "on_close", "key"]),
-    ("Row", &["gap", "align", "justify", "compact", "width", "grow", "radius", "tone", "hide_on", "key"]),
-    ("Card", &["padding", "variant", "width", "grow", "radius", "tone", "hide_on", "key"]),
-    ("Heading", &["text", "key"]),
-    ("Subheading", &["text", "key"]),
-    ("Text", &["text", "strike", "muted", "key"]),
-    ("Badge", &["text", "tone", "control_id", "key"]),
-    ("Stat", &["label", "value", "tone", "key"]),
-    ("ProgressBar", &["value", "max", "label", "key"]),
-    ("Banner", &["text", "tone", "key"]),
-    ("EmptyState", &["title", "subtitle", "key"]),
-    ("Divider", &["key"]),
+/// Built-in UI tags and the property names accepted by the checker.
+pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
+    ("Page", &["title", "theme", "class", "key"]),
+    (
+        "Column",
+        &[
+            "gap", "padding", "width", "grow", "radius", "tone", "hide_on", "class", "key",
+        ],
+    ),
+    (
+        "Grid",
+        &[
+            "columns", "gap", "padding", "width", "hide_on", "class", "key",
+        ],
+    ),
+    (
+        "Split",
+        &["gap", "padding", "width", "hide_on", "class", "key"],
+    ),
+    (
+        "Motion",
+        &[
+            "effect", "duration", "delay", "amount", "paused", "class", "key",
+        ],
+    ),
+    (
+        "Solid",
+        &[
+            "kind",
+            "speed",
+            "particles",
+            "paused",
+            "alt",
+            "class",
+            "key",
+        ],
+    ),
+    (
+        "Landscape",
+        &[
+            "sky",
+            "terrain",
+            "wind",
+            "intensity",
+            "speed",
+            "time",
+            "seed",
+            "village",
+            "paused",
+            "alt",
+            "class",
+            "key",
+        ],
+    ),
+    (
+        "Canvas",
+        &[
+            "width",
+            "height",
+            "duration",
+            "fps",
+            "time",
+            "paused",
+            "background",
+            "alt",
+            "class",
+            "key",
+        ],
+    ),
+    (
+        "Circle",
+        &[
+            "x", "y", "radius", "fill", "end", "stroke", "weight", "opacity",
+        ],
+    ),
+    (
+        "Rect",
+        &[
+            "x", "y", "width", "height", "fill", "end", "stroke", "weight", "opacity",
+        ],
+    ),
+    (
+        "Line",
+        &["x1", "y1", "x2", "y2", "stroke", "weight", "opacity"],
+    ),
+    (
+        "Particles",
+        &[
+            "kind", "count", "seed", "wind", "gravity", "speed", "size", "color", "opacity",
+        ],
+    ),
+    (
+        "Shader",
+        &["kind", "field", "color", "accent", "speed", "intensity"],
+    ),
+    ("Scene", &["width", "height", "alt", "class", "key"]),
+    (
+        "Shape",
+        &[
+            "path", "fill", "end", "opacity", "stroke", "weight", "class", "key",
+        ],
+    ),
+    (
+        "Image",
+        &["src", "alt", "height", "on_click", "class", "key"],
+    ),
+    ("Price", &["cents", "size", "class", "key"]),
+    ("SpecRow", &["label", "value", "class", "key"]),
+    (
+        "Splash",
+        &["title", "subtitle", "badge", "visible", "class", "key"],
+    ),
+    (
+        "Modal",
+        &["open", "title", "subtitle", "on_close", "class", "key"],
+    ),
+    (
+        "Row",
+        &[
+            "gap", "align", "justify", "compact", "width", "grow", "radius", "tone", "hide_on",
+            "class", "key",
+        ],
+    ),
+    (
+        "Card",
+        &[
+            "padding", "variant", "width", "grow", "radius", "tone", "hide_on", "class", "key",
+        ],
+    ),
+    ("Heading", &["text", "control_id", "class", "key"]),
+    ("Subheading", &["text", "class", "key"]),
+    ("Text", &["text", "strike", "muted", "class", "key"]),
+    ("Badge", &["text", "tone", "control_id", "class", "key"]),
+    ("Stat", &["label", "value", "tone", "class", "key"]),
+    ("ProgressBar", &["value", "max", "label", "class", "key"]),
+    ("Banner", &["text", "tone", "class", "key"]),
+    ("EmptyState", &["title", "subtitle", "class", "key"]),
+    ("Divider", &["class", "key"]),
     ("Slot", &["key"]),
-    ("Link", &["to", "label", "variant", "control_id", "key"]),
-    ("Spinner", &["label", "size", "key"]),
-    ("Tabs", &["items", "active", "on_change", "control_id", "key"]),
-    ("Avatar", &["name", "src", "size", "tone", "key"]),
-    ("Table", &["columns", "rows", "empty_text", "key"]),
-    ("CodeBlock", &["code", "lang", "title", "copyable", "key"]),
-    ("FileUpload", &["label", "accept", "disabled", "control_id", "on_upload", "key"]),
-    ("Chart", &["kind", "title", "labels", "values", "tone", "height", "key"]),
-    ("Accordion", &["title", "open", "key"]),
+    (
+        "Link",
+        &["to", "label", "variant", "control_id", "class", "key"],
+    ),
+    ("Spinner", &["label", "size", "class", "key"]),
+    (
+        "Tabs",
+        &["items", "active", "on_change", "control_id", "class", "key"],
+    ),
+    ("Avatar", &["name", "src", "size", "tone", "class", "key"]),
+    ("Table", &["columns", "rows", "empty_text", "class", "key"]),
+    (
+        "CodeBlock",
+        &["code", "lang", "title", "copyable", "class", "key"],
+    ),
+    (
+        "FileUpload",
+        &[
+            "label",
+            "accept",
+            "disabled",
+            "control_id",
+            "on_upload",
+            "on_error",
+            "class",
+            "key",
+        ],
+    ),
+    (
+        "Chart",
+        &[
+            "kind", "title", "labels", "values", "tone", "height", "class", "key",
+        ],
+    ),
+    ("Accordion", &["title", "open", "class", "key"]),
     (
         "Textarea",
         &[
@@ -52,6 +195,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "max_length",
             "on_submit",
             "on_cancel",
+            "class",
             "key",
         ],
     ),
@@ -67,6 +211,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "grow",
             "on_submit",
             "on_cancel",
+            "class",
             "key",
         ],
     ),
@@ -79,6 +224,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "disabled",
             "control_id",
             "on_cancel",
+            "class",
             "key",
         ],
     ),
@@ -92,7 +238,10 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "disabled",
             "control_id",
             "on_click",
+            "on_long_press",
+            "accessibility_label",
             "on_cancel",
+            "class",
             "key",
         ],
     ),
@@ -104,6 +253,7 @@ const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "disabled",
             "control_id",
             "on_change",
+            "class",
             "key",
         ],
     ),
@@ -136,19 +286,50 @@ const KNOWN_EFFECTS: &[&str] = &[
 
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
     "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
-    "floor", "ceil", "round", "min", "max", "abs",
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "rand", "log", "storage", "json", "http", "realtime", "ai", "queue", "email", "crypto",
+    "floor", "ceil", "round", "min", "max", "abs", "db", "ui", "net", "fs", "env", "device",
+    "auth", "time", "parallel", "rand", "log", "storage", "json", "http", "realtime", "ai",
+    "queue", "email", "crypto", "math", "physics",
 ];
 
-const AI_COMPLETE_OPTIONS: &[&str] = &["system", "model", "temperature", "max_tokens", "timeout_ms"];
-const AI_STREAM_OPTIONS: &[&str] = &["channel", "on_token", "system", "model", "temperature", "max_tokens", "timeout_ms"];
+/// Built-in names that are only ever followed by a dot, as in `db.all("Task")`.
+const BUILTIN_MODULES: &[&str] = &[
+    "db", "ui", "net", "fs", "env", "device", "auth", "time", "parallel", "rand", "log", "storage",
+    "json", "http", "realtime", "ai", "queue", "email", "crypto", "math", "physics",
+];
+
+const AI_COMPLETE_OPTIONS: &[&str] =
+    &["system", "model", "temperature", "max_tokens", "timeout_ms"];
+const AI_STREAM_OPTIONS: &[&str] = &[
+    "channel",
+    "on_token",
+    "system",
+    "model",
+    "temperature",
+    "max_tokens",
+    "timeout_ms",
+];
 const AI_EMBED_OPTIONS: &[&str] = &["model", "timeout_ms"];
 const EMAIL_SEND_OPTIONS: &[&str] = &["to", "subject", "body", "from", "html"];
 
 /// Known `db.*` methods (anything else is rejected with `E0114`).
 pub const DB_METHODS: &[&str] = &[
-    "all", "find", "exists", "where", "first", "count", "search", "children", "parent", "insert", "upsert", "update", "patch",
-    "delete", "delete_where", "transaction", "reset",
+    "all",
+    "find",
+    "exists",
+    "where",
+    "first",
+    "count",
+    "search",
+    "children",
+    "parent",
+    "insert",
+    "upsert",
+    "update",
+    "patch",
+    "delete",
+    "delete_where",
+    "transaction",
+    "reset",
 ];
 
 const NET_OPTIONS: &[&str] = &["timeout_ms", "headers", "auth", "content_type"];
@@ -157,6 +338,10 @@ const NET_OPTIONS: &[&str] = &["timeout_ms", "headers", "auth", "content_type"];
 enum LambdaKind {
     /// UI event handler (`on_click: () => ...`): may contain awaited calls.
     Handler,
+    /// Scoped parallel callbacks may await. The scheduler owns their Result boundary.
+    Task,
+    /// A non-escaping lambda with known, awaited call sites.
+    Local,
     /// Any other lambda (`.map`, `.filter`, callbacks...): must stay synchronous.
     Plain,
     /// `db.transaction(() => { ... })` callback: synchronous, `?` bails to the transaction.
@@ -166,7 +351,7 @@ enum LambdaKind {
 /// Custom capability declared for `extern fn` host modules: `server.*`, `client.*`, `shared.*`.
 pub fn is_custom_effect(eff: &str) -> bool {
     ["server.", "client.", "shared."].iter().any(|prefix| {
-        eff.strip_prefix(prefix).map_or(false, |rest| {
+        eff.strip_prefix(prefix).is_some_and(|rest| {
             !rest.is_empty()
                 && rest
                     .chars()
@@ -249,28 +434,101 @@ fn is_scalar_filter_type(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>) -> bo
         "String" | "Id" | "Int" | "Float" | "Bool" => true,
         name => enums
             .get(name)
-            .map_or(false, |e| e.variants.iter().all(|v| v.payload.is_none())),
+            .is_some_and(|e| e.variants.iter().all(|v| v.payload.is_none())),
     }
 }
 
 const JS_RESERVED_WORDS: &[&str] = &[
-    "break", "case", "catch", "class", "continue", "debugger", "default", "delete", "do",
-    "export", "extends", "finally", "import", "instanceof", "new", "super", "switch", "this",
-    "throw", "try", "typeof", "void", "while", "with", "yield", "implements", "interface",
-    "package", "private", "protected", "public", "static", "arguments", "eval",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "export",
+    "extends",
+    "finally",
+    "import",
+    "instanceof",
+    "new",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "try",
+    "typeof",
+    "void",
+    "while",
+    "with",
+    "yield",
+    "implements",
+    "interface",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "static",
+    "arguments",
+    "eval",
 ];
 
 /// Host globals the generated runtime relies on. A top-level Aether declaration compiles to a
 /// module-scope JS binding of the same name, so `service Math` or `fn process()` would shadow
 /// the global for the whole runtime (`Math.max is not a function`, `process.env` undefined).
-const JS_HOST_GLOBALS: &[&str] = &[
-    "Math", "JSON", "Object", "Array", "Number", "String", "Boolean", "Date", "Error",
-    "TypeError", "Promise", "Symbol", "Map", "Set", "WeakMap", "RegExp", "Reflect", "Proxy",
-    "BigInt", "Infinity", "NaN", "undefined", "globalThis", "console", "process", "crypto",
-    "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask",
-    "structuredClone", "AbortController", "URL", "URLSearchParams", "Buffer", "Bun",
-    "TextEncoder", "TextDecoder", "document", "window", "navigator", "localStorage",
-    "location", "history", "React", "require", "module", "exports",
+pub(crate) const JS_HOST_GLOBALS: &[&str] = &[
+    "Math",
+    "JSON",
+    "Object",
+    "Array",
+    "Number",
+    "String",
+    "Boolean",
+    "Date",
+    "Error",
+    "TypeError",
+    "Promise",
+    "Symbol",
+    "Map",
+    "Set",
+    "WeakMap",
+    "RegExp",
+    "Reflect",
+    "Proxy",
+    "BigInt",
+    "Infinity",
+    "NaN",
+    "undefined",
+    "globalThis",
+    "console",
+    "process",
+    "crypto",
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "queueMicrotask",
+    "structuredClone",
+    "AbortController",
+    "URL",
+    "URLSearchParams",
+    "Buffer",
+    "Bun",
+    "TextEncoder",
+    "TextDecoder",
+    "document",
+    "window",
+    "navigator",
+    "localStorage",
+    "location",
+    "history",
+    "React",
+    "require",
+    "module",
+    "exports",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,7 +570,9 @@ pub fn extern_path_is_safe(path: &str) -> bool {
     if rest.is_empty() || rest.starts_with('/') {
         return false;
     }
-    !rest.split('/').any(|seg| seg == ".." || seg.is_empty() || seg == ".")
+    !rest
+        .split('/')
+        .any(|seg| seg == ".." || seg.is_empty() || seg == ".")
 }
 
 pub fn effect_satisfied(declared: &[String], needed: &str) -> bool {
@@ -383,8 +643,62 @@ pub struct CheckResult {
 }
 
 pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
+    check_with_callbacks(program, source, &program.callback_aliases)
+}
+
+pub(crate) fn check_with_callbacks(
+    program: &Program,
+    source: &SourceFile,
+    callback_aliases: &HashMap<Span, String>,
+) -> CheckResult {
+    CheckResult {
+        diagnostics: run_checker(program, source, callback_aliases).diagnostics,
+    }
+}
+
+/// Effects the program entry point performs without declaring them. The entry
+/// has no callers, so the compiler adds them to its signature instead of
+/// asking for a `uses [...]` clause.
+pub(crate) fn undeclared_entry_effects(
+    program: &Program,
+    source: &SourceFile,
+) -> Vec<(String, Span)> {
+    if crate::codegen::console::entry(program).is_none() {
+        return Vec::new();
+    }
+    run_checker(program, source, &program.callback_aliases).entry_missing
+}
+
+fn run_checker<'a>(
+    program: &'a Program,
+    source: &'a SourceFile,
+    callback_aliases: &'a HashMap<Span, String>,
+) -> Checker<'a> {
+    let mut themes: Vec<String> = crate::theme::BUILTINS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut diagnostics = Vec::new();
+    for theme in &program.themes {
+        if themes.contains(&theme.name) {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0052",
+                    "theme",
+                    format!("Theme '{}' is already defined", theme.name),
+                    theme.span,
+                )
+                .with_hint("Choose a unique name across the application and built-in themes."),
+            );
+        } else {
+            themes.push(theme.name.clone());
+        }
+    }
     let mut checker = Checker {
         source,
+        callback_aliases,
+        indirect_callbacks: &program.indirect_callbacks,
+        themes,
         models: HashMap::new(),
         enums: HashMap::new(),
         services: HashMap::new(),
@@ -395,6 +709,8 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
         sync_only_context: None,
         view_renders: HashMap::new(),
         current_fn_ret: None,
+        current_fn_span: None,
+        type_params: HashSet::new(),
         in_lambda: false,
         iife_depth: 0,
         async_info: EmitCtx::from_program(program),
@@ -404,16 +720,45 @@ pub fn check(program: &Program, source: &SourceFile) -> CheckResult {
         tx_depth: 0,
         loop_depth: 0,
         seen_http_routes: HashSet::new(),
-        diagnostics: Vec::new(),
+        worker_topics: HashMap::new(),
+        consts: HashSet::new(),
+        heads: HashSet::new(),
+        script_locals: program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn(f) if f.is_script() => Some(f),
+                _ => None,
+            })
+            .flat_map(|f| &f.body.stmts)
+            .filter_map(|stmt| match stmt {
+                Stmt::Let { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect(),
+        script_stmts: program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn(f) if f.is_script() => Some(f),
+                _ => None,
+            })
+            .flat_map(|f| &f.body.stmts)
+            .map(crate::constants::stmt_span)
+            .collect(),
+        entry_span: crate::codegen::console::entry(program).map(|f| f.name_span),
+        entry_missing: Vec::new(),
+        diagnostics,
     };
     checker.run(program);
-    CheckResult {
-        diagnostics: checker.diagnostics,
-    }
+    checker
 }
 
 struct Checker<'a> {
     source: &'a SourceFile,
+    callback_aliases: &'a HashMap<Span, String>,
+    indirect_callbacks: &'a HashMap<Span, String>,
+    themes: Vec<String>,
     models: HashMap<String, ModelDecl>,
     enums: HashMap<String, EnumDecl>,
     services: HashMap<String, ServiceDecl>,
@@ -424,6 +769,9 @@ struct Checker<'a> {
     sync_only_context: Option<&'static str>,
     view_renders: HashMap<String, Vec<(String, Span)>>,
     current_fn_ret: Option<String>,
+    /// Name position of the function being checked.
+    current_fn_span: Option<Span>,
+    type_params: HashSet<String>,
     in_lambda: bool,
     iife_depth: usize,
     /// Call-graph async inference shared with the code generators.
@@ -435,6 +783,18 @@ struct Checker<'a> {
     tx_depth: usize,
     loop_depth: usize,
     seen_http_routes: HashSet<(String, String)>,
+    worker_topics: HashMap<String, String>,
+    /// Top-level `let` constants, visible in every function and file.
+    consts: HashSet<String>,
+    /// Names bound by top-level `let` statements of a script.
+    script_locals: HashSet<String>,
+    /// Names written before a dot or a call, such as `db` in `db.all(...)`.
+    heads: HashSet<Span>,
+    /// Where each top-level statement of a script is written.
+    script_stmts: Vec<Span>,
+    /// Name span of the console entry point, when the program has one.
+    entry_span: Option<Span>,
+    entry_missing: Vec<(String, Span)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -486,7 +846,11 @@ impl<'a> Checker<'a> {
                 }
                 Item::View(v) => {
                     self.check_top_level_name("View", &v.name, v.name_span);
-                    if self.views.insert(v.name.clone(), v.clone()).is_some() {
+                    if self
+                        .views
+                        .insert(v.name.clone(), v.as_ref().clone())
+                        .is_some()
+                    {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
                             "semantic",
@@ -497,7 +861,11 @@ impl<'a> Checker<'a> {
                 }
                 Item::Fn(f) => {
                     self.check_top_level_name("Function", &f.name, f.name_span);
-                    if self.functions.insert(f.name.clone(), f.clone()).is_some() {
+                    if self
+                        .functions
+                        .insert(f.name.clone(), f.as_ref().clone())
+                        .is_some()
+                    {
                         self.diagnostics.push(Diagnostic::error(
                             "E0100",
                             "semantic",
@@ -506,10 +874,55 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 }
+                Item::Const(c) => {
+                    self.check_top_level_name("Variable", &c.name, c.name_span);
+                    if !self.consts.insert(c.name.clone()) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0100",
+                                "semantic",
+                                format!("Variable '{}' is already declared", c.name),
+                                c.name_span,
+                            )
+                            .with_hint(format!(
+                                "A top-level 'let' with a fixed value is shared by every file. Rename one '{}'.",
+                                c.name
+                            )),
+                        );
+                    }
+                }
                 Item::Import(_) | Item::Route(_) | Item::Test(_) => {}
             }
         }
+        // A constant lives in the same namespace as the other declarations.
+        for item in &program.items {
+            let Item::Const(c) = item else { continue };
+            let kind = if self.functions.contains_key(&c.name) {
+                "function"
+            } else if self.models.contains_key(&c.name) {
+                "model"
+            } else if self.enums.contains_key(&c.name) {
+                "enum"
+            } else if self.services.contains_key(&c.name) {
+                "service"
+            } else if self.views.contains_key(&c.name) {
+                "view"
+            } else {
+                continue;
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0100",
+                    "semantic",
+                    format!("'{}' is both a top-level variable and a {kind}", c.name),
+                    c.name_span,
+                )
+                .with_hint(format!("Rename the variable or the {kind}.")),
+            );
+        }
 
+        // The compact page owns the same route namespace as explicit views.
+        let mut routes = HashSet::new();
         // Pass 2: Validate every item
         for item in &program.items {
             match item {
@@ -518,8 +931,33 @@ impl<'a> Checker<'a> {
                 Item::Enum(e) => self.check_enum(e),
                 Item::Service(s) => self.check_service(s),
                 Item::View(v) => self.check_view(v),
-                Item::Route(r) => self.check_route(r),
+                Item::Route(r) => {
+                    if !routes.insert(normalize_route_path(&r.path)) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0051",
+                            "semantic",
+                            format!(
+                                "Duplicate route '{}'. Parameter names and trailing slashes do not distinguish views.",
+                                r.path
+                            ),
+                            r.span,
+                        ));
+                    }
+                    self.check_route(r);
+                }
                 Item::Fn(f) => self.check_fn(f, ContextKind::SharedFn, None, &HashSet::new()),
+                Item::Const(c) => {
+                    if let Some(t) = &c.ty {
+                        self.check_type(t);
+                    }
+                    self.check_expr(
+                        &c.value,
+                        &HashSet::new(),
+                        ContextKind::SharedFn,
+                        &HashSet::new(),
+                        &mut BTreeMap::new(),
+                    );
+                }
                 Item::Test(t) => self.check_test(t),
             }
         }
@@ -562,7 +1000,7 @@ impl<'a> Checker<'a> {
                             eff.span,
                         )
                         .with_hint(format!(
-                            "Only grant '{}' in aether.json \"permissions\" if you trust package '{}' with that capability.",
+                            "Only grant '{}' in the project manifest \"permissions\" if you trust package '{}' with that capability.",
                             eff.name, origin.name
                         )),
                     );
@@ -621,6 +1059,27 @@ impl<'a> Checker<'a> {
     /// global used by the generated runtime.
     fn check_top_level_name(&mut self, kind: &str, name: &str, span: Span) {
         self.check_not_reserved(name, span);
+        if BUILTIN_GLOBALS.contains(&name) && !JS_HOST_GLOBALS.contains(&name) {
+            let suffix = if crate::numeric::NAMESPACES.contains(&name) {
+                " namespace"
+            } else {
+                ""
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0036",
+                    "syntax",
+                    format!(
+                        "{kind} name '{name}' is taken by the built-in '{name}'{suffix} and cannot be used as a top-level name"
+                    ),
+                    span,
+                )
+                .with_hint(format!(
+                    "Rename '{name}' (for example '{name}_{}') to avoid a duplicate declaration in the generated module.",
+                    if kind == "Variable" { "value" } else { "fn" }
+                )),
+            );
+        }
         if JS_HOST_GLOBALS.contains(&name) {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -635,7 +1094,7 @@ impl<'a> Checker<'a> {
                 .with_hint(format!(
                     "Rename '{}' (for example '{}') so generated code can still reach the host '{}'.",
                     name,
-                    if name.chars().next().map_or(false, |c| c.is_uppercase()) {
+                    if name.chars().next().is_some_and(|c| c.is_uppercase()) {
                         format!("App{}", name)
                     } else {
                         format!("{}_fn", name)
@@ -696,6 +1155,46 @@ impl<'a> Checker<'a> {
     }
 
     fn check_type(&mut self, ty: &TypeExpr) {
+        if ty.name == "$Channel" {
+            if ty.args.len() != 1 {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0101",
+                    "type",
+                    "A channel requires one message type, e.g. channel<String>(2)",
+                    ty.span,
+                ));
+            }
+            for arg in &ty.args {
+                self.check_type(arg);
+            }
+            return;
+        }
+        if self.type_params.contains(&ty.name) {
+            if !ty.args.is_empty() {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0101",
+                    "type",
+                    format!("Type parameter '{}' takes no type arguments", ty.name),
+                    ty.span,
+                ));
+            }
+            return;
+        }
+        if let Some(model) = self.models.get(&ty.name) {
+            if model.type_params.len() != ty.args.len() {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0101",
+                    "type",
+                    format!(
+                        "Model '{}' expects {} type arguments, got {}",
+                        ty.name,
+                        model.type_params.len(),
+                        ty.args.len()
+                    ),
+                    ty.span,
+                ));
+            }
+        }
         let valid = BUILTIN_TYPES.contains(&ty.name.as_str())
             || self.models.contains_key(&ty.name)
             || self.enums.contains_key(&ty.name);
@@ -737,7 +1236,68 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn enter_generics(
+        &mut self,
+        owner: &str,
+        params: &[TypeParam],
+        inputs: &[&TypeExpr],
+    ) -> HashSet<String> {
+        fn mentions(ty: &TypeExpr, param: &str) -> bool {
+            ty.name == param || ty.args.iter().any(|a| mentions(a, param))
+        }
+        let outer_types = std::mem::take(&mut self.type_params);
+        for param in params {
+            let (name, span) = (&param.name, &param.span);
+            if BUILTIN_TYPES.contains(&name.as_str())
+                || self.models.contains_key(name)
+                || self.enums.contains_key(name)
+                || !self.type_params.insert(name.clone())
+            {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0100",
+                    "type",
+                    format!("Type name '{}' is already in use", name),
+                    *span,
+                ));
+            } else if !inputs.iter().any(|ty| mentions(ty, name)) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        "type",
+                        format!("Cannot infer '{}' from the parameters of '{}'", name, owner),
+                        *span,
+                    )
+                    .with_hint("Use this type in an input field or parameter."),
+                );
+            }
+        }
+        outer_types
+    }
+
     fn check_model(&mut self, model: &ModelDecl) {
+        let outer_types = self.enter_generics(
+            &model.name,
+            &model.type_params,
+            &model.fields.iter().map(|f| &f.ty).collect::<Vec<_>>(),
+        );
+        // The SQLite runtime registers every persistent model, even without db.* calls.
+        if model.has_db_id() {
+            if let Some(f) = model
+                .fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case("_seq"))
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0116",
+                        "type",
+                        format!("Model '{}' declares reserved field '_seq' (used internally for insertion order)", model.name),
+                        f.name_span,
+                    )
+                    .with_hint("Rename the field (for example 'position')."),
+                );
+            }
+        }
         let mut seen = HashSet::new();
         for field in &model.fields {
             self.check_not_reserved(&field.name, field.name_span);
@@ -786,15 +1346,16 @@ impl<'a> Checker<'a> {
                                 .with_hint(format!("Did you mean model '{}'?", best))
                                 .with_fix(format!("Replace with '{}'", best), fk.target_span, best);
                         } else {
-                            diag = diag.with_hint("Referenced model in '@ref(Model)' must be declared as a 'model'.");
+                            diag = diag.with_hint(
+                                "Referenced model in '@ref(Model)' must be declared as a 'model'.",
+                            );
                         }
                         self.diagnostics.push(diag);
                     }
                     Some(target) => {
-                        let target_has_id = target
-                            .fields
-                            .iter()
-                            .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"));
+                        let target_has_id = target.fields.iter().any(|f| {
+                            f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id")
+                        });
                         if !target_has_id {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -858,7 +1419,13 @@ impl<'a> Checker<'a> {
                 let prev_realm = self.client_realm;
                 self.sync_only_context = Some("model constraint");
                 self.client_realm = true;
-                self.check_expr(c, &scope, ContextKind::SharedFn, &HashSet::new(), &mut effects);
+                self.check_expr(
+                    c,
+                    &scope,
+                    ContextKind::SharedFn,
+                    &HashSet::new(),
+                    &mut effects,
+                );
                 self.sync_only_context = prev_sync;
                 self.client_realm = prev_realm;
             }
@@ -879,9 +1446,18 @@ impl<'a> Checker<'a> {
                 self.client_realm = prev_realm;
             }
         }
+        self.type_params = outer_types;
     }
 
     fn check_route(&mut self, route: &RouteDecl) {
+        if let Some(reason) = invalid_route(&route.path) {
+            self.diagnostics.push(
+                Diagnostic::error("E0132", "component", reason, route.span).with_hint(
+                    r#"Use a path such as "/items/:id" and declare id: String in the view."#,
+                ),
+            );
+            return;
+        }
         if let Some(view) = self.views.get(&route.view_name).cloned() {
             let route_params = route_param_names(&route.path);
             for param in &view.params {
@@ -944,7 +1520,10 @@ impl<'a> Checker<'a> {
             let mut diag = Diagnostic::error(
                 "E0104",
                 "semantic",
-                format!("Route '{}' targets unknown view '{}'", route.path, route.view_name),
+                format!(
+                    "Route '{}' targets unknown view '{}'",
+                    route.path, route.view_name
+                ),
                 route.view_span,
             );
             if let Some(best) = closest_match(&route.view_name, &candidates) {
@@ -971,10 +1550,16 @@ impl<'a> Checker<'a> {
                 ));
             }
             self.client_realm = false;
-            self.check_fn(method, ContextKind::ServiceMethod, Some(&service.name), &HashSet::new());
+            self.check_fn(
+                method,
+                ContextKind::ServiceMethod,
+                Some(&service.name),
+                &HashSet::new(),
+            );
             if let Some(route) = &method.http_route {
                 self.check_http_route_attr(service, method, route);
             }
+            self.check_worker(service, method);
             if let Some(sched) = &method.schedule {
                 self.check_schedule_attr(service, method, sched);
             }
@@ -984,10 +1569,15 @@ impl<'a> Checker<'a> {
                         Diagnostic::error(
                             "E0139",
                             "policy",
-                            format!("@rate_limit must be a positive requests-per-minute value, got {}", rpm),
+                            format!(
+                                "@rate_limit must be a positive requests-per-minute value, got {}",
+                                rpm
+                            ),
                             sp,
                         )
-                        .with_hint("Example: @rate_limit 60 (allows 60 requests per minute per IP)."),
+                        .with_hint(
+                            "Example: @rate_limit 60 (allows 60 requests per minute per IP).",
+                        ),
                     );
                 }
             }
@@ -1009,7 +1599,10 @@ impl<'a> Checker<'a> {
                             Diagnostic::error(
                                 "E0139",
                                 "policy",
-                                format!("@cache can only be used on '@get' routes (found '@{}')", hr.method.to_lowercase()),
+                                format!(
+                                    "@cache can only be used on '@get' routes (found '@{}')",
+                                    hr.method.to_lowercase()
+                                ),
                                 sp,
                             )
                             .with_hint("Remove '@cache' from mutating HTTP endpoints."),
@@ -1048,17 +1641,27 @@ impl<'a> Checker<'a> {
                     ),
                     route.path_span,
                 )
-                .with_hint(format!("Write: @{} \"/{}\"", route.method.to_lowercase(), route.path)),
+                .with_hint(format!(
+                    "Write: @{} \"/{}\"",
+                    route.method.to_lowercase(),
+                    route.path
+                )),
             );
             return;
         }
-        if route.path == "/_aether" || route.path.starts_with("/_aether/") {
+        let reserved = ["/_aether", "/_orkalio"].into_iter().find(|prefix| {
+            route
+                .path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        if let Some(prefix) = reserved {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0138",
                     "http",
                     format!(
-                        "HTTP route '{}' uses reserved '/_aether/' prefix",
+                        "HTTP route '{}' uses reserved '{prefix}/' prefix",
                         route.path
                     ),
                     route.path_span,
@@ -1067,8 +1670,16 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let norm_path = normalize_http_route_path(&route.path);
-        if !self.seen_http_routes.insert((route.method.clone(), norm_path)) {
+        if let Some(reason) = invalid_route(&route.path) {
+            self.diagnostics
+                .push(Diagnostic::error("E0138", "http", reason, route.path_span));
+            return;
+        }
+        let norm_path = normalize_route_path(&route.path);
+        if !self
+            .seen_http_routes
+            .insert((route.method.clone(), norm_path))
+        {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0100",
@@ -1084,19 +1695,8 @@ impl<'a> Checker<'a> {
         }
 
         let path_params = route_param_names(&route.path);
-        let mut path_param_set: HashSet<String> = HashSet::new();
+        let path_param_set: HashSet<_> = path_params.iter().collect();
         for pp in &path_params {
-            if !path_param_set.insert(pp.clone()) {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0138",
-                        "http",
-                        format!("Duplicate route parameter ':{}' in '{}'", pp, route.path),
-                        route.path_span,
-                    ),
-                );
-                continue;
-            }
             match method.params.iter().find(|p| p.name == *pp) {
                 None => {
                     self.diagnostics.push(
@@ -1116,7 +1716,10 @@ impl<'a> Checker<'a> {
                     );
                 }
                 Some(param) => {
-                    if !matches!(param.ty.name.as_str(), "String" | "Id" | "Int" | "Float" | "Bool") {
+                    if !matches!(
+                        param.ty.name.as_str(),
+                        "String" | "Id" | "Int" | "Float" | "Bool"
+                    ) {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0138",
@@ -1139,7 +1742,10 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 let inner = unwrap_option_type(&p.ty);
-                if !matches!(inner.name.as_str(), "String" | "Id" | "Int" | "Float" | "Bool") {
+                if !matches!(
+                    inner.name.as_str(),
+                    "String" | "Id" | "Int" | "Float" | "Bool"
+                ) {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0138",
@@ -1153,6 +1759,76 @@ impl<'a> Checker<'a> {
                         .with_hint("Use @post, @put, or @patch to accept JSON models or lists in the request body."),
                     );
                 }
+            }
+        }
+    }
+
+    fn check_worker(&mut self, service: &ServiceDecl, method: &FnDecl) {
+        if let Some((count, span)) = method.worker_retries {
+            if method.worker_topic.is_none() || !(1..=9_007_199_254_740_991).contains(&count) {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0139", "policy", "@retries requires a worker and a positive, safe integer", span,
+                ).with_hint("Use @worker with @retries 3 for up to three attempts, including the first."));
+            }
+        }
+        let Some((topic, span)) = &method.worker_topic else {
+            return;
+        };
+        let name = format!("{}.{}", service.name, method.name);
+        if topic.trim().is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error("E0143", "worker", "A worker needs a non-empty topic", *span)
+                    .with_hint("Use the same topic for @worker and queue.enqueue."),
+            );
+        } else if let Some(previous) = self.worker_topics.get(topic) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0144",
+                    "worker",
+                    format!("Topic '{topic}' already has a worker '{previous}'"),
+                    *span,
+                )
+                .with_hint(format!(
+                    "Choose a different topic for '{name}' or keep a single handler."
+                )),
+            );
+        } else {
+            self.worker_topics.insert(topic.clone(), name.clone());
+        }
+        if method.params.len() > 1
+            || method
+                .params
+                .first()
+                .is_some_and(|p| p.ty.name != "String" || !p.ty.args.is_empty())
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0143",
+                    "worker",
+                    format!("Worker '{name}' accepts at most one String payload"),
+                    method.name_span,
+                )
+                .with_hint(
+                    "Use one String parameter for the payload, or no parameters when it is unused.",
+                ),
+            );
+        }
+        for effect in &method.uses {
+            if matches!(effect.name.as_str(), "auth.user" | "auth.admin") {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0301",
+                        "boundary",
+                        format!(
+                            "Worker '{name}' has no caller session for '{}'",
+                            effect.name
+                        ),
+                        effect.span,
+                    )
+                    .with_hint(
+                        "Check permissions before enqueueing and pass a record ID to the worker.",
+                    ),
+                );
             }
         }
     }
@@ -1202,7 +1878,10 @@ impl<'a> Checker<'a> {
                         Diagnostic::error(
                             "E0139",
                             "schedule",
-                            format!("@every interval must be a positive number of seconds, got {}", secs),
+                            format!(
+                                "@every interval must be a positive number of seconds, got {}",
+                                secs
+                            ),
                             sched.span,
                         )
                         .with_hint("Example: @every 60 (runs every 60 seconds)."),
@@ -1290,7 +1969,10 @@ impl<'a> Checker<'a> {
                 self.diagnostics.push(Diagnostic::error(
                     "E0100",
                     "semantic",
-                    format!("Duplicate state/member '{}' in view '{}'", s.name, view.name),
+                    format!(
+                        "Duplicate state/member '{}' in view '{}'",
+                        s.name, view.name
+                    ),
                     s.name_span,
                 ));
             }
@@ -1300,7 +1982,13 @@ impl<'a> Checker<'a> {
             let mut init_effects = BTreeMap::new();
             let prev_state_sync = self.sync_only_context;
             self.sync_only_context = Some("state initializer");
-            self.check_expr(&s.init, &scope, ContextKind::View, &state_names, &mut init_effects);
+            self.check_expr(
+                &s.init,
+                &scope,
+                ContextKind::View,
+                &state_names,
+                &mut init_effects,
+            );
             self.sync_only_context = prev_state_sync;
             scope.insert(s.name.clone());
             state_names.insert(s.name.clone());
@@ -1313,12 +2001,21 @@ impl<'a> Checker<'a> {
                 self.diagnostics.push(Diagnostic::error(
                     "E0100",
                     "semantic",
-                    format!("Duplicate derived/member '{}' in view '{}'", d.name, view.name),
+                    format!(
+                        "Duplicate derived/member '{}' in view '{}'",
+                        d.name, view.name
+                    ),
                     d.name_span,
                 ));
             }
             let mut d_effects = BTreeMap::new();
-            self.check_expr(&d.expr, &scope, ContextKind::View, &state_names, &mut d_effects);
+            self.check_expr(
+                &d.expr,
+                &scope,
+                ContextKind::View,
+                &state_names,
+                &mut d_effects,
+            );
             scope.insert(d.name.clone());
         }
         self.sync_only_context = prev_sync;
@@ -1422,7 +2119,7 @@ impl<'a> Checker<'a> {
         let prev_sync_render = self.sync_only_context;
         self.sync_only_context = Some("render");
         for node in &view.render {
-            self.check_ui_node(node, &scope, &state_names, &mut view_used_effects);
+            self.check_ui_node(node, &scope, &state_names, &mut view_used_effects, false);
         }
         self.sync_only_context = prev_sync_render;
 
@@ -1462,12 +2159,66 @@ impl<'a> Checker<'a> {
         }
     }
 
+    // Check known branches without rejecting runtime values loaded from state.
+    fn check_theme_reference(&mut self, value: &Expr) {
+        match &value.kind {
+            ExprKind::Str(name) if !self.themes.contains(name) => {
+                let hint = closest_match(name, &self.themes)
+                    .map(|t| format!("Did you mean theme: \"{t}\"?"))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Declare or import the theme, or choose {}.",
+                            self.themes.join(", ")
+                        )
+                    });
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0053",
+                        "theme",
+                        format!("Unknown theme '{name}'"),
+                        value.span,
+                    )
+                    .with_hint(hint),
+                );
+            }
+            ExprKind::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                for block in std::iter::once(then_block).chain(else_block) {
+                    self.check_theme_tail(block);
+                }
+            }
+            ExprKind::Block(block) => self.check_theme_tail(block),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.check_theme_reference(&arm.body);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_theme_tail(&mut self, block: &Block) {
+        if let Some(
+            Stmt::Expr(expr)
+            | Stmt::Return {
+                value: Some(expr), ..
+            },
+        ) = block.stmts.last()
+        {
+            self.check_theme_reference(expr);
+        }
+    }
+
     fn check_ui_node(
         &mut self,
         node: &UiNode,
         scope: &HashSet<String>,
         state_names: &HashSet<String>,
         effects: &mut BTreeMap<String, Span>,
+        in_canvas: bool,
     ) {
         match node {
             UiNode::Element {
@@ -1477,14 +2228,113 @@ impl<'a> Checker<'a> {
                 children,
                 span,
             } => {
+                let layer = matches!(
+                    tag.as_str(),
+                    "Circle" | "Rect" | "Line" | "Shader" | "Particles"
+                );
+                if (layer && !in_canvas) || (in_canvas && !layer && tag != "Shape") {
+                    let message = if in_canvas {
+                        format!("'{tag}' cannot be drawn in Canvas. Use Circle, Rect, Line, Shape, Shader or Particles")
+                    } else {
+                        format!("'{tag}' must be inside a Canvas")
+                    };
+                    self.diagnostics
+                        .push(Diagnostic::error("E0131", "ui", message, *tag_span));
+                }
+                if tag == "Canvas" && children.is_empty() {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0131",
+                        "ui",
+                        "Canvas needs at least one drawing layer",
+                        *tag_span,
+                    ));
+                }
+                let required: &[&str] = match tag.as_str() {
+                    "Circle" => &["x", "y", "radius"],
+                    "Rect" => &["width", "height"],
+                    "Line" => &["x1", "y1", "x2", "y2"],
+                    _ => &[],
+                };
+                for name in required {
+                    if !props.iter().any(|p| p.name.as_deref() == Some(name)) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0131",
+                            "ui",
+                            format!("{tag} needs '{name}'"),
+                            *tag_span,
+                        ));
+                    }
+                }
                 // Validate UI tag and props (builtin UI -> custom view component -> E0130)
                 if let Some((_, allowed_props)) =
                     UI_COMPONENTS.iter().find(|(t, _)| *t == tag.as_str())
                 {
+                    if tag == "Landscape" || tag == "Canvas" || in_canvas {
+                        if tag != "Canvas" && !children.is_empty() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0131",
+                                    "ui",
+                                    format!(
+                                        "{tag} draws its own layers and cannot contain children"
+                                    ),
+                                    *tag_span,
+                                )
+                                .with_hint("Place controls alongside the drawing inside a Column."),
+                            );
+                        }
+                        let mut names = HashSet::new();
+                        for prop in props {
+                            match prop.name.as_deref() {
+                                None => self.diagnostics.push(Diagnostic::error(
+                                    "E0131",
+                                    "ui",
+                                    format!("Use named properties on {tag}"),
+                                    prop.value.span,
+                                )),
+                                Some("key" | "class") if in_canvas => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "E0131",
+                                        "ui",
+                                        "Place key and class on Canvas, not a drawing layer",
+                                        prop.span,
+                                    ))
+                                }
+                                Some(key) if key != "class" && !names.insert(key) => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "E0131",
+                                        "ui",
+                                        format!("Duplicate {tag} property '{key}'"),
+                                        prop.name_span.unwrap_or(prop.span),
+                                    ))
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if *tag == "Shape" && !props.iter().any(|p| p.name.as_deref() == Some("path")) {
+                        self.diagnostics.push(
+                            Diagnostic::error("E0131", "ui", "Shape needs a path", *tag_span)
+                                .with_hint(
+                                    r##"Try Shape(path: "M0 0H100V100Z", fill: "#65F6D2")."##,
+                                ),
+                        );
+                    }
                     let allowed_vec: Vec<String> =
                         allowed_props.iter().map(|s| s.to_string()).collect();
+                    let mut has_class = false;
                     for prop in props {
                         if let Some(pname) = &prop.name {
+                            if tag == "Page" && pname == "theme" {
+                                self.check_theme_reference(&prop.value);
+                            }
+                            if pname == "class" && std::mem::replace(&mut has_class, true) {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0131", "ui", "Duplicate class property",
+                                    prop.name_span.unwrap_or(prop.span),
+                                ).with_hint(r#"Use a single string, for example class: "card selected"."#));
+                                continue;
+                            }
                             if !allowed_props.contains(&pname.as_str()) {
                                 let pspan = prop.name_span.unwrap_or(prop.span);
                                 let mut diag = Diagnostic::error(
@@ -1493,7 +2343,9 @@ impl<'a> Checker<'a> {
                                     format!("UI component '{}' has no prop '{}'", tag, pname),
                                     pspan,
                                 );
-                                if let Some(best) = closest_match(pname, &allowed_vec) {
+                                if pname == "style" && allowed_props.contains(&"class") {
+                                    diag = diag.with_hint(r#"Use class: "hero" and define .hero in a local CSS file imported with import "./styles.css"."#);
+                                } else if let Some(best) = closest_match(pname, &allowed_vec) {
                                     diag = diag
                                         .with_hint(format!("Did you mean prop '{}'?", best))
                                         .with_fix(
@@ -1656,11 +2508,54 @@ impl<'a> Checker<'a> {
                     if matches!(prop.value.kind, ExprKind::Lambda { .. }) {
                         self.pending_lambda_kind = Some(LambdaKind::Handler);
                     }
-                    self.check_expr(&prop.value, scope, ContextKind::View, state_names, effects);
+                    if tag == "Shader" && prop.name.as_deref() == Some("field") {
+                        if props.iter().any(|p| {
+                            matches!(p.name.as_deref(), Some("kind" | "speed" | "intensity"))
+                        }) {
+                            self.diagnostics.push(Diagnostic::error("E0137","ui","Use field with color and accent only. The kind, speed and intensity props are for presets.", prop.value.span));
+                        }
+                        if let Err(message) = crate::codegen::field::Field::compile(&prop.value) {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0137",
+                                "ui",
+                                message,
+                                prop.value.span,
+                            ));
+                        }
+                        let mut pixel = scope.clone();
+                        pixel.extend(["u".to_string(), "v".to_string()]);
+                        self.check_expr(
+                            &prop.value,
+                            &pixel,
+                            ContextKind::View,
+                            state_names,
+                            effects,
+                        );
+                    } else {
+                        self.check_expr(
+                            &prop.value,
+                            scope,
+                            ContextKind::View,
+                            state_names,
+                            effects,
+                        );
+                    }
                     self.pending_lambda_kind = None;
                 }
-                for child in children {
-                    self.check_ui_node(child, scope, state_names, effects);
+                if tag == "Canvas" {
+                    let mut frame = scope.clone();
+                    for name in ["frame_ms", "seconds", "progress"] {
+                        if !frame.insert(name.into()) {
+                            self.diagnostics.push(Diagnostic::error("E0131","ui",format!("Canvas binds '{name}' for each frame. Rename the outer binding"),*tag_span));
+                        }
+                    }
+                    for child in children {
+                        self.check_ui_node(child, &frame, state_names, effects, true);
+                    }
+                } else {
+                    for child in children {
+                        self.check_ui_node(child, scope, state_names, effects, in_canvas);
+                    }
                 }
             }
             UiNode::If {
@@ -1671,10 +2566,10 @@ impl<'a> Checker<'a> {
             } => {
                 self.check_expr(cond, scope, ContextKind::View, state_names, effects);
                 for n in then_nodes {
-                    self.check_ui_node(n, scope, state_names, effects);
+                    self.check_ui_node(n, scope, state_names, effects, in_canvas);
                 }
                 for n in else_nodes {
-                    self.check_ui_node(n, scope, state_names, effects);
+                    self.check_ui_node(n, scope, state_names, effects, in_canvas);
                 }
             }
             UiNode::IfLet {
@@ -1697,10 +2592,10 @@ impl<'a> Checker<'a> {
                 }
                 self.validate_pattern_binding(pattern, &variant_to_enums, &mut then_scope);
                 for n in then_nodes {
-                    self.check_ui_node(n, &then_scope, state_names, effects);
+                    self.check_ui_node(n, &then_scope, state_names, effects, in_canvas);
                 }
                 for n in else_nodes {
-                    self.check_ui_node(n, scope, state_names, effects);
+                    self.check_ui_node(n, scope, state_names, effects, in_canvas);
                 }
             }
             UiNode::Match {
@@ -1733,11 +2628,17 @@ impl<'a> Checker<'a> {
                         Pattern::Wildcard(_) => has_wildcard = true,
                         Pattern::None(_) => has_none = true,
                         Pattern::Variant { tag, .. } => {
-                            if tag == "Ok" { has_ok = true; }
-                            else if tag == "Err" { has_err = true; }
-                            else if tag == "Some" { has_some = true; }
+                            if tag == "Ok" {
+                                has_ok = true;
+                            } else if tag == "Err" {
+                                has_err = true;
+                            } else if tag == "Some" {
+                                has_some = true;
+                            }
                         }
-                        Pattern::EnumVariant { enum_name, variant, .. } => {
+                        Pattern::EnumVariant {
+                            enum_name, variant, ..
+                        } => {
                             if self.enums.contains_key(enum_name) {
                                 covered_enums
                                     .entry(enum_name.clone())
@@ -1752,12 +2653,16 @@ impl<'a> Checker<'a> {
                         }
                         Pattern::Int(_, _) | Pattern::Str(_, _) => has_literal = true,
                         Pattern::Bool(v, _) => {
-                            if *v { has_true = true; } else { has_false = true; }
+                            if *v {
+                                has_true = true;
+                            } else {
+                                has_false = true;
+                            }
                         }
                     }
                     self.validate_pattern_binding(&arm.pattern, &variant_to_enums, &mut arm_scope);
                     for n in &arm.body {
-                        self.check_ui_node(n, &arm_scope, state_names, effects);
+                        self.check_ui_node(n, &arm_scope, state_names, effects, in_canvas);
                     }
                 }
                 if !has_wildcard {
@@ -1786,7 +2691,7 @@ impl<'a> Checker<'a> {
                 let mut inner_scope = scope.clone();
                 inner_scope.insert(var.clone());
                 for n in body {
-                    self.check_ui_node(n, &inner_scope, state_names, effects);
+                    self.check_ui_node(n, &inner_scope, state_names, effects, in_canvas);
                 }
             }
         }
@@ -1804,6 +2709,11 @@ impl<'a> Checker<'a> {
             self.check_extern_fn(f, ext);
             return;
         }
+        let outer_types = self.enter_generics(
+            &f.name,
+            &f.type_params,
+            &f.params.iter().map(|p| &p.ty).collect::<Vec<_>>(),
+        );
         let prev_realm = self.client_realm;
         if ctx == ContextKind::SharedFn {
             // Shared fns without server-only effects are also emitted into client bundles.
@@ -1884,6 +2794,7 @@ impl<'a> Checker<'a> {
         }
 
         let prev_fn_ret = self.current_fn_ret.take();
+        let prev_fn_span = self.current_fn_span.replace(f.name_span);
         let prev_in_lambda = self.in_lambda;
         let prev_iife_depth = self.iife_depth;
         self.current_fn_ret = f.return_type.as_ref().map(|t| t.name.clone());
@@ -1899,7 +2810,9 @@ impl<'a> Checker<'a> {
             &mut used_effects,
         );
 
+        self.type_params = outer_types;
         self.current_fn_ret = prev_fn_ret;
+        self.current_fn_span = prev_fn_span;
         self.in_lambda = prev_in_lambda;
         self.iife_depth = prev_iife_depth;
         self.client_realm = prev_realm;
@@ -1908,6 +2821,14 @@ impl<'a> Checker<'a> {
             Some(o) => format!("function '{}.{}'", o, f.name),
             None => format!("function '{}'", f.name),
         };
+        if owner.is_none() && self.entry_span == Some(f.name_span) {
+            self.entry_missing.extend(
+                used_effects
+                    .iter()
+                    .filter(|(eff, _)| !effect_satisfied(&declared, eff))
+                    .map(|(eff, span)| (eff.clone(), *span)),
+            );
+        }
         self.verify_effect_declarations(
             &label,
             ctx,
@@ -1923,7 +2844,13 @@ impl<'a> Checker<'a> {
         let mut effects = BTreeMap::new();
         let prev_realm = self.client_realm;
         self.client_realm = false;
-        self.check_block(&t.body, &mut scope, ContextKind::Test, &HashSet::new(), &mut effects);
+        self.check_block(
+            &t.body,
+            &mut scope,
+            ContextKind::Test,
+            &HashSet::new(),
+            &mut effects,
+        );
         self.client_realm = prev_realm;
     }
 
@@ -2142,6 +3069,10 @@ impl<'a> Checker<'a> {
                         self.check_type(t);
                     }
                     self.check_expr_lowered(value, &local, ctx, state_names, effects);
+                    // `let _ = value` drops the value on purpose and binds nothing.
+                    if name == "_" {
+                        continue;
+                    }
                     self.check_not_reserved(name, *name_span);
                     self.check_no_state_shadowing(name, *name_span);
                     if !block_declared.insert(name.clone()) {
@@ -2232,7 +3163,9 @@ impl<'a> Checker<'a> {
                                 "'break' can only be used inside a 'for' or 'while' loop",
                                 *span,
                             )
-                            .with_hint("Use 'return' to exit a function, or place 'break' inside a loop."),
+                            .with_hint(
+                                "Use 'return' to exit a function, or place 'break' inside a loop.",
+                            ),
                         );
                     }
                 }
@@ -2298,7 +3231,16 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Match { subject, arms } => {
-                self.check_match_arms(expr.span, subject, arms, scope, ctx, state_names, effects, true);
+                self.check_match_arms(
+                    expr.span,
+                    subject,
+                    arms,
+                    scope,
+                    ctx,
+                    state_names,
+                    effects,
+                    true,
+                );
             }
             _ => self.check_expr(expr, scope, ctx, state_names, effects),
         }
@@ -2347,44 +3289,11 @@ impl<'a> Checker<'a> {
             match &arm.pattern {
                 Pattern::Wildcard(_) => has_wildcard = true,
                 Pattern::None(_) => has_none = true,
-                Pattern::Variant {
-                    tag,
-                    binding,
-                    span,
-                } => {
-                    if tag == "Ok" {
-                        has_ok = true;
-                    } else if tag == "Err" {
-                        has_err = true;
-                    } else if tag == "Some" {
-                        has_some = true;
-                    } else if let Some(en_list) = variant_to_enums.get(tag) {
-                        let mut diag = Diagnostic::error(
-                            "E0124",
-                            "ai-habit",
-                            format!(
-                                "Unqualified enum pattern '{}' must be qualified with its enum name",
-                                tag
-                            ),
-                            *span,
-                        );
-                        if en_list.len() == 1 {
-                            let ename = &en_list[0];
-                            let qual = match binding {
-                                Some(b) => format!("{}.{}({})", ename, tag, b),
-                                None => format!("{}.{}(_)", ename, tag),
-                            };
-                            diag = diag
-                                .with_hint(format!("Write '{}' instead of '{}'.", qual, tag))
-                                .with_fix(format!("Qualify as '{}'", qual), *span, qual);
-                        } else {
-                            diag = diag.with_hint(format!(
-                                "Qualify with the enum name, e.g. '{}.{}'.",
-                                en_list[0], tag
-                            ));
-                        }
-                        self.diagnostics.push(diag);
-                    }
+                Pattern::Variant { tag, binding, span } => {
+                    has_ok |= tag == "Ok";
+                    has_err |= tag == "Err";
+                    has_some |= tag == "Some";
+                    self.check_variant(tag, binding.as_deref(), *span, &variant_to_enums);
                     if let Some(b) = binding {
                         self.check_not_reserved(b, *span);
                         self.check_no_state_shadowing(b, *span);
@@ -2567,6 +3476,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_variant(
+        &mut self,
+        tag: &str,
+        binding: Option<&str>,
+        span: Span,
+        variant_to_enums: &HashMap<String, Vec<String>>,
+    ) {
+        if matches!(tag, "Ok" | "Err" | "Some") {
+            return;
+        }
+        if let Some(en_list) = variant_to_enums.get(tag) {
+            let mut diag = Diagnostic::error(
+                "E0124",
+                "ai-habit",
+                format!(
+                    "Unqualified enum pattern '{}' must be qualified with its enum name",
+                    tag
+                ),
+                span,
+            );
+            if en_list.len() == 1 {
+                let ename = &en_list[0];
+                let qual = match binding {
+                    Some(b) => format!("{}.{}({})", ename, tag, b),
+                    None => format!("{}.{}(_)", ename, tag),
+                };
+                diag = diag
+                    .with_hint(format!("Write '{}' instead of '{}'.", qual, tag))
+                    .with_fix(format!("Qualify as '{}'", qual), span, qual);
+            } else {
+                diag = diag.with_hint(format!(
+                    "Qualify with the enum name, e.g. '{}.{}'.",
+                    en_list[0], tag
+                ));
+            }
+            self.diagnostics.push(diag);
+        } else {
+            self.diagnostics.push(
+                Diagnostic::error("E0124", "type", format!("Unknown pattern '{tag}'"), span)
+                    .with_hint(
+                        "Use Ok(value), Err(error), Some(value), None or a qualified enum variant.",
+                    ),
+            );
+        }
+    }
+
     fn validate_pattern_binding(
         &mut self,
         pattern: &Pattern,
@@ -2574,34 +3529,8 @@ impl<'a> Checker<'a> {
         scope: &mut HashSet<String>,
     ) {
         match pattern {
-            Pattern::Variant {
-                tag,
-                binding,
-                span,
-            } => {
-                if !matches!(tag.as_str(), "Ok" | "Err" | "Some") {
-                    if let Some(en_list) = variant_to_enums.get(tag) {
-                        let mut diag = Diagnostic::error(
-                            "E0124",
-                            "ai-habit",
-                            format!(
-                                "Unqualified enum pattern '{}' must be qualified with its enum name",
-                                tag
-                            ),
-                            *span,
-                        );
-                        if en_list.len() == 1 {
-                            let qual = match binding {
-                                Some(b) => format!("{}.{}({})", en_list[0], tag, b),
-                                None => format!("{}.{}(_)", en_list[0], tag),
-                            };
-                            diag = diag
-                                .with_hint(format!("Write '{}' instead of '{}'.", qual, tag))
-                                .with_fix(format!("Qualify as '{}'", qual), *span, qual);
-                        }
-                        self.diagnostics.push(diag);
-                    }
-                }
+            Pattern::Variant { tag, binding, span } => {
+                self.check_variant(tag, binding.as_deref(), *span, variant_to_enums);
                 if let Some(b) = binding {
                     self.check_not_reserved(b, *span);
                     self.check_no_state_shadowing(b, *span);
@@ -2854,6 +3783,13 @@ impl<'a> Checker<'a> {
         state_names: &HashSet<String>,
         effects: &mut BTreeMap<String, Span>,
     ) {
+        if let ExprKind::Field { object: head, .. } | ExprKind::Call { callee: head, .. } =
+            &expr.kind
+        {
+            if matches!(head.kind, ExprKind::Ident(_)) {
+                self.heads.insert(head.span);
+            }
+        }
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {}
             ExprKind::Template(parts) => {
@@ -2872,15 +3808,47 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Ident(name) => {
+                self.check_indirect_callback(expr, effects);
                 let known = scope.contains(name)
                     || BUILTIN_GLOBALS.contains(&name.as_str())
                     || self.models.contains_key(name)
                     || self.enums.contains_key(name)
                     || self.services.contains_key(name)
                     || self.views.contains_key(name)
-                    || self.functions.contains_key(name);
+                    || self.functions.contains_key(name)
+                    || self.consts.contains(name);
+                // A built-in read as a plain value. Its name may also belong to a top-level
+                // variable of the script, which only the top-level statements can see.
+                let local = scope.contains(name) || state_names.contains(name);
+                let hidden = self.script_locals.contains(name);
+                let module = BUILTIN_MODULES.contains(&name.as_str());
+                if !local
+                    && !self.heads.contains(&expr.span)
+                    && (module || (hidden && BUILTIN_GLOBALS.contains(&name.as_str())))
+                {
+                    let kind = if module { "module" } else { "function" };
+                    let hint = if hidden {
+                        format!(
+                            "The top-level 'let {name}' shares its name with the built-in, so a function reads the built-in instead. Rename the variable, for example '{name}_value'."
+                        )
+                    } else {
+                        format!(
+                            "Call one of its functions with a dot, as in '{name}.name(...)'. To hold a value choose another name."
+                        )
+                    };
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0105",
+                            "semantic",
+                            format!("'{name}' is a built-in {kind} here, not a value"),
+                            expr.span,
+                        )
+                        .with_hint(hint),
+                    );
+                }
                 if !known {
                     let mut candidates: Vec<String> = scope.iter().cloned().collect();
+                    candidates.extend(self.consts.iter().cloned());
                     candidates.extend(self.models.keys().cloned());
                     candidates.extend(self.enums.keys().cloned());
                     candidates.extend(self.services.keys().cloned());
@@ -2892,7 +3860,28 @@ impl<'a> Checker<'a> {
                         format!("Undefined identifier '{}'", name),
                         expr.span,
                     );
-                    if let Some(best) = closest_match(name, &candidates) {
+                    let at_top_level = self
+                        .script_stmts
+                        .iter()
+                        .any(|s| s.start <= expr.span.start && expr.span.start < s.end);
+                    if self.script_locals.contains(name) && at_top_level {
+                        diag = diag.with_hint(format!(
+                            "'{name}' is declared further down. Move its 'let' above this line."
+                        ));
+                    } else if self.script_locals.contains(name) {
+                        diag = diag.with_hint(format!(
+                            "'{name}' changes or is computed at the top level, so only the top-level statements can see it. Add a parameter to the function and pass '{name}' in the call. A top-level 'let' with a fixed value, such as 'let rate = 0.21', is visible everywhere."
+                        ));
+                    } else if let Some(hint) = foreign_name_hint(name) {
+                        diag = diag.with_hint(hint);
+                    } else if let Some(owner) = self.service_with_method(name) {
+                        let call = format!("{owner}.{name}");
+                        diag = diag
+                            .with_hint(format!(
+                                "'{name}' belongs to service '{owner}'. Call it as '{call}(...)'."
+                            ))
+                            .with_fix(format!("Replace with '{call}'"), expr.span, call);
+                    } else if let Some(best) = closest_match(name, &candidates) {
                         diag = diag
                             .with_hint(format!("Did you mean '{}'?", best))
                             .with_fix(format!("Replace with '{}'", best), expr.span, best);
@@ -2906,7 +3895,10 @@ impl<'a> Checker<'a> {
                     let mut diag = Diagnostic::error(
                         "E0108",
                         "semantic",
-                        format!("'bind {}' must reference a declared 'state' variable in this view", name),
+                        format!(
+                            "'bind {}' must reference a declared 'state' variable in this view",
+                            name
+                        ),
                         expr.span,
                     );
                     if let Some(best) = closest_match(name, &candidates) {
@@ -2991,6 +3983,11 @@ impl<'a> Checker<'a> {
                         }
                         return;
                     }
+                    if let Some(functions) =
+                        crate::numeric::namespace(root).filter(|_| !scope.contains(root))
+                    {
+                        self.check_numeric_member(root, field, functions, expr);
+                    }
                     // Check capability access like auth.user or device.camera
                     if root == "auth" && (field == "user" || field == "admin") {
                         effects
@@ -3006,7 +4003,9 @@ impl<'a> Checker<'a> {
                 self.check_expr(index, scope, ctx, state_names, effects);
             }
             ExprKind::Try(inner) => {
-                if self.in_lambda {
+                // typeck joins local failures into the inferred lambda return type.
+                let local = self.lambda_stack.last() == Some(&LambdaKind::Local);
+                if self.in_lambda && !local {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0402",
@@ -3016,10 +4015,14 @@ impl<'a> Checker<'a> {
                         )
                         .with_hint("Handle the Result/Option explicitly with 'match' inside the lambda, or use a 'for' loop in the enclosing function."),
                     );
-                } else if !matches!(
-                    self.current_fn_ret.as_deref(),
-                    Some("Result") | Some("Option")
-                ) {
+                } else if !local
+                    && !matches!(
+                        self.current_fn_ret.as_deref(),
+                        Some("Result") | Some("Option")
+                    )
+                    // In the starting point a failed '?' stops the program.
+                    && (self.entry_span.is_none() || self.current_fn_span != self.entry_span)
+                {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0401",
@@ -3048,38 +4051,14 @@ impl<'a> Checker<'a> {
                     self.check_no_state_shadowing(p, expr.span);
                     inner_scope.insert(p.clone());
                 }
-                let kind = self.pending_lambda_kind.take().unwrap_or(LambdaKind::Plain);
-                let prev_in_lambda = self.in_lambda;
-                let prev_iife = self.iife_depth;
-                let prev_loop = self.loop_depth;
-                let prev_sync = self.sync_only_context;
-                let prev_fn_ret = self.current_fn_ret.clone();
-                self.loop_depth = 0;
-                self.lambda_stack.push(kind);
-                if kind == LambdaKind::Transaction {
-                    // '?' inside the callback bails to the db.transaction boundary (rollback + Err).
-                    self.in_lambda = false;
-                    self.current_fn_ret = Some("Result".to_string());
-                    self.tx_depth += 1;
-                } else {
-                    self.in_lambda = true;
-                }
-                self.iife_depth = 0;
-                self.sync_only_context = None;
-                if matches!(body.kind, ExprKind::Block(_)) {
-                    self.check_expr_lowered(body, &inner_scope, ctx, state_names, effects);
-                } else {
-                    self.check_expr(body, &inner_scope, ctx, state_names, effects);
-                }
-                if kind == LambdaKind::Transaction {
-                    self.tx_depth -= 1;
-                }
-                self.lambda_stack.pop();
-                self.current_fn_ret = prev_fn_ret;
-                self.in_lambda = prev_in_lambda;
-                self.iife_depth = prev_iife;
-                self.loop_depth = prev_loop;
-                self.sync_only_context = prev_sync;
+                let kind = self.pending_lambda_kind.take().unwrap_or_else(|| {
+                    if self.async_info.local_calls.contains_key(&expr.span) {
+                        LambdaKind::Local
+                    } else {
+                        LambdaKind::Plain
+                    }
+                });
+                self.check_lambda_body(kind, body, &inner_scope, ctx, state_names, effects);
             }
             ExprKind::Block(blk) => {
                 self.iife_depth += 1;
@@ -3120,9 +4099,79 @@ impl<'a> Checker<'a> {
                 self.iife_depth -= 1;
             }
             ExprKind::Match { subject, arms } => {
-                self.check_match_arms(expr.span, subject, arms, scope, ctx, state_names, effects, false);
+                self.check_match_arms(
+                    expr.span,
+                    subject,
+                    arms,
+                    scope,
+                    ctx,
+                    state_names,
+                    effects,
+                    false,
+                );
             }
             ExprKind::Call { callee, args } => {
+                if let Some(op) = self.async_info.task_ops.get(&callee.span).copied() {
+                    effects.entry("server.tasks".into()).or_insert(expr.span);
+                    self.check_async_call_site(callee, expr.span);
+                    if op == TaskOp::Select {
+                        self.check_parallel(
+                            "select",
+                            callee,
+                            args,
+                            expr.span,
+                            scope,
+                            ctx,
+                            state_names,
+                            effects,
+                        );
+                        return;
+                    }
+                    if let ExprKind::Field { object, .. } = &callee.kind {
+                        self.check_expr(object, scope, ctx, state_names, effects);
+                    }
+                    if op == TaskOp::Spawn {
+                        self.pending_lambda_kind = Some(LambdaKind::Task);
+                    }
+                    for arg in args {
+                        self.check_expr(&arg.value, scope, ctx, state_names, effects);
+                    }
+                    return;
+                }
+                // Only the direct task callback gets an async Result boundary.
+                // Nested ordinary list callbacks remain synchronous.
+                if let ExprKind::Field { object, field } = &callee.kind {
+                    if matches!(&object.kind, ExprKind::Ident(n) if n == "parallel" && !scope.contains(n))
+                    {
+                        self.check_async_call_site(callee, expr.span);
+                        self.check_parallel(
+                            field,
+                            callee,
+                            args,
+                            expr.span,
+                            scope,
+                            ctx,
+                            state_names,
+                            effects,
+                        );
+                        return;
+                    }
+                }
+                // Named callbacks obey the same synchronous contract as inline lambdas.
+                if let ExprKind::Field { object, field } = &callee.kind {
+                    let callback = match field.as_str() {
+                        "reduce" => args.get(1),
+                        "map" | "filter" | "find" | "findIndex" | "flatMap" | "flat_map"
+                        | "any" | "all" | "some" | "every" | "sorted" | "forEach" => args.first(),
+                        _ => None,
+                    };
+                    if let Some(arg) = callback {
+                        let namespace = matches!(&object.kind, ExprKind::Ident(n) if self.services.contains_key(n) || n == "db");
+                        if !namespace {
+                            self.check_named_callback(&arg.value, scope, effects, false);
+                        }
+                    }
+                }
                 let is_tx = matches!(
                     &callee.kind,
                     ExprKind::Field { object, field }
@@ -3143,6 +4192,211 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_lambda_body(
+        &mut self,
+        kind: LambdaKind,
+        body: &Expr,
+        scope: &HashSet<String>,
+        ctx: ContextKind,
+        state_names: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        let prev_in_lambda = self.in_lambda;
+        let prev_iife = self.iife_depth;
+        let prev_loop = self.loop_depth;
+        let prev_sync = self.sync_only_context;
+        let prev_fn_ret = self.current_fn_ret.clone();
+        self.loop_depth = 0;
+        self.lambda_stack.push(kind);
+        if matches!(kind, LambdaKind::Transaction | LambdaKind::Task) {
+            self.in_lambda = false;
+            self.current_fn_ret = Some("Result".to_string());
+            if kind == LambdaKind::Transaction {
+                self.tx_depth += 1;
+            }
+        } else {
+            self.in_lambda = true;
+        }
+        self.iife_depth = 0;
+        self.sync_only_context = None;
+        if matches!(body.kind, ExprKind::Block(_)) {
+            self.check_expr_lowered(body, scope, ctx, state_names, effects);
+        } else {
+            self.check_expr(body, scope, ctx, state_names, effects);
+        }
+        if kind == LambdaKind::Transaction {
+            self.tx_depth -= 1;
+        }
+        self.lambda_stack.pop();
+        self.current_fn_ret = prev_fn_ret;
+        self.in_lambda = prev_in_lambda;
+        self.iife_depth = prev_iife;
+        self.loop_depth = prev_loop;
+        self.sync_only_context = prev_sync;
+    }
+
+    /// The only service that declares a method with this name.
+    fn service_with_method(&self, method: &str) -> Option<String> {
+        let mut owners = self
+            .services
+            .values()
+            .filter(|service| service.methods.iter().any(|m| m.name == method))
+            .map(|service| service.name.clone());
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_parallel(
+        &mut self,
+        field: &str,
+        callee: &Expr,
+        args: &[CallArg],
+        span: Span,
+        scope: &HashSet<String>,
+        ctx: ContextKind,
+        state_names: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+    ) {
+        use crate::tasks::{pool, MAX_ACTIVE, METHODS};
+        if !METHODS.contains(&field) {
+            self.unknown_capability_method("parallel", field, METHODS, &[], callee);
+            return;
+        }
+        effects.entry("server.tasks".into()).or_insert(span);
+        let pooled = pool(field);
+        let shape = crate::tasks::shape(field, args.len());
+        if shape.is_none() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "type",
+                    format!(
+                        "'parallel.{field}' expects {} argument(s), got {}",
+                        crate::tasks::arity(field),
+                        args.len()
+                    ),
+                    span,
+                )
+                .with_hint(crate::tasks::signature(field)),
+            );
+        }
+        let callback = shape.and_then(|s| s.callback);
+        if args.iter().any(|a| a.name.is_some()) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "type",
+                    "Parallel operations take positional arguments",
+                    span,
+                )
+                .with_hint(crate::tasks::signature(field)),
+            );
+        }
+        for (idx, arg) in args.iter().enumerate() {
+            if !pooled && field != "select" && idx == 0 {
+                if let ExprKind::List(children) = &arg.value.kind {
+                    if (1..=MAX_ACTIVE).contains(&children.len())
+                        && children.iter().all(|c| {
+                            matches!(
+                                c.kind,
+                                ExprKind::Call { .. }
+                                    | ExprKind::Lambda { .. }
+                                    | ExprKind::Ident(_)
+                            )
+                        })
+                    {
+                        for child in children {
+                            if matches!(child.kind, ExprKind::Call { .. }) {
+                                self.check_lambda_body(
+                                    LambdaKind::Task,
+                                    child,
+                                    scope,
+                                    ctx,
+                                    state_names,
+                                    effects,
+                                );
+                                continue;
+                            }
+                            if matches!(child.kind, ExprKind::Lambda { .. }) {
+                                self.pending_lambda_kind = Some(LambdaKind::Task);
+                            } else if matches!(child.kind, ExprKind::Ident(_)) {
+                                self.check_named_callback(child, scope, effects, true);
+                            }
+                            self.check_expr(child, scope, ctx, state_names, effects);
+                        }
+                        continue;
+                    }
+                }
+                self.diagnostics.push(Diagnostic::error("E0111","type",format!("parallel.{field} expects a literal list of 1 to {MAX_ACTIVE} calls or zero-argument functions"),arg.value.span).with_hint("For a dynamic list use parallel.map(items, (item) => process(item))."));
+            }
+            if pooled && callback == Some(idx) {
+                if matches!(arg.value.kind, ExprKind::Lambda { .. }) {
+                    self.pending_lambda_kind = Some(LambdaKind::Task);
+                } else {
+                    self.check_named_callback(&arg.value, scope, effects, true);
+                }
+            }
+            self.check_expr(&arg.value, scope, ctx, state_names, effects);
+        }
+    }
+
+    fn check_indirect_callback(&mut self, value: &Expr, effects: &mut BTreeMap<String, Span>) {
+        let Some(original) = self.indirect_callbacks.get(&value.span) else {
+            return;
+        };
+        if let Some(function) = self.functions.get(original) {
+            for effect in &function.uses {
+                effects.entry(effect.name.clone()).or_insert(value.span);
+            }
+        }
+        let reference = Expr {
+            kind: ExprKind::Ident(original.clone()),
+            span: value.span,
+        };
+        if self.async_call_label(&reference).is_some() {
+            self.diagnostics.push(Diagnostic::error(
+                "E0305", "boundary",
+                format!("Cannot preserve the asynchronous call to '{original}' through this function value"), value.span,
+            ).with_hint("Use a direct call, an immutable 'let' alias, or pass the function directly to parallel.map."));
+        }
+    }
+
+    fn check_named_callback(
+        &mut self,
+        expr: &Expr,
+        scope: &HashSet<String>,
+        effects: &mut BTreeMap<String, Span>,
+        task: bool,
+    ) {
+        let ExprKind::Ident(name) = &expr.kind else {
+            return;
+        };
+        // Apply the original function's effects and async restrictions at the alias use site.
+        let resolved = self.callback_aliases.get(&expr.span);
+        let name = resolved.unwrap_or(name);
+        if !self.current_view_methods.contains(name) {
+            if resolved.is_none() && scope.contains(name) {
+                return;
+            }
+            if let Some(callback) = self.functions.get(name) {
+                for requirement in &callback.uses {
+                    effects.entry(requirement.name.clone()).or_insert(expr.span);
+                }
+            }
+        }
+        if task {
+            return;
+        }
+        self.lambda_stack.push(LambdaKind::Plain);
+        let callee = Expr {
+            kind: ExprKind::Ident(name.clone()),
+            span: expr.span,
+        };
+        self.check_async_call_site(&callee, expr.span);
+        self.lambda_stack.pop();
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_call(
         &mut self,
@@ -3156,6 +4410,10 @@ impl<'a> Checker<'a> {
     ) {
         match &callee.kind {
             ExprKind::Ident(name) => {
+                if self.async_info.binding_calls.contains(&callee.span) {
+                    return;
+                }
+                let name = self.callback_aliases.get(&callee.span).unwrap_or(name);
                 // Model constructor check
                 if let Some(model) = self.models.get(name).cloned() {
                     self.check_model_constructor(&model, args, call_span);
@@ -3185,7 +4443,11 @@ impl<'a> Checker<'a> {
                                 call_span,
                             ));
                         }
-                        self.check_named_args(&format!("View method '{}'", name), &method.params, args);
+                        self.check_named_args(
+                            &format!("View method '{}'", name),
+                            &method.params,
+                            args,
+                        );
                     }
                 } else
                 // Top-level function call
@@ -3249,7 +4511,9 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if root == "storage" {
-                        effects.entry("storage.local".to_string()).or_insert(call_span);
+                        effects
+                            .entry("storage.local".to_string())
+                            .or_insert(call_span);
                         return;
                     }
                     if root == "net" && !scope.contains("net") {
@@ -3271,6 +4535,34 @@ impl<'a> Checker<'a> {
                     if root == "crypto" && !scope.contains("crypto") {
                         self.check_crypto_call(field, callee, args, call_span, effects);
                         return;
+                    }
+                    if let Some(functions) = crate::numeric::namespace(root) {
+                        if !scope.contains(root) {
+                            self.check_numeric_call(
+                                root, field, functions, callee, args, call_span,
+                            );
+                            return;
+                        }
+                        // The method is a local function in generated code, so the
+                        // namespace of the same name cannot be reached from this view.
+                        if self.current_view_methods.contains(root)
+                            && functions.iter().any(|f| f.name == *field)
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0036",
+                                    "syntax",
+                                    format!(
+                                        "View method '{root}' hides the built-in '{root}' namespace, so '{root}.{field}' cannot be called here"
+                                    ),
+                                    object.span,
+                                )
+                                .with_hint(format!(
+                                    "Rename the view method (for example '{root}_step') to keep '{root}.*' available in this view."
+                                )),
+                            );
+                            return;
+                        }
                     }
                     if root == "fs" {
                         let valid_fs = &["read_text", "write_text", "exists", "delete"];
@@ -3342,13 +4634,22 @@ impl<'a> Checker<'a> {
                                 "realtime",
                                 field,
                                 valid_rt,
-                                &[("send", "publish"), ("broadcast", "publish"), ("count", "presence")],
+                                &[
+                                    ("send", "publish"),
+                                    ("broadcast", "publish"),
+                                    ("count", "presence"),
+                                ],
                                 callee,
                             );
                             return;
                         }
                         let expected = if field == "publish" { 2 } else { 1 };
-                        self.expect_arg_count(&format!("realtime.{}", field), expected, args, call_span);
+                        self.expect_arg_count(
+                            &format!("realtime.{}", field),
+                            expected,
+                            args,
+                            call_span,
+                        );
                         effects.entry("net".to_string()).or_insert(call_span);
                         return;
                     }
@@ -3365,7 +4666,15 @@ impl<'a> Checker<'a> {
                             );
                             return;
                         }
-                        let valid_http = &["header", "cookie", "method", "path", "ip", "set_header", "clear"];
+                        let valid_http = &[
+                            "header",
+                            "cookie",
+                            "method",
+                            "path",
+                            "ip",
+                            "set_header",
+                            "clear",
+                        ];
                         if !valid_http.contains(&field.as_str()) {
                             self.unknown_capability_method(
                                 "http",
@@ -3376,7 +4685,9 @@ impl<'a> Checker<'a> {
                             );
                             return;
                         }
-                        if matches!(field.as_str(), "set_header" | "clear") && ctx != ContextKind::Test {
+                        if matches!(field.as_str(), "set_header" | "clear")
+                            && ctx != ContextKind::Test
+                        {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0114",
@@ -3391,12 +4702,8 @@ impl<'a> Checker<'a> {
                     }
                     if root == "auth" {
                         match field.as_str() {
-                            "issue_token"
-                            | "verify_token"
-                            | "hash_password"
-                            | "verify_password"
-                            | "hmac_sha256"
-                            | "timing_safe_eq" => {
+                            "issue_token" | "verify_token" | "hash_password"
+                            | "verify_password" | "hmac_sha256" | "timing_safe_eq" => {
                                 effects.entry("secrets".to_string()).or_insert(call_span);
                             }
                             "act_as" | "clear" => {
@@ -3454,7 +4761,10 @@ impl<'a> Checker<'a> {
                                         ),
                                         call_span,
                                     )
-                                    .with_hint(format!("Call '{}.values()' with no arguments.", ed.name)),
+                                    .with_hint(format!(
+                                        "Call '{}.values()' with no arguments.",
+                                        ed.name
+                                    )),
                                 );
                             }
                             return;
@@ -3471,7 +4781,10 @@ impl<'a> Checker<'a> {
                                         ),
                                         call_span,
                                     )
-                                    .with_hint(format!("Use '{}.{}' without parentheses.", ed.name, ev.name)),
+                                    .with_hint(format!(
+                                        "Use '{}.{}' without parentheses.",
+                                        ed.name, ev.name
+                                    )),
                                 );
                             } else if args.len() != 1 {
                                 self.diagnostics.push(
@@ -3573,10 +4886,7 @@ impl<'a> Checker<'a> {
                             let mut diag = Diagnostic::error(
                                 "E0103",
                                 "semantic",
-                                format!(
-                                    "Service '{}' has no method '{}'",
-                                    service.name, field
-                                ),
+                                format!("Service '{}' has no method '{}'", service.name, field),
                                 callee.span,
                             );
                             if let Some(best) = closest_match(field, &method_names) {
@@ -3649,7 +4959,8 @@ impl<'a> Checker<'a> {
                                     }
                                 }
                             } else {
-                                let valid_caps = &["haptics", "camera", "gps", "biometrics", "push"];
+                                let valid_caps =
+                                    &["haptics", "camera", "gps", "biometrics", "push"];
                                 self.diagnostics.push(
                                     Diagnostic::error(
                                         "E0114",
@@ -3757,7 +5068,7 @@ impl<'a> Checker<'a> {
                     format!("Cannot call async '{}' inside a non-handler lambda", label),
                     call_span,
                 )
-                .with_hint("Lambdas passed to '.map', '.filter', '.sorted', etc. are synchronous: use a 'for' loop in the enclosing function and collect results into a 'let mut' list."),
+                .with_hint("List callbacks are synchronous. Use a 'for' loop for sequential work or parallel.map(items, (item) => process(item)) on the server or console."),
             );
             return;
         }
@@ -3778,11 +5089,31 @@ impl<'a> Checker<'a> {
 
     /// Returns `(label, has_dedicated_E0304)` when `callee(...)` is awaited in generated code.
     fn async_call_label(&self, callee: &Expr) -> Option<(String, bool)> {
+        if self
+            .async_info
+            .task_ops
+            .get(&callee.span)
+            .is_some_and(|x| x.is_async())
+        {
+            return Some(("concurrent operation".into(), false));
+        }
+        if self
+            .async_info
+            .local_is_async(callee.span, self.client_realm)
+        {
+            return Some(("local lambda".into(), false));
+        }
+        if self.async_info.binding_calls.contains(&callee.span) {
+            return None;
+        }
         match &callee.kind {
             ExprKind::Field { object, field } => {
                 let ExprKind::Ident(root) = &object.kind else {
                     return None;
                 };
+                if root == "parallel" && self.async_info.task_calls.contains(&callee.span) {
+                    return Some((format!("parallel.{field}"), false));
+                }
                 if root == "time" && field == "wait" {
                     return Some(("time.wait".to_string(), true));
                 }
@@ -3792,7 +5123,9 @@ impl<'a> Checker<'a> {
                 if root == "realtime" && (field == "publish" || field == "presence") {
                     return Some((format!("realtime.{}", field), false));
                 }
-                if root == "ai" && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed") {
+                if root == "ai"
+                    && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed")
+                {
                     return Some((format!("ai.{}", field), false));
                 }
                 if root == "queue" && field == "drain" {
@@ -3810,6 +5143,7 @@ impl<'a> Checker<'a> {
                 None
             }
             ExprKind::Ident(name) => {
+                let name = self.callback_aliases.get(&callee.span).unwrap_or(name);
                 if self.models.contains_key(name) {
                     return None;
                 }
@@ -3854,7 +5188,11 @@ impl<'a> Checker<'a> {
         callee: &Expr,
     ) {
         let mspan = Span::new(
-            callee.span.end.saturating_sub(method.len()).max(callee.span.start),
+            callee
+                .span
+                .end
+                .saturating_sub(method.len())
+                .max(callee.span.start),
             callee.span.end,
         );
         let mut diag = Diagnostic::error(
@@ -3879,12 +5217,23 @@ impl<'a> Checker<'a> {
         self.diagnostics.push(diag);
     }
 
-    fn expect_arg_count(&mut self, api: &str, expected: usize, args: &[CallArg], span: Span) -> bool {
+    fn expect_arg_count(
+        &mut self,
+        api: &str,
+        expected: usize,
+        args: &[CallArg],
+        span: Span,
+    ) -> bool {
         if args.len() != expected {
             self.diagnostics.push(Diagnostic::error(
                 "E0102",
                 "type",
-                format!("'{}' expects {} argument(s), got {}", api, expected, args.len()),
+                format!(
+                    "'{}' expects {} argument(s), got {}",
+                    api,
+                    expected,
+                    args.len()
+                ),
                 span,
             ));
             return false;
@@ -3910,7 +5259,7 @@ impl<'a> Checker<'a> {
         };
         let model = self.models.get(table).cloned()?;
         let id_field = model.fields.iter().find(|f| f.name == "id");
-        let valid_id = id_field.map_or(false, |f| matches!(f.ty.name.as_str(), "String" | "Id"));
+        let valid_id = id_field.is_some_and(|f| matches!(f.ty.name.as_str(), "String" | "Id"));
         if !valid_id {
             let mut diag = Diagnostic::error(
                 "E0116",
@@ -3943,20 +5292,6 @@ impl<'a> Checker<'a> {
                 }
             }
             self.diagnostics.push(diag);
-        }
-        if let Some(f) = model.fields.iter().find(|f| f.name == "_seq") {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "E0116",
-                    "type",
-                    format!(
-                        "Model '{}' declares reserved field '_seq' (used internally for insertion order)",
-                        model.name
-                    ),
-                    f.name_span,
-                )
-                .with_hint("Rename the field (for example 'seq' or 'position')."),
-            );
         }
         Some(model)
     }
@@ -3996,7 +5331,8 @@ impl<'a> Checker<'a> {
             return;
         }
         let eff = match method {
-            "all" | "find" | "exists" | "where" | "first" | "count" | "search" | "children" | "parent" => "db.read",
+            "all" | "find" | "exists" | "where" | "first" | "count" | "search" | "children"
+            | "parent" => "db.read",
             _ => "db.write",
         };
         effects.entry(eff.to_string()).or_insert(call_span);
@@ -4092,15 +5428,26 @@ impl<'a> Checker<'a> {
                                         let mut diag = Diagnostic::error(
                                             "E0117",
                                             "type",
-                                            format!("Model '{}' has no field '{}' for 'order_by'", model.name, col),
+                                            format!(
+                                                "Model '{}' has no field '{}' for 'order_by'",
+                                                model.name, col
+                                            ),
                                             arg.value.span,
                                         );
                                         if let Some(best) = closest_match(col, &names) {
-                                            let prefix = if raw_ord.starts_with('-') { "-" } else { "" };
+                                            let prefix =
+                                                if raw_ord.starts_with('-') { "-" } else { "" };
                                             let repl = format!("\"{}{}\"", prefix, best);
                                             diag = diag
-                                                .with_hint(format!("Did you mean 'order_by: {}'?", repl))
-                                                .with_fix(format!("Replace with {}", repl), arg.value.span, repl);
+                                                .with_hint(format!(
+                                                    "Did you mean 'order_by: {}'?",
+                                                    repl
+                                                ))
+                                                .with_fix(
+                                                    format!("Replace with {}", repl),
+                                                    arg.value.span,
+                                                    repl,
+                                                );
                                         } else {
                                             diag = diag.with_hint(format!(
                                                 "Fields on '{}': {} (prefix with '-' for descending).",
@@ -4141,7 +5488,10 @@ impl<'a> Checker<'a> {
                             let mut diag = Diagnostic::error(
                                 "E0117",
                                 "type",
-                                format!("Model '{}' has no field '{}' to filter on", model.name, base_field),
+                                format!(
+                                    "Model '{}' has no field '{}' to filter on",
+                                    model.name, base_field
+                                ),
                                 fspan,
                             );
                             if let Some(best) = closest_match(base_field, &names) {
@@ -4195,9 +5545,13 @@ impl<'a> Checker<'a> {
                                             );
                                         }
                                     }
-                                    DbFilterOp::Gt | DbFilterOp::Gte | DbFilterOp::Lt | DbFilterOp::Lte => {
-                                        if base_ty.name == "Bool" {
-                                            self.diagnostics.push(
+                                    DbFilterOp::Gt
+                                    | DbFilterOp::Gte
+                                    | DbFilterOp::Lt
+                                    | DbFilterOp::Lte
+                                        if base_ty.name == "Bool" =>
+                                    {
+                                        self.diagnostics.push(
                                                 Diagnostic::error(
                                                     "E0118",
                                                     "type",
@@ -4211,7 +5565,6 @@ impl<'a> Checker<'a> {
                                                 )
                                                 .with_hint("Ordered comparisons (_gt, _gte, _lt, _lte) require Int, Float, or String fields."),
                                             );
-                                        }
                                     }
                                     _ => {}
                                 }
@@ -4271,26 +5624,22 @@ impl<'a> Checker<'a> {
                 let mut seen = HashSet::new();
                 for arg in &args[2..] {
                     let Some(fname) = &arg.name else {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0102",
-                                "type",
-                                "'db.patch' field updates must be named arguments (field: value)",
-                                arg.span,
-                            ),
-                        );
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0102",
+                            "type",
+                            "'db.patch' field updates must be named arguments (field: value)",
+                            arg.span,
+                        ));
                         continue;
                     };
                     let fspan = arg.name_span.unwrap_or(arg.span);
                     if fname == "id" {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0117",
-                                "type",
-                                "'db.patch' cannot modify primary key field 'id'",
-                                fspan,
-                            ),
-                        );
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0117",
+                            "type",
+                            "'db.patch' cannot modify primary key field 'id'",
+                            fspan,
+                        ));
                         continue;
                     }
                     if !seen.insert(fname.clone()) {
@@ -4303,7 +5652,8 @@ impl<'a> Checker<'a> {
                     }
                     if let Some(m) = &model {
                         if !m.fields.iter().any(|f| f.name == *fname) {
-                            let names: Vec<String> = m.fields.iter().map(|f| f.name.clone()).collect();
+                            let names: Vec<String> =
+                                m.fields.iter().map(|f| f.name.clone()).collect();
                             let mut diag = Diagnostic::error(
                                 "E0117",
                                 "type",
@@ -4401,7 +5751,12 @@ impl<'a> Checker<'a> {
                     "net",
                     other,
                     &["get", "post", "mock"],
-                    &[("fetch", "get"), ("request", "get"), ("put", "post"), ("send", "post")],
+                    &[
+                        ("fetch", "get"),
+                        ("request", "get"),
+                        ("put", "post"),
+                        ("send", "post"),
+                    ],
                     callee,
                 );
             }
@@ -4433,7 +5788,12 @@ impl<'a> Checker<'a> {
                     "env",
                     other,
                     &["get", "require", "set"],
-                    &[("read", "get"), ("var", "get"), ("must", "require"), ("expect", "require")],
+                    &[
+                        ("read", "get"),
+                        ("var", "get"),
+                        ("must", "require"),
+                        ("expect", "require"),
+                    ],
                     callee,
                 );
             }
@@ -4453,8 +5813,7 @@ impl<'a> Checker<'a> {
             "complete" | "stream" | "extract" | "embed" => {
                 effects.entry("ai".to_string()).or_insert(call_span);
                 let api = format!("ai.{}", method);
-                let positional: Vec<&CallArg> =
-                    args.iter().filter(|a| a.name.is_none()).collect();
+                let positional: Vec<&CallArg> = args.iter().filter(|a| a.name.is_none()).collect();
                 let expected = if method == "extract" { 2 } else { 1 };
                 if positional.len() != expected {
                     self.diagnostics.push(
@@ -4564,6 +5923,10 @@ impl<'a> Checker<'a> {
                 effects.entry("db.write".to_string()).or_insert(call_span);
                 self.expect_arg_count("queue.enqueue", 2, args, call_span);
             }
+            "retry" => {
+                effects.entry("db.write".to_string()).or_insert(call_span);
+                self.expect_arg_count("queue.retry", 1, args, call_span);
+            }
             "pending" | "dead_letters" => {
                 effects.entry("db.read".to_string()).or_insert(call_span);
                 self.expect_arg_count(&format!("queue.{}", method), 1, args, call_span);
@@ -4577,8 +5940,13 @@ impl<'a> Checker<'a> {
                 self.unknown_capability_method(
                     "queue",
                     other,
-                    &["enqueue", "pending", "dead_letters", "drain"],
-                    &[("push", "enqueue"), ("add", "enqueue"), ("dispatch", "enqueue"), ("flush", "drain")],
+                    &["enqueue", "pending", "dead_letters", "retry", "drain"],
+                    &[
+                        ("push", "enqueue"),
+                        ("add", "enqueue"),
+                        ("dispatch", "enqueue"),
+                        ("flush", "drain"),
+                    ],
                     callee,
                 );
             }
@@ -4681,12 +6049,146 @@ impl<'a> Checker<'a> {
                 self.unknown_capability_method(
                     "crypto",
                     other,
-                    &["sha256", "base64_encode", "base64_decode", "uuid", "encrypt", "decrypt"],
-                    &[("hash", "sha256"), ("b64", "base64_encode"), ("encode_base64", "base64_encode"), ("decode_base64", "base64_decode")],
+                    &[
+                        "sha256",
+                        "base64_encode",
+                        "base64_decode",
+                        "uuid",
+                        "encrypt",
+                        "decrypt",
+                    ],
+                    &[
+                        ("hash", "sha256"),
+                        ("b64", "base64_encode"),
+                        ("encode_base64", "base64_encode"),
+                        ("decode_base64", "base64_decode"),
+                    ],
                     callee,
                 );
             }
         }
+    }
+
+    /// `math.*` and `physics.*` are pure: they need no effect on any target.
+    fn check_numeric_call(
+        &mut self,
+        namespace: &str,
+        method: &str,
+        functions: &[crate::numeric::NumericFn],
+        callee: &Expr,
+        args: &[CallArg],
+        call_span: Span,
+    ) {
+        let Some(function) = functions.iter().find(|f| f.name == method) else {
+            let valid: Vec<&str> = functions.iter().map(|f| f.name).collect();
+            self.unknown_capability_method(
+                namespace,
+                method,
+                &valid,
+                crate::numeric::aliases(namespace),
+                callee,
+            );
+            return;
+        };
+        let signature = function.signature(namespace);
+        // Generated code passes arguments in source order, so a name cannot reorder them.
+        if let Some(named) = args.iter().find(|a| a.name.is_some()) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "type",
+                    format!("'{namespace}.{method}' takes its arguments by position"),
+                    named.name_span.unwrap_or(named.span),
+                )
+                .with_hint(format!(
+                    "Remove the argument names and keep this order: {signature}."
+                )),
+            );
+        }
+        if args.len() != function.params.len() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "type",
+                    format!(
+                        "'{namespace}.{method}' expects {} argument(s), got {}",
+                        function.params.len(),
+                        args.len()
+                    ),
+                    call_span,
+                )
+                .with_hint(format!("Signature: {signature}.")),
+            );
+        }
+    }
+
+    /// `math.PI` or `math.pi` without parentheses: both namespaces hold functions only.
+    fn check_numeric_member(
+        &mut self,
+        namespace: &str,
+        member: &str,
+        functions: &[crate::numeric::NumericFn],
+        expr: &Expr,
+    ) {
+        let mspan = Span::new(
+            expr.span
+                .end
+                .saturating_sub(member.len())
+                .max(expr.span.start),
+            expr.span.end,
+        );
+        let call = |f: &crate::numeric::NumericFn| format!("{}({})", f.name, f.params.join(", "));
+        if let Some(function) = functions.iter().find(|f| f.name == member) {
+            // A function with parameters may be passed along as a callback.
+            if function.params.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0114",
+                        "type",
+                        format!(
+                            "'{namespace}.{member}' is a function: call it as '{namespace}.{member}()'"
+                        ),
+                        mspan,
+                    )
+                    .with_fix(
+                        format!("Replace with '{member}()'"),
+                        mspan,
+                        format!("{member}()"),
+                    ),
+                );
+            }
+            return;
+        }
+        let names: Vec<String> = functions.iter().map(|f| f.name.to_string()).collect();
+        let best = crate::numeric::aliases(namespace)
+            .iter()
+            .find(|(from, _)| *from == member)
+            .map(|(_, to)| to.to_string())
+            .or_else(|| closest_match(member, &names))
+            .and_then(|name| functions.iter().find(|f| f.name == name));
+        let mut diag = Diagnostic::error(
+            "E0114",
+            "type",
+            format!("Unknown member '{namespace}.{member}'"),
+            mspan,
+        );
+        diag = match best {
+            Some(function) if function.params.is_empty() => diag
+                .with_hint(format!("Did you mean '{namespace}.{}'?", call(function)))
+                .with_fix(
+                    format!("Replace with '{}'", call(function)),
+                    mspan,
+                    call(function),
+                ),
+            Some(function) => {
+                diag.with_hint(format!("Did you mean '{namespace}.{}'?", call(function)))
+            }
+            None => diag.with_hint(format!(
+                "Available '{namespace}' functions: {}.",
+                names.join(", ")
+            )),
+        };
+        self.diagnostics.push(diag);
     }
 
     fn check_json_call(&mut self, method: &str, callee: &Expr, args: &[CallArg], call_span: Span) {
@@ -4731,8 +6233,9 @@ impl<'a> Checker<'a> {
         let mut provided = HashSet::new();
         let field_names: Vec<String> = model.fields.iter().map(|f| f.name.clone()).collect();
 
-        for arg in args {
-            if let Some(name) = &arg.name {
+        for (index, arg) in args.iter().enumerate() {
+            let name = arg.name.as_ref().or_else(|| field_names.get(index));
+            if let Some(name) = name {
                 if !model.fields.iter().any(|f| f.name == *name) {
                     let fspan = arg.name_span.unwrap_or(arg.span);
                     let mut diag = Diagnostic::error(
@@ -4747,35 +6250,47 @@ impl<'a> Checker<'a> {
                             .with_fix(format!("Replace with '{}'", best), fspan, best);
                     }
                     self.diagnostics.push(diag);
-                } else {
-                    provided.insert(name.clone());
+                } else if !provided.insert(name.clone()) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0102",
+                        "type",
+                        format!("Field '{name}' provided twice for '{}'", model.name),
+                        arg.span,
+                    ));
                 }
+            } else {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0102",
+                    "type",
+                    format!(
+                        "Too many positional arguments for '{}', which has {} fields",
+                        model.name,
+                        field_names.len()
+                    ),
+                    arg.span,
+                ));
             }
         }
 
-        // Only verify required fields if named args were used
-        let all_named = !args.is_empty() && args.iter().all(|a| a.name.is_some());
-        if all_named || args.is_empty() {
-            for field in &model.fields {
-                if field.default.is_none() && !provided.contains(&field.name) {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0106",
-                            "type",
-                            format!(
-                                "Missing required field '{}' when constructing model '{}'",
-                                field.name, model.name
-                            ),
-                            call_span,
-                        )
-                        .with_hint(format!(
-                            "Pass '{}: <{}>' to {}().",
-                            field.name,
-                            field.ty.display(),
-                            model.name
-                        )),
-                    );
-                }
+        for field in &model.fields {
+            if field.default.is_none() && !provided.contains(&field.name) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0106",
+                        "type",
+                        format!(
+                            "Missing required field '{}' when constructing model '{}'",
+                            field.name, model.name
+                        ),
+                        call_span,
+                    )
+                    .with_hint(format!(
+                        "Pass '{}: <{}>' to {}().",
+                        field.name,
+                        field.ty.display(),
+                        model.name
+                    )),
+                );
             }
         }
     }
@@ -4789,35 +6304,113 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-pub(crate) fn closest_match(target: &str, candidates: &[String]) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
+/// The spelling the author most likely meant, or nothing when no candidate is
+/// close. A suggestion can be applied by `fix`, so a loose guess such as
+/// `range` -> `rand` would silently change what a program does.
+pub fn closest_match(target: &str, candidates: &[String]) -> Option<String> {
+    let len = target.chars().count();
+    let threshold = match len {
+        0..=3 => 0,
+        4..=5 => 1,
+        6..=9 => 2,
+        _ => 3,
+    };
+    let lower = target.to_lowercase();
+    let mut best: Option<(usize, &String)> = None;
     for cand in candidates {
-        let dist = levenshtein(target, cand);
-        let threshold = (target.len().max(cand.len()) / 2).max(2);
-        if dist <= threshold {
-            match &best {
-                Some((d, _)) if dist >= *d => {}
-                _ => best = Some((dist, cand.clone())),
-            }
+        if cand == target {
+            continue;
+        }
+        let cand_lower = cand.to_lowercase();
+        let dist = if cand_lower == lower {
+            0
+        } else if len >= 4 && (cand_lower.starts_with(&lower) || lower.starts_with(&cand_lower)) {
+            // `timeout` for `timeout_ms`: a truncated or extended name.
+            1
+        } else {
+            typo_distance(&lower, &cand_lower)
+        };
+        // A changed letter in a very short name gives a different name: `map` is
+        // not `max`. A dropped letter is still a typo: `txt` for `text`.
+        let dropped_letter = len == 3 && dist == 1 && cand_lower.chars().count() == 4;
+        if (dist <= threshold || dropped_letter) && best.map_or(true, |(d, _)| dist < d) {
+            best = Some((dist, cand));
         }
     }
-    best.map(|(_, s)| s)
+    best.map(|(_, s)| s.clone())
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+/// Edit distance in which swapping two neighbouring letters counts once.
+fn typo_distance(a: &str, b: &str) -> usize {
     let av: Vec<char> = a.chars().collect();
     let bv: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=bv.len()).collect();
-    let mut curr = vec![0; bv.len() + 1];
-    for (i, ca) in av.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, cb) in bv.iter().enumerate() {
-            let cost = if ca == cb { 0 } else { 1 };
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
+    let mut rows = vec![vec![0usize; bv.len() + 1]; av.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[bv.len()]
+    for j in 0..=bv.len() {
+        rows[0][j] = j;
+    }
+    for i in 1..=av.len() {
+        for j in 1..=bv.len() {
+            let cost = usize::from(av[i - 1] != bv[j - 1]);
+            let mut d = (rows[i - 1][j] + 1)
+                .min(rows[i][j - 1] + 1)
+                .min(rows[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && av[i - 1] == bv[j - 2] && av[i - 2] == bv[j - 1] {
+                d = d.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = d;
+        }
+    }
+    rows[av.len()][bv.len()]
+}
+
+/// Names carried over from other languages, with the Orkalio way to write them.
+fn foreign_name_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "range" => "Write a range: 'for i in 0..n { ... }'. Use 0..=n to include n.",
+        "println" | "printf" | "echo" | "puts" | "console" | "System" | "fmt" => {
+            "Use print(value). Several values: print(a, b)."
+        }
+        "str" | "String" | "toString" => {
+            "Use value.to_string(), or interpolate it: \"total: {value}\"."
+        }
+        "int" | "Int" | "parseInt" | "Number" => {
+            "Use text.parse_int(), which returns Option<Int>. Example: text.parse_int().unwrap_or(0)."
+        }
+        "float" | "Float" | "parseFloat" => {
+            "Use text.parse_float(), which returns Option<Float>."
+        }
+        "Map" | "dict" | "HashMap" | "Object" | "map" => {
+            "Write a map literal: {\"key\": value}. The empty map is {:}."
+        }
+        "List" | "list" | "Array" | "array" | "Vec" | "vec" => {
+            "Write a list literal: [a, b]. The empty list is []."
+        }
+        "True" | "False" => "Booleans are lowercase: true and false.",
+        "this" | "self" => {
+            "There is no this or self. A function receives the values it needs as parameters."
+        }
+        "sleep" | "setTimeout" | "delay" => "Use time.wait(milliseconds).",
+        "fetch" | "requests" | "axios" => {
+            "Use net.get(url) or net.post(url, body). Both return Result<String, String>."
+        }
+        "JSON" => "Use json.encode(value) and json.decode(\"Model\", text).",
+        "Math" => {
+            "Use floor, ceil, round, min, max and abs directly, or math.sqrt, math.sin, math.pi()."
+        }
+        "go" | "goroutine" | "thread" | "Thread" => {
+            "Start a routine with 'spawn { ... }' and wait for it with handle.join()."
+        }
+        "chan" | "Channel" | "make" => {
+            "Create a channel with 'let c = channel<Int>()', then c.send(value) and c.receive()."
+        }
+        "elif" | "elsif" | "elseif" => "Write 'else if'.",
+        "and" | "or" | "not" => "Use &&, || and ! for boolean logic.",
+        "nil" | "null" | "undefined" => "Use none for a missing value.",
+        _ => return None,
+    })
 }
 
 /// A local binding named like a view method shadows it at call sites.
@@ -4831,7 +6424,34 @@ fn scope_shadows_fn(
     false
 }
 
-fn normalize_http_route_path(path: &str) -> String {
+fn invalid_route(path: &str) -> Option<String> {
+    if !path.starts_with('/') || path.contains(['?', '#']) {
+        return Some(format!(
+            "Route '{path}' must start with '/' and contain no query or fragment"
+        ));
+    }
+    let mut seen = HashSet::new();
+    for segment in path.trim_end_matches('/').split('/').skip(1) {
+        if matches!(segment, "" | "." | "..") {
+            return Some(format!(
+                "Route '{path}' contains an empty or relative segment"
+            ));
+        }
+        if let Some(name) = segment.strip_prefix(':') {
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Some(format!("Invalid route parameter '{segment}' in '{path}'"));
+            }
+            if !seen.insert(name) {
+                return Some(format!("Duplicate route parameter ':{name}' in '{path}'"));
+            }
+        }
+    }
+    None
+}
+
+fn normalize_route_path(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
         return "/".to_string();
@@ -4846,7 +6466,10 @@ fn normalize_http_route_path(path: &str) -> String {
 pub fn validate_cron_expr(expr: &str) -> Result<(), String> {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
-        return Err(format!("expected 5 space-separated fields, got {}", fields.len()));
+        return Err(format!(
+            "expected 5 space-separated fields, got {}",
+            fields.len()
+        ));
     }
     let bounds: [(u32, u32, &str); 5] = [
         (0, 59, "minute"),

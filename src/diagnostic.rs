@@ -231,7 +231,12 @@ impl Diagnostic {
         } else {
             1
         };
-        out.push_str(&format!("{} | {}{}\n", pad, caret_pad, "^".repeat(caret_len)));
+        out.push_str(&format!(
+            "{} | {}{}\n",
+            pad,
+            caret_pad,
+            "^".repeat(caret_len)
+        ));
         if let Some(hint) = &self.hint {
             out.push_str(&format!("{} = hint: {}\n", pad, hint));
         }
@@ -251,8 +256,24 @@ pub fn diagnostics_to_json(file: &SourceFile, diagnostics: &[Diagnostic]) -> Str
     Json::obj(vec![
         ("ok", Json::Bool(!has_errors)),
         ("file", Json::s(&file.name)),
-        ("error_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Error).count())),
-        ("warning_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Warning).count())),
+        (
+            "error_count",
+            Json::n(
+                diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .count(),
+            ),
+        ),
+        (
+            "warning_count",
+            Json::n(
+                diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Warning)
+                    .count(),
+            ),
+        ),
         ("diagnostics", Json::Arr(arr)),
     ])
     .to_pretty()
@@ -260,13 +281,41 @@ pub fn diagnostics_to_json(file: &SourceFile, diagnostics: &[Diagnostic]) -> Str
 
 pub fn diagnostics_to_json_with_map(map: &FileMap, diagnostics: &[Diagnostic]) -> String {
     let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    let arr = diagnostics.iter().map(|d| d.to_json_with_map(map)).collect();
+    let arr = diagnostics
+        .iter()
+        .map(|d| d.to_json_with_map(map))
+        .collect();
     Json::obj(vec![
         ("ok", Json::Bool(!has_errors)),
         ("file", Json::s(&map.primary().name)),
         ("files_loaded", Json::n(map.entries.len())),
-        ("error_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Error).count())),
-        ("warning_count", Json::n(diagnostics.iter().filter(|d| d.severity == Severity::Warning).count())),
+        (
+            "fixable_count",
+            Json::n(
+                diagnostics
+                    .iter()
+                    .filter(|d| !d.suggested_fixes.is_empty())
+                    .count(),
+            ),
+        ),
+        (
+            "error_count",
+            Json::n(
+                diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .count(),
+            ),
+        ),
+        (
+            "warning_count",
+            Json::n(
+                diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Warning)
+                    .count(),
+            ),
+        ),
         ("diagnostics", Json::Arr(arr)),
     ])
     .to_pretty()

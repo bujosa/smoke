@@ -17,9 +17,11 @@ function __ae_is_ok(v) { return Boolean(v && v._tag === "Ok"); }
 function __ae_is_err(v) { return Boolean(v && v._tag === "Err"); }
 function __ae_is_some(v) { return Boolean(v && v._tag === "Some"); }
 function __ae_is_none(v) { return Boolean(v && v._tag === "None"); }
+// These signal programming failures, not recoverable task outcomes.
+class __ae$Panic extends Error {}
 function __ae_unwrap(v) {
   if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
-  throw new Error("Aether unwrap failed: " + JSON.stringify(v));
+  throw new __ae$Panic("unwrap failed: the value is " + __ae_show(v, true));
 }
 function __ae_unwrap_or(v, fallback) {
   if (v && (v._tag === "Ok" || v._tag === "Some")) return v.value;
@@ -86,7 +88,43 @@ function uid() {
   return out;
 }
 function now() { return Date.now(); }
-function print(...args) { console.log(...args); }
+// Values print the way they are written in source: ok(5), some("x"), none, ["a", "b"].
+function __ae_show(v, nested) {
+  if (typeof v === "string") return nested ? JSON.stringify(v) : v;
+  if (v === null || v === undefined) return "none";
+  if (typeof v === "function") return "<fn>";
+  if (typeof v !== "object") return String(v);
+  if (Array.isArray(v)) return "[" + v.map((x) => __ae_show(x, true)).join(", ") + "]";
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return null;
+  if (typeof v._tag === "string") {
+    if (v._tag === "None") return "none";
+    if (v._tag === "Ok") return "ok(" + __ae_show(v.value, true) + ")";
+    if (v._tag === "Err") return "err(" + __ae_show(v.error, true) + ")";
+    if (v._tag === "Some") return "some(" + __ae_show(v.value, true) + ")";
+    return "value" in v ? v._tag + "(" + __ae_show(v.value, true) + ")" : v._tag;
+  }
+  const fields = Object.keys(v).map((k) => {
+    const shown = __ae_show(v[k], true);
+    return (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k : JSON.stringify(k)) + ": " + (shown === null ? String(v[k]) : shown);
+  });
+  return "{" + fields.join(", ") + "}";
+}
+function __ae_text(v) {
+  const shown = __ae_show(v, false);
+  return shown === null ? String(v) : shown;
+}
+function __ae_assert_eq(left, right, equal, label) {
+  if (__ae_eq(left, right) === equal) return;
+  const show = (v) => { const s = __ae_show(v, true); return s === null ? String(v) : s; };
+  throw new __ae$Panic(label + "\n  left:  " + show(left) + "\n  right: " + show(right));
+}
+function print(...args) {
+  console.log(...args.map((a) => {
+    const shown = __ae_show(a, false);
+    return shown === null ? a : shown;
+  }));
+}
 function floor(n) { return Math.floor(Number(n)); }
 function ceil(n) { return Math.ceil(Number(n)); }
 function round(n) { return Math.round(Number(n)); }
@@ -149,8 +187,23 @@ function __ae_map_remove(m, k) {
   delete m[key];
   return true;
 }
+let __ae_taskContext;
 const time = {
-  wait(ms) { return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))); },
+  wait(ms) {
+    return new Promise((resolve, reject) => {
+      const signal = __ae_taskContext?.getStore();
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      }, Math.max(0, Number(ms) || 0));
+      function cancel() {
+        clearTimeout(timer);
+        reject(new Error("Task cancelled"));
+      }
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, {once:true});
+    });
+  },
   now() { return Date.now(); },
   iso() { return new Date().toISOString(); },
 };
@@ -188,6 +241,70 @@ const rand = {
   pick(list) {
     if (!Array.isArray(list) || list.length === 0) return None;
     return some(list[Math.floor(this.float() * list.length)]);
+  },
+};
+const math = {
+  sin(x) { return Math.sin(Number(x)); },
+  cos(x) { return Math.cos(Number(x)); },
+  sqrt(x) { return Math.sqrt(Number(x)); },
+  atan2(y, x) { return Math.atan2(Number(y), Number(x)); },
+  pi() { return Math.PI; },
+  lerp(a, b, t) {
+    const from = Number(a), to = Number(b), at = Number(t);
+    return at === 1 ? to : from + (to - from) * at;
+  },
+};
+const physics = {
+  fall(y0, vy, g, t) {
+    const at = Number(t);
+    return Number(y0) + Number(vy) * at + 0.5 * Number(g) * at * at;
+  },
+  // Position at time t of a body that starts like `fall` and rebounds off `floor`.
+  // The floor lies where g pulls. Each impact keeps `restitution` of the speed.
+  bounce(y0, vy, g, floor, restitution, t) {
+    const ground = Number(floor), a = Math.abs(Number(g)), at = Math.max(0, Number(t));
+    const e = Math.min(1, Math.max(0, Number(restitution)));
+    // Work with the height above the floor and the speed away from it.
+    const down = Number(g) > 0 || (Number(g) === 0 && ground >= Number(y0)) ? 1 : -1;
+    const h0 = Math.max(0, (ground - Number(y0)) * down), u = -Number(vy) * down;
+    const place = h => ground - down * Math.max(0, h);
+    if (a === 0) {
+      // Without gravity the body reflects once and leaves.
+      if (!(u < 0) || at * -u <= h0) return place(h0 + u * at);
+      return place(e * (at * -u - h0));
+    }
+    const impact = Math.sqrt(u * u + 2 * a * h0), first = (u + impact) / a;
+    if (!(at > first)) return place(h0 + u * at - 0.5 * a * at * at);
+    let rest = at - first, speed = e * impact, flight = 2 * speed / a;
+    if (!(flight > 0)) return ground;
+    if (e === 1) rest %= flight;
+    // Sums and products only, so the early rebounds match on every engine.
+    for (let i = 0; i < 256 && rest > flight; i++) {
+      rest -= flight;
+      speed *= e;
+      flight = 2 * speed / a;
+    }
+    if (rest > flight) {
+      // Many rebounds later the geometric series gives the flight in one step.
+      const left = 1 - rest * (1 - e) / flight;
+      if (!(left > 0)) return ground;
+      const done = Math.pow(e, Math.floor(Math.log(left) / Math.log(e)));
+      rest = Math.max(0, rest - flight * (1 - done) / (1 - e));
+      speed *= done;
+      flight = 2 * speed / a;
+      while (rest > flight && flight > 0) {
+        rest -= flight;
+        speed *= e;
+        flight = 2 * speed / a;
+      }
+      if (!(flight > 0)) return ground;
+    }
+    return place(speed * rest - 0.5 * a * rest * rest);
+  },
+  hit(x1, y1, r1, x2, y2, r2) {
+    const dx = Number(x2) - Number(x1), dy = Number(y2) - Number(y1);
+    const reach = Math.abs(Number(r1)) + Math.abs(Number(r2));
+    return dx * dx + dy * dy <= reach * reach;
   },
 };
 
@@ -298,6 +415,21 @@ function __ae_net_glob(pattern, target) {
   const parts = String(pattern).split("*").map((s) => s.replace(/[.+?^${}()|[\]\\\/-]/g, "\\$&"));
   return new RegExp("^" + parts.join(".*") + "$").test(target);
 }
+// A request deadline is recoverable by its caller. Cancellation of the entire
+// task unwinds it instead, even if a transport resolves after its signal fires.
+function __ae$requestScope(timeoutMs) {
+  const group = __ae_taskContext?.getStore();
+  if (group?.aborted) throw new Error("Task cancelled");
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const stop = () => controller?.abort();
+  group?.addEventListener("abort", stop, {once:true});
+  return { controller, finish() {
+    if (timer) clearTimeout(timer);
+    group?.removeEventListener("abort", stop);
+    if (group?.aborted) throw new Error("Task cancelled");
+  } };
+}
 async function __ae_net_request(method, url, body, opts) {
   const o = opts || {};
   const target = String(url);
@@ -314,8 +446,7 @@ async function __ae_net_request(method, url, body, opts) {
   }
   if (typeof fetch !== "function") return err(label + ": fetch is not available in this runtime");
   const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 10000;
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const {controller, finish} = __ae$requestScope(timeoutMs);
   try {
     const headers = {};
     if (o.headers && typeof o.headers === "object") {
@@ -338,7 +469,7 @@ async function __ae_net_request(method, url, body, opts) {
     if (e && e.name === "AbortError") return err(label + " timed out after " + timeoutMs + "ms");
     return err("Network error: " + __ae_errmsg(e));
   } finally {
-    if (timer) clearTimeout(timer);
+    finish();
   }
 }
 const net = {
@@ -370,14 +501,17 @@ function __ae_ai_env(k) {
       if (r && r._tag === "Some" && r.value) return String(r.value);
     }
   } catch (_) {}
-  if (typeof globalThis !== "undefined" && globalThis.__aeEdgeEnv && globalThis.__aeEdgeEnv[k]) {
-    return String(globalThis.__aeEdgeEnv[k]);
-  }
   if (typeof process !== "undefined" && process.env && process.env[k]) {
     return String(process.env[k]);
   }
   return "";
 }
+const __aeMailbox = [];
+let __aeEmailTestMode = false;
+function __ae_email_reset() { __aeMailbox.length = 0; __aeEmailTestMode = true; }
+
+// Providers resolve configuration through their own execution context.
+function __ae_bindProviders(__ae_ai_env) {
 function __ae_ai_match_mock(target) {
   if (__aeAiMocks === null) return null;
   const hay = String(target || "");
@@ -420,8 +554,7 @@ async function __ae_ai_complete_raw(prompt, opts, jsonMode) {
   if (typeof fetch !== "function") return err("ai: fetch is not available in this runtime");
   const { kind, model } = __ae_ai_provider(o.model);
   const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 30000;
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const {controller, finish} = __ae$requestScope(timeoutMs);
   try {
     const sys = o.system ? String(o.system) : "";
     const temp = o.temperature !== undefined && o.temperature !== null ? Number(o.temperature) : undefined;
@@ -482,7 +615,7 @@ async function __ae_ai_complete_raw(prompt, opts, jsonMode) {
     if (e && e.name === "AbortError") return err("ai request timed out after " + timeoutMs + "ms");
     return err("ai error: " + __ae_errmsg(e));
   } finally {
-    if (timer) clearTimeout(timer);
+    finish();
   }
 }
 const ai = {
@@ -508,8 +641,7 @@ const ai = {
     if (typeof fetch !== "function") return err("ai.stream: fetch is not available in this runtime");
     const { kind, model } = __ae_ai_provider(o.model);
     const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 60000;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const {controller, finish} = __ae$requestScope(timeoutMs);
     try {
       const sys = o.system ? String(o.system) : "";
       const temp = o.temperature !== undefined && o.temperature !== null ? Number(o.temperature) : undefined;
@@ -592,7 +724,7 @@ const ai = {
       if (e && e.name === "AbortError") return err("ai.stream timed out after " + timeoutMs + "ms");
       return err("ai.stream error: " + __ae_errmsg(e));
     } finally {
-      if (timer) clearTimeout(timer);
+      finish();
     }
   },
   async extract(dec, modelName, schemaJson, prompt, opts) {
@@ -623,8 +755,7 @@ const ai = {
     if (typeof fetch !== "function") return err("ai.embed: fetch is not available in this runtime");
     const model = String(o.model || __ae_ai_env("AI_EMBED_MODEL") || "text-embedding-3-small");
     const timeoutMs = Number(o.timeout_ms) > 0 ? Number(o.timeout_ms) : 30000;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const {controller, finish} = __ae$requestScope(timeoutMs);
     try {
       const isGemini = model.toLowerCase().includes("gemini") || (!__ae_ai_env("OPENAI_API_KEY") && !__ae_ai_env("AI_API_KEY") && Boolean(__ae_ai_env("GEMINI_API_KEY")));
       let url = "";
@@ -660,7 +791,7 @@ const ai = {
       if (e && e.name === "AbortError") return err("ai.embed timed out after " + timeoutMs + "ms");
       return err("ai.embed error: " + __ae_errmsg(e));
     } finally {
-      if (timer) clearTimeout(timer);
+      finish();
     }
   },
   cosine(a, b) {
@@ -684,9 +815,6 @@ const ai = {
 };
 
 // ---- email: zero-dep transactional email (Resend / SendGrid / Postmark / local mailbox) ----
-const __aeMailbox = [];
-let __aeEmailTestMode = false;
-function __ae_email_reset() { __aeMailbox.length = 0; __aeEmailTestMode = true; }
 const email = {
   async send(a, b, c, d) {
     const opts = (a && typeof a === "object" && !Array.isArray(a))
@@ -745,6 +873,10 @@ const email = {
   last_to() { return __aeMailbox.length ? some(__aeMailbox[__aeMailbox.length - 1].to) : None; },
   last_subject() { return __aeMailbox.length ? some(__aeMailbox[__aeMailbox.length - 1].subject) : None; },
 };
+
+return {ai, email};
+}
+const {ai, email} = __ae_bindProviders(__ae_ai_env);
 
 // ---- crypto: universal pure SHA-256, Base64, UUID + server AES-256-GCM (uses [secrets]) ----
 function __ae_pure_sha256_bytes(bytes) {
@@ -860,9 +992,19 @@ const __ae_crypto = {
 
 #[derive(Clone, Default)]
 pub struct EmitCtx {
+    pub postgres: bool,
+    pub callback_aliases: std::sync::Arc<HashMap<crate::span::Span, String>>,
+    pub local_calls: std::sync::Arc<HashMap<crate::span::Span, std::sync::Arc<Expr>>>,
+    pub async_locals: HashSet<crate::span::Span>,
+    pub client_async_locals: HashSet<crate::span::Span>,
+    pub binding_calls: std::sync::Arc<HashSet<crate::span::Span>>,
+    pub task_ops: std::sync::Arc<HashMap<crate::span::Span, TaskOp>>,
+    pub task_calls: std::sync::Arc<HashSet<crate::span::Span>>,
+    pub model_updates: std::sync::Arc<HashMap<crate::span::Span, String>>,
+    pub shown_parts: std::sync::Arc<HashSet<crate::span::Span>>,
     pub models: HashMap<String, Vec<String>>,
     /// Compact JSON schema descriptors per model for `ai.extract`.
-    pub model_schemas: HashMap<String, String>,
+    pub model_schemas: std::sync::Arc<crate::schema::ModelSchemas>,
     pub enums: HashMap<String, HashMap<String, bool>>,
     pub services: HashSet<String>,
     pub views: HashSet<String>,
@@ -890,6 +1032,8 @@ pub struct EmitCtx {
     pub state_setter_mode: StateMode,
     /// Client realm: every `Service.method(...)` call is an awaited RPC.
     pub async_service_calls: bool,
+    /// Name position of the program's starting point, where a failed `?` stops the program.
+    pub entry: Option<crate::span::Span>,
 }
 
 #[derive(Debug, Clone)]
@@ -907,8 +1051,26 @@ pub enum StateMode {
 }
 
 impl EmitCtx {
+    pub fn for_postgres(program: &Program) -> Self {
+        let mut ctx = Self::from_program(program);
+        ctx.postgres = true;
+        ctx.infer_async(program);
+        ctx
+    }
+
     pub fn from_program(program: &Program) -> Self {
-        let mut ctx = Self::default();
+        let mut ctx = Self {
+            local_calls: program.local_calls.clone(),
+            callback_aliases: program.callback_aliases.clone(),
+            binding_calls: program.binding_calls.clone(),
+            task_ops: program.task_ops.clone(),
+            task_calls: program.task_calls.clone(),
+            model_updates: program.model_updates.clone(),
+            shown_parts: program.shown_parts.clone(),
+            model_schemas: std::sync::Arc::new(crate::schema::ModelSchemas::new(program)),
+            entry: super::console::entry(program).map(|f| f.name_span),
+            ..Self::default()
+        };
         for item in &program.items {
             match item {
                 Item::Model(m) => {
@@ -916,19 +1078,6 @@ impl EmitCtx {
                         m.name.clone(),
                         m.fields.iter().map(|f| f.name.clone()).collect(),
                     );
-                    let pairs: Vec<String> = m
-                        .fields
-                        .iter()
-                        .map(|f| {
-                            format!(
-                                "{}: {}",
-                                escape_str(&f.name),
-                                escape_str(&f.ty.display())
-                            )
-                        })
-                        .collect();
-                    ctx.model_schemas
-                        .insert(m.name.clone(), format!("{{{}}}", pairs.join(", ")));
                 }
                 Item::Enum(e) => {
                     let variants = e
@@ -951,7 +1100,8 @@ impl EmitCtx {
                     ctx.views.insert(v.name.clone());
                     let method_names: Vec<String> =
                         v.methods.iter().map(|m| m.name.clone()).collect();
-                    let state_names: Vec<String> = v.states.iter().map(|s| s.name.clone()).collect();
+                    let state_names: Vec<String> =
+                        v.states.iter().map(|s| s.name.clone()).collect();
                     for m in &v.methods {
                         ctx.view_methods
                             .entry(m.name.clone())
@@ -988,7 +1138,7 @@ impl EmitCtx {
     fn infer_async(&mut self, program: &Program) {
         // --- server realm ---
         loop {
-            let mut changed = false;
+            let mut changed = self.infer_local_calls(program);
             for item in &program.items {
                 match item {
                     Item::Fn(f) if f.extern_from.is_none() => {
@@ -1018,7 +1168,7 @@ impl EmitCtx {
         let mut client = self.clone();
         client.async_service_calls = true;
         loop {
-            let mut changed = false;
+            let mut changed = client.infer_local_calls(program);
             for item in &program.items {
                 if let Item::Fn(f) = item {
                     if f.extern_from.is_none()
@@ -1035,6 +1185,22 @@ impl EmitCtx {
             }
         }
         self.client_async_fns = client.client_async_fns;
+        self.client_async_locals = client.async_locals;
+    }
+
+    fn infer_local_calls(&mut self, program: &Program) -> bool {
+        let mut changed = false;
+        for (span, body) in program.local_calls.iter() {
+            if !self.async_locals.contains(span) && expr_contains_async_call(body, self) {
+                self.async_locals.insert(*span);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn local_is_async(&self, span: crate::span::Span, client: bool) -> bool {
+        self.async_locals.contains(&span) || (client && self.client_async_locals.contains(&span))
     }
 
     /// Is a call to the function / view method `name` awaited in the current realm?
@@ -1162,10 +1328,22 @@ fn decoder_expr_with(
     is_model: &dyn Fn(&str) -> bool,
     is_enum: &dyn Fn(&str) -> bool,
 ) -> String {
+    scoped_decoder(ty, is_model, is_enum, &[])
+}
+
+fn scoped_decoder(
+    ty: &TypeExpr,
+    is_model: &dyn Fn(&str) -> bool,
+    is_enum: &dyn Fn(&str) -> bool,
+    params: &[TypeParam],
+) -> String {
+    if let Some(i) = params.iter().position(|p| p.name == ty.name) {
+        return format!("(__types[{i}] || __ae_dec_any)");
+    }
     let arg = |idx: usize| -> String {
         ty.args
             .get(idx)
-            .map(|a| decoder_expr_with(a, is_model, is_enum))
+            .map(|a| scoped_decoder(a, is_model, is_enum, params))
             .unwrap_or_else(|| "__ae_dec_any".to_string())
     };
     match ty.name.as_str() {
@@ -1177,17 +1355,36 @@ fn decoder_expr_with(
         "List" => format!("((v, p) => __ae_dec_list(v, p, {}))", arg(0)),
         "Option" => format!("((v, p) => __ae_dec_option(v, p, {}))", arg(0)),
         "Result" => format!("((v, p) => __ae_dec_result(v, p, {}, {}))", arg(0), arg(1)),
-        "Map" => format!("((v, p) => __ae_dec_map(v, p, {}))", arg(1)),
+        "Map" => format!(
+            "((v, p) => __ae_dec_map(v, p, {}))",
+            arg(ty.args.len().saturating_sub(1))
+        ),
+        name if is_model(name) && !ty.args.is_empty() => format!(
+            "((v,p)=>__ae_decode_{name}(v,p,[{}]))",
+            (0..ty.args.len()).map(arg).collect::<Vec<_>>().join(", ")
+        ),
         name if is_model(name) || is_enum(name) => format!("__ae_decode_{}", name),
         _ => "__ae_dec_any".to_string(),
     }
 }
 
 pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
+    emit_models(program, ctx, "")
+}
+
+pub fn emit_models_ts(program: &Program, ctx: &EmitCtx) -> String {
+    // The decoder fills a dynamic field bag before invoking the constructor.
+    emit_models(program, ctx, ": Record<string, any>")
+}
+
+fn emit_models(program: &Program, ctx: &EmitCtx, input_type: &str) -> String {
     let mut out = String::new();
     for item in &program.items {
         if let Item::Model(m) = item {
-            out.push_str(&format!("function {}(input = {{}}) {{\n", m.name));
+            out.push_str(&format!(
+                "function {}(input{input_type} = {{}}) {{\n",
+                m.name
+            ));
             for f in &m.fields {
                 if let Some(def) = &f.default {
                     out.push_str(&format!(
@@ -1201,23 +1398,45 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
                 } else {
                     out.push_str(&format!("  const {} = input.{};\n", f.name, f.name));
                 }
-                if let Some(constraint) = &f.constraint {
-                    out.push_str(&format!(
-                        "  if (!({})) {{ throw new Error(\"Model constraint failed on {}.{}\"); }}\n",
-                        emit_expr(constraint, ctx),
-                        m.name,
-                        f.name
-                    ));
-                }
             }
             let names: Vec<String> = m.fields.iter().map(|f| f.name.clone()).collect();
-            out.push_str(&format!("  return {{ {} }};\n", names.join(", ")));
-            out.push_str("}\n");
+            let object = format!("{{ {} }}", names.join(", "));
+            if m.fields.iter().any(|f| f.constraint.is_some()) {
+                out.push_str(&format!(
+                    "  return __ae_validate_{}({object});\n}}\n",
+                    m.name
+                ));
+                // A where clause only sees its own field, so a partial patch can
+                // be checked without a read/modify/write race or an extra query.
+                out.push_str(&format!(
+                    "function __ae_validate_{}(__aeRow{input_type}) {{\n",
+                    m.name
+                ));
+                for f in &m.fields {
+                    if let Some(constraint) = &f.constraint {
+                        let key = &f.name;
+                        out.push_str(&format!(
+                            "  if (Object.prototype.hasOwnProperty.call(__aeRow, \"{key}\")) {{\n    const {key} = __aeRow.{key};\n    if (!({})) throw Object.assign(new Error(\"Model constraint failed on {}.{key}\"), {{ __aeValidation: true }});\n  }}\n",
+                            emit_expr(constraint,ctx),m.name
+                        ));
+                    }
+                }
+                out.push_str("  return __aeRow;\n}\n");
+            } else {
+                out.push_str(&format!("  return {object};\n}}\n"));
+            }
 
             // Typed decoder: validates shape + primitives, applies defaults and `where`
             // constraints (through the constructor) and strips unknown keys.
+            let params = if m.type_params.is_empty() {
+                ""
+            } else if input_type.is_empty() {
+                ", __types = []"
+            } else {
+                ", __types: any[] = []"
+            };
             out.push_str(&format!(
-                "function __ae_decode_{}(v, p = {}) {{\n  const o = __ae_dec_object(v, p, {});\n  const input = {{}};\n  let f;\n",
+                "function __ae_decode_{}(v, p = {}{params}) {{\n  const o = __ae_dec_object(v, p, {});\n  const input{input_type} = {{}};\n  let f;\n",
                 m.name,
                 escape_str(&m.name),
                 escape_str(&m.name)
@@ -1225,7 +1444,12 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
             for f in &m.fields {
                 let key = escape_str(&f.name);
                 let path = format!("p + {}", escape_str(&format!(".{}", f.name)));
-                let dec = decoder_expr(&f.ty, ctx);
+                let dec = scoped_decoder(
+                    &f.ty,
+                    &|n| ctx.models.contains_key(n),
+                    &|n| ctx.enums.contains_key(n),
+                    &m.type_params,
+                );
                 out.push_str(&format!("  f = __ae_own(o, {});\n", key));
                 if f.default.is_some() {
                     out.push_str(&format!(
@@ -1250,7 +1474,8 @@ pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
-fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+/// Every name an expression mentions, including the functions and models it calls.
+pub(crate) fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
     match &expr.kind {
         ExprKind::Ident(n) => {
             out.insert(n.clone());
@@ -1350,7 +1575,9 @@ fn collect_refs_in_block(blk: &Block, out: &mut HashSet<String>) {
 
 fn collect_refs_in_ui_node(node: &UiNode, out: &mut HashSet<String>) {
     match node {
-        UiNode::Element { props, children, .. } => {
+        UiNode::Element {
+            props, children, ..
+        } => {
             for p in props {
                 collect_refs_in_expr(&p.value, out);
             }
@@ -1418,7 +1645,7 @@ fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<St
         .items
         .iter()
         .filter_map(|it| match it {
-            Item::Fn(f) => Some((f.name.as_str(), f)),
+            Item::Fn(f) => Some((f.name.as_str(), f.as_ref())),
             _ => None,
         })
         .collect();
@@ -1441,6 +1668,44 @@ fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<St
     visited
 }
 
+/// Top-level constants as `const` declarations, each after the ones it reads.
+/// `reachable` limits the output to the names the emitted code mentions, so a client
+/// bundle never carries a constant that only the server uses.
+fn emit_consts_js(program: &Program, ctx: &EmitCtx, reachable: Option<&HashSet<String>>) -> String {
+    let consts: Vec<&ConstDecl> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Const(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let mut keep = reachable.cloned();
+    if let Some(keep) = &mut keep {
+        // A constant in use keeps the earlier constants its value reads.
+        for c in consts.iter().rev() {
+            if keep.contains(&c.name) {
+                collect_refs_in_expr(&c.value, keep);
+            }
+        }
+    }
+    let mut out = String::new();
+    for c in consts {
+        if keep.as_ref().is_some_and(|k| !k.contains(&c.name)) {
+            continue;
+        }
+        out.push_str(&format!(
+            "const {} = {};\n",
+            c.name,
+            emit_expr(&c.value, ctx)
+        ));
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
 fn collect_model_refs(program: &Program, out: &mut HashSet<String>) {
     for item in &program.items {
         if let Item::Model(m) = item {
@@ -1457,10 +1722,13 @@ fn collect_model_refs(program: &Program, out: &mut HashSet<String>) {
 }
 
 /// Tree-shaken server function emitter: omits client-only UI helpers unreachable from any service
-/// or model constraint/default.
+/// or model constraint/default. Top-level constants come first.
 pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     use crate::checker::{effect_realm, EffectRealm};
-    let has_services = program.items.iter().any(|it| matches!(it, Item::Service(_)));
+    let has_services = program
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::Service(_)));
     let reachable = if has_services {
         let mut seeds = HashSet::new();
         collect_model_refs(program, &mut seeds);
@@ -1476,7 +1744,7 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
         None
     };
 
-    let mut out = String::new();
+    let mut out = emit_consts_js(program, ctx, None);
     for item in &program.items {
         if let Item::Fn(f) = item {
             let client_only = f.uses.iter().any(|e| {
@@ -1507,7 +1775,7 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
 
 pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     use crate::checker::{effect_realm, EffectRealm};
-    let mut out = String::new();
+    let mut out = emit_consts_js(program, ctx, None);
     for item in &program.items {
         if let Item::Fn(f) = item {
             if f.extern_from.is_some() {
@@ -1533,6 +1801,7 @@ pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
 
 /// Tree-shaken client function emitter (Web & Mobile): strips server-only functions AND any pure
 /// server helpers (e.g. DB seeders) unreachable from client views or model defaults.
+/// The constants that this code reads come first.
 pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let has_views = program.items.iter().any(|it| matches!(it, Item::View(_)));
     let reachable = if has_views {
@@ -1568,7 +1837,7 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
         None
     };
 
-    let mut out = String::new();
+    let mut out = emit_consts_js(program, ctx, reachable.as_ref());
     for item in &program.items {
         if let Item::Fn(f) = item {
             let is_server_only = f.uses.iter().any(|e| {
@@ -1656,11 +1925,19 @@ pub fn emit_extern_fn_js(f: &FnDecl, ctx: &EmitCtx) -> String {
             "__ae_dec_any".to_string(),
         ),
         Some(t) => ("value", decoder_expr(t, ctx), "__ae_dec_any".to_string()),
-        None => ("value", "__ae_dec_void".to_string(), "__ae_dec_any".to_string()),
+        None => (
+            "value",
+            "__ae_dec_void".to_string(),
+            "__ae_dec_any".to_string(),
+        ),
     };
     let returns_result = kind == "result";
     let mut out = String::new();
-    out.push_str(&format!("async function {}({}) {{\n", f.name, params.join(", ")));
+    out.push_str(&format!(
+        "async function {}({}) {{\n",
+        f.name,
+        params.join(", ")
+    ));
     let ind = if returns_result { "    " } else { "  " };
     if returns_result {
         out.push_str("  try {\n");
@@ -1714,10 +1991,7 @@ pub enum Dest {
 
 pub fn emit_fn_body(f: &FnDecl, ctx: &EmitCtx, indent: &str, owner: Option<&str>) -> String {
     let mut out = String::new();
-    let returns_result = f
-        .return_type
-        .as_ref()
-        .map_or(false, |t| t.name == "Result");
+    let returns_result = f.return_type.as_ref().is_some_and(|t| t.name == "Result");
 
     for req in &f.requires {
         let cond = emit_expr(req, ctx);
@@ -1738,7 +2012,8 @@ pub fn emit_fn_body(f: &FnDecl, ctx: &EmitCtx, indent: &str, owner: Option<&str>
         }
     }
 
-    if block_contains_try(&f.body) {
+    // The starting point lets a failed '?' through: the program stops with that error.
+    if block_contains_try(&f.body) && ctx.entry != Some(f.name_span) {
         let inner_indent = format!("{}  ", indent);
         out.push_str(&format!("{}try {{\n", indent));
         out.push_str(&emit_block_body_dest(
@@ -1763,7 +2038,11 @@ pub fn emit_fn_body(f: &FnDecl, ctx: &EmitCtx, indent: &str, owner: Option<&str>
 pub fn emit_fn_js(f: &FnDecl, ctx: &EmitCtx, is_async: bool) -> String {
     let mut out = String::new();
     let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    let kw = if is_async { "async function" } else { "function" };
+    let kw = if is_async {
+        "async function"
+    } else {
+        "function"
+    };
     out.push_str(&format!("{} {}({}) {{\n", kw, f.name, params.join(", ")));
     out.push_str(&emit_fn_body(f, ctx, "  ", None));
     out.push_str("}\n");
@@ -1780,7 +2059,16 @@ pub fn emit_block_body(block: &Block, ctx: &EmitCtx, return_last: bool, indent: 
 }
 
 pub fn emit_block_body_dest(block: &Block, ctx: &EmitCtx, dest: &Dest, indent: &str) -> String {
+    let scoped = block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Let{value,..} | Stmt::Expr(value) => matches!(&value.kind,ExprKind::Call{callee,..} if ctx.task_ops.get(&callee.span)==Some(&TaskOp::Spawn)),
+        _ => false,
+    });
     let mut out = String::new();
+    if scoped {
+        out.push_str(&format!(
+            "{indent}const __ae$children = __ae$scope();\n{indent}try {{\n"
+        ));
+    }
     let count = block.stmts.len();
     for (idx, stmt) in block.stmts.iter().enumerate() {
         let is_last = idx + 1 == count;
@@ -1791,6 +2079,11 @@ pub fn emit_block_body_dest(block: &Block, ctx: &EmitCtx, dest: &Dest, indent: &
             }
         }
         out.push_str(&emit_stmt(stmt, ctx, indent));
+    }
+    if scoped {
+        out.push_str(&format!(
+            "{indent}}} finally {{ await __ae$drain(__ae$children); }}\n"
+        ));
     }
     out
 }
@@ -1864,7 +2157,13 @@ fn emit_match_stmt(expr: &Expr, ctx: &EmitCtx, dest: &Dest, indent: &str) -> Str
     let mvar = format!("__m_{}", expr.span.start);
     let inner = format!("{}  ", indent);
     let arm_indent = format!("{}    ", indent);
-    let mut out = format!("{}{{\n{}const {} = {};\n", indent, inner, mvar, emit_expr(subject, ctx));
+    let mut out = format!(
+        "{}{{\n{}const {} = {};\n",
+        indent,
+        inner,
+        mvar,
+        emit_expr(subject, ctx)
+    );
     for (idx, arm) in arms.iter().enumerate() {
         let kw = if idx == 0 { "if" } else { "else if" };
         let (cond, binding_stmt, bound_var) = pattern_match_parts(&arm.pattern, &mvar, ctx);
@@ -1963,7 +2262,11 @@ pub(crate) fn pattern_match_parts(
             String::new(),
             None,
         ),
-        Pattern::Str(s, _) => (format!("{} === {}", mvar, escape_str(s)), String::new(), None),
+        Pattern::Str(s, _) => (
+            format!("{} === {}", mvar, escape_str(s)),
+            String::new(),
+            None,
+        ),
     }
 }
 
@@ -1977,6 +2280,8 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             ..
         } => {
             let kw = if *mutable { "let" } else { "const" };
+            // `let _ = value` runs the value and keeps nothing.
+            let discard = name == "_";
             if matches!(
                 value.kind,
                 ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
@@ -1989,8 +2294,13 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
                     &Dest::Assign(tmp.clone()),
                     indent,
                 ));
-                out.push_str(&format!("{}{} {} = {};\n", indent, kw, name, tmp));
+                if !discard {
+                    out.push_str(&format!("{}{} {} = {};\n", indent, kw, name, tmp));
+                }
                 return out;
+            }
+            if discard {
+                return format!("{}void ({});\n", indent, emit_expr(value, ctx));
             }
             format!("{}{} {} = {};\n", indent, kw, name, emit_expr(value, ctx))
         }
@@ -2038,18 +2348,50 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             Some(v) => format!("{}return {};\n", indent, emit_expr(v, ctx)),
             None => format!("{}return;\n", indent),
         },
-        Stmt::Assert { cond, message, .. } => {
+        Stmt::Assert {
+            cond,
+            message,
+            text,
+            ..
+        } => {
             let c = emit_expr(cond, ctx);
-            let msg = match message {
-                Some(m) => emit_expr(m, ctx),
-                None => escape_str(&format!("Assertion failed: {}", c)),
-            };
-            format!("{}if (!({})) throw new Error({});\n", indent, c, msg)
+            let shown = if text.is_empty() { &c } else { text };
+            let label = escape_str(&format!("Assertion failed: {}", shown));
+            match (message, &cond.kind) {
+                (Some(m), _) => format!(
+                    "{}if (!({})) throw new __ae$Panic({});\n",
+                    indent,
+                    c,
+                    emit_expr(m, ctx)
+                ),
+                // A failed comparison reports both values.
+                (
+                    None,
+                    ExprKind::Binary {
+                        op: op @ (BinaryOp::Eq | BinaryOp::Neq),
+                        left,
+                        right,
+                    },
+                ) => format!(
+                    "{}__ae_assert_eq({}, {}, {}, {});\n",
+                    indent,
+                    emit_expr(left, ctx),
+                    emit_expr(right, ctx),
+                    *op == BinaryOp::Eq,
+                    label
+                ),
+                (None, _) => format!("{}if (!({})) throw new __ae$Panic({});\n", indent, c, label),
+            }
         }
         Stmt::For {
             var, iter, body, ..
         } => {
-            let mut s = format!("{}for (const {} of {}) {{\n", indent, var, emit_expr(iter, ctx));
+            let mut s = format!(
+                "{}for (const {} of {}) {{\n",
+                indent,
+                var,
+                emit_expr(iter, ctx)
+            );
             let next_indent = format!("{}  ", indent);
             s.push_str(&emit_block_body(body, ctx, false, &next_indent));
             s.push_str(&format!("{}}}\n", indent));
@@ -2089,13 +2431,7 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
                             };
                             return format!(
                                 "{}{}.{} = [...{}.{}, {}]; {}();\n",
-                                indent,
-                                ctx.state_prefix,
-                                var,
-                                ctx.state_prefix,
-                                var,
-                                arg_js,
-                                sched
+                                indent, ctx.state_prefix, var, ctx.state_prefix, var, arg_js, sched
                             );
                         }
                     }
@@ -2125,6 +2461,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                                 c => out.push(c),
                             }
                         }
+                    }
+                    TemplatePart::Expr(e) if ctx.shown_parts.contains(&e.span) => {
+                        out.push_str("${__ae_text(");
+                        out.push_str(&emit_expr(e, ctx));
+                        out.push_str(")}");
                     }
                     TemplatePart::Expr(e) => {
                         out.push_str("${");
@@ -2196,7 +2537,13 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             format!("({} {} {})", l, op_str, r)
         }
         ExprKind::Field { object, field } => {
-            format!("{}.{}", emit_expr(object, ctx), field)
+            let value = emit_expr(object, ctx);
+            // Float literals such as 4.0 also render as integer tokens in JS.
+            if matches!(object.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+                format!("({value}).{field}")
+            } else {
+                format!("{value}.{field}")
+            }
         }
         ExprKind::Index { object, index } => {
             format!("{}[{}]", emit_expr(object, ctx), emit_expr(index, ctx))
@@ -2215,6 +2562,16 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             }
             let is_async = expr_contains_async_call(body, ctx);
             let prefix = if is_async { "async " } else { "" };
+            if ctx.local_calls.contains_key(&expr.span) && expr_contains_try(body) {
+                let code = match &body.kind {
+                    ExprKind::Block(block) => emit_block_body(block, &inner_ctx, true, "    "),
+                    _ => format!("    return {};\n", emit_expr(body, &inner_ctx)),
+                };
+                return format!(
+                    "{prefix}({}) => {{\n  try {{\n{code}  }} catch (__e) {{\n    if (__e && __e.__aeBail === true) return __e.v;\n    throw __e;\n  }}\n}}",
+                    params.join(", ")
+                );
+            }
             match &body.kind {
                 ExprKind::Block(blk) => {
                     format!(
@@ -2236,16 +2593,34 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
         }
         ExprKind::Block(blk) => {
             let is_async = block_contains_async_call(blk, ctx);
-            let aw = if is_async { "await (async () => {\n" } else { "(() => {\n" };
+            let aw = if is_async {
+                "await (async () => {\n"
+            } else {
+                "(() => {\n"
+            };
             format!("{}{}}})()", aw, emit_block_body(blk, ctx, true, "  "))
         }
         ExprKind::Optimistic(blk) => {
             let is_async = block_contains_async_call(blk, ctx);
-            let aw = if is_async { "await (async () => {\n" } else { "(() => {\n" };
-            let inner = emit_block_body(blk, ctx, true, "    ");
+            let aw = if is_async {
+                "await (async () => {\n"
+            } else {
+                "(() => {\n"
+            };
+            let inner = emit_block_body(blk, ctx, true, "      ");
+            // '?' unwinds with __aeBail. Restore before propagating it to the
+            // enclosing function, as well as on an explicit Err or exception.
             format!(
-                "{}  const __aeSnap = typeof __ae_snapshotState === \"function\" ? __ae_snapshotState() : null;\n  const __aeOptRes = {}  {}  }})();\n  if (__aeSnap && __aeOptRes && typeof __aeOptRes === \"object\" && __aeOptRes._tag === \"Err\" && typeof __ae_restoreState === \"function\") {{\n    __ae_restoreState(__aeSnap);\n  }}\n  return __aeOptRes;\n}})()",
-                aw, aw, inner
+                r#"{aw}  const __aeSnap = typeof __ae_snapshotState === "function" ? __ae_snapshotState() : null;
+  let __aeCommit = false;
+  try {{
+    const __aeOptRes = {aw}{inner}    }})();
+    __aeCommit = __aeOptRes?._tag !== "Err" && __aeOptRes?._tag !== "None";
+    return __aeOptRes;
+  }} finally {{
+    if (!__aeCommit && __aeSnap && typeof __ae_restoreState === "function") __ae_restoreState(__aeSnap);
+  }}
+}})()"#
             )
         }
         ExprKind::If {
@@ -2257,7 +2632,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 || block_contains_async_call(then_block, ctx)
                 || else_block
                     .as_ref()
-                    .map_or(false, |b| block_contains_async_call(b, ctx));
+                    .is_some_and(|b| block_contains_async_call(b, ctx));
             let head = if is_async {
                 "await (async () => { if ("
             } else {
@@ -2280,9 +2655,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
         }
         ExprKind::Match { subject, arms } => {
             let is_async = expr_contains_async_call(subject, ctx)
-                || arms
-                    .iter()
-                    .any(|a| expr_contains_async_call(&a.body, ctx));
+                || arms.iter().any(|a| expr_contains_async_call(&a.body, ctx));
             let head = if is_async {
                 "await (async () => {\n"
             } else {
@@ -2318,6 +2691,97 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
         ExprKind::Call { callee, args } => {
             if args.is_empty() && matches!(&callee.kind, ExprKind::Ident(n) if n == "none") {
                 return "None".to_string();
+            }
+            // Parenthesize arrow functions before applying their arguments.
+            if matches!(callee.kind, ExprKind::Lambda { .. })
+                || ctx.binding_calls.contains(&callee.span)
+            {
+                let values = args
+                    .iter()
+                    .map(|arg| emit_expr(&arg.value, ctx))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let call = format!("({})({values})", emit_expr(callee, ctx));
+                return if call_is_async(callee, ctx) {
+                    format!("(await {call})")
+                } else {
+                    call
+                };
+            }
+            if let Some(op) = ctx.task_ops.get(&callee.span) {
+                let values = args
+                    .iter()
+                    .map(|arg| emit_expr(&arg.value, ctx))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                match op {
+                    TaskOp::Channel => return format!("__ae$channel({values})"),
+                    TaskOp::Spawn => return format!("__ae$spawn(__ae$children, {values})"),
+                    TaskOp::Select if args.len() == 1 => {
+                        return format!(
+                            "(await __ae$select({values}, {}))",
+                            crate::tasks::DEFAULT_TIMEOUT_MS
+                        )
+                    }
+                    TaskOp::Select => return format!("(await __ae$select({values}))"),
+                    _ => {
+                        if let ExprKind::Field { object, field } = &callee.kind {
+                            let call = format!("({}).{field}({values})", emit_expr(object, ctx));
+                            return if op.is_async() {
+                                format!("(await {call})")
+                            } else {
+                                call
+                            };
+                        }
+                    }
+                }
+            }
+            if ctx.task_calls.contains(&callee.span) {
+                if let ExprKind::Field { field, .. } = &callee.kind {
+                    if crate::tasks::pool(field) && args.len() == 4 {
+                        let values = args
+                            .iter()
+                            .map(|arg| emit_expr(&arg.value, ctx))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return format!("(await __ae_parallel(\"{field}\", {values}))");
+                    }
+                    if let (true, [items, apply]) = (crate::tasks::pool(field), args.as_slice()) {
+                        return format!(
+                            "(await __ae_parallel(\"{field}\", {}, {}, {}, {}))",
+                            emit_expr(&items.value, ctx),
+                            crate::tasks::DEFAULT_ACTIVE,
+                            crate::tasks::DEFAULT_TIMEOUT_MS,
+                            emit_expr(&apply.value, ctx)
+                        );
+                    }
+                    if let [tasks, deadline @ ..] = args.as_slice() {
+                        let timeout = match deadline {
+                            [] => crate::tasks::DEFAULT_TIMEOUT_MS.to_string(),
+                            [value] => emit_expr(&value.value, ctx),
+                            _ => String::new(),
+                        };
+                        if let (false, ExprKind::List(calls)) =
+                            (timeout.is_empty(), &tasks.value.kind)
+                        {
+                            let children = calls
+                                .iter()
+                                .map(|call| match call.kind {
+                                    ExprKind::Lambda { .. } | ExprKind::Ident(_) => {
+                                        emit_expr(call, ctx)
+                                    }
+                                    _ => format!("async () => ({})", emit_expr(call, ctx)),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return format!(
+                                "(await __ae_parallel(\"{field}\", [{children}], {}, {}))",
+                                crate::tasks::MAX_ACTIVE,
+                                timeout
+                            );
+                        }
+                    }
+                }
             }
             // Helper methods on Result/Option/List/String/Map (skip capability namespaces)
             if let ExprKind::Field { object, field } = &callee.kind {
@@ -2364,7 +2828,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             );
                         }
                         "len" if args.is_empty() => return format!("__ae_len({})", obj_js),
-                        "is_empty" if args.is_empty() => return format!("__ae_is_empty({})", obj_js),
+                        "is_empty" if args.is_empty() => {
+                            return format!("__ae_is_empty({})", obj_js)
+                        }
                         "first" if args.is_empty() => return format!("__ae_first({})", obj_js),
                         "last" if args.is_empty() => return format!("__ae_last({})", obj_js),
                         "includes" | "contains" if args.len() == 1 => {
@@ -2508,6 +2974,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         "chars" if args.is_empty() => {
                             return format!("Array.from(String({}))", obj_js);
                         }
+                        "sorted" if args.is_empty() => {
+                            return format!(
+                                "[...({obj_js})].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)"
+                            );
+                        }
                         "sorted" if args.len() == 1 => {
                             return format!(
                                 "[...({})].sort({})",
@@ -2522,7 +2993,12 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                                     pairs.push(format!("{}: {}", name, emit_expr(&arg.value, ctx)));
                                 }
                             }
-                            return format!("({{ ...({}), {} }})", obj_js, pairs.join(", "));
+                            let update = format!("{{ ...({}), {} }}", obj_js, pairs.join(", "));
+                            return if let Some(model) = ctx.model_updates.get(&expr.span) {
+                                format!("{model}({update})")
+                            } else {
+                                format!("({update})")
+                            };
                         }
                         _ => {}
                     }
@@ -2530,6 +3006,20 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
 
                 // Capability namespaces, service calls and async intrinsics
                 if let ExprKind::Ident(root) = &object.kind {
+                    if ctx.postgres && matches!(root.as_str(), "db" | "queue") {
+                        let values = if matches!(
+                            field.as_str(),
+                            "where" | "first" | "count" | "search" | "patch" | "delete_where"
+                        ) {
+                            emit_positional_then_options(args, ctx)
+                        } else {
+                            args.iter()
+                                .map(|a| emit_expr(&a.value, ctx))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        return format!("(await {root}.{field}({values}))");
+                    }
                     if root == "time" && field == "wait" {
                         let rendered_args: Vec<String> =
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
@@ -2547,7 +3037,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
                         return format!("(await realtime.{}({}))", field, rendered_args.join(", "));
                     }
-                    if root == "ai" && (field == "complete" || field == "stream" || field == "embed") {
+                    if root == "ai"
+                        && (field == "complete" || field == "stream" || field == "embed")
+                    {
                         return format!(
                             "(await ai.{}({}))",
                             field,
@@ -2569,27 +3061,24 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         return format!("__ae_crypto.{}({})", field, rendered_args.join(", "));
                     }
                     if root == "ai" && field == "extract" {
-                        let pos: Vec<&CallArg> =
-                            args.iter().filter(|a| a.name.is_none()).collect();
+                        let pos: Vec<&CallArg> = args.iter().filter(|a| a.name.is_none()).collect();
                         let named: Vec<String> = args
                             .iter()
                             .filter_map(|a| {
-                                a.name.as_ref().map(|k| {
-                                    format!("{}: {}", k, emit_expr(&a.value, ctx))
-                                })
+                                a.name
+                                    .as_ref()
+                                    .map(|k| format!("{}: {}", k, emit_expr(&a.value, ctx)))
                             })
                             .collect();
-                        let (dec, model_name, schema_json) = match pos.first().map(|a| &a.value.kind) {
-                            Some(ExprKind::Str(name)) if ctx.models.contains_key(name) => (
-                                format!("__ae_decode_{}", name),
-                                name.clone(),
-                                ctx.model_schemas
-                                    .get(name)
-                                    .cloned()
-                                    .unwrap_or_else(|| "{}".to_string()),
-                            ),
-                            _ => ("__ae_dec_any".to_string(), "Model".to_string(), "{}".to_string()),
+                        let model_name = match pos.first().map(|a| &a.value.kind) {
+                            Some(ExprKind::Str(name)) if ctx.models.contains_key(name) => name,
+                            _ => return r#"err("ai.extract requires a declared model")"#.into(),
                         };
+                        let schema_json = ctx
+                            .model_schemas
+                            .document(model_name)
+                            .expect("validated extraction model")
+                            .to_compact();
                         let prompt_js = pos
                             .get(1)
                             .map(|a| emit_expr(&a.value, ctx))
@@ -2600,9 +3089,9 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             format!("{{ {} }}", named.join(", "))
                         };
                         return format!(
-                            "(await ai.extract({}, {}, {}, {}, {}))",
-                            dec,
-                            escape_str(&model_name),
+                            "(await ai.extract(__ae_decode_{}, {}, {}, {}, {}))",
+                            model_name,
+                            escape_str(model_name),
                             escape_str(&schema_json),
                             prompt_js,
                             opts_js
@@ -2626,7 +3115,8 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     if root == "json" && field == "decode" && args.len() == 2 {
                         let dec = match &args[0].value.kind {
                             ExprKind::Str(name)
-                                if ctx.models.contains_key(name) || ctx.enums.contains_key(name) =>
+                                if ctx.models.contains_key(name)
+                                    || ctx.enums.contains_key(name) =>
                             {
                                 format!("__ae_decode_{}", name)
                             }
@@ -2689,16 +3179,20 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     for (idx, arg) in args.iter().enumerate() {
                         let key = match &arg.name {
                             Some(n) => n.clone(),
-                            None => fields.get(idx).cloned().unwrap_or_else(|| format!("_{}", idx)),
+                            None => fields
+                                .get(idx)
+                                .cloned()
+                                .unwrap_or_else(|| format!("_{}", idx)),
                         };
                         pairs.push(format!("{}: {}", key, emit_expr(&arg.value, ctx)));
                     }
                     return format!("{}({{ {} }})", name, pairs.join(", "));
                 }
                 // Top-level fn / extern fn / view method: reorder named args, await when async
-                let params = ctx.callee_params(name);
+                let original = ctx.callback_aliases.get(&callee.span).unwrap_or(name);
+                let params = ctx.callee_params(original);
                 let call = emit_call_ordered(name, params.as_deref(), args, ctx);
-                return if ctx.fn_is_async(name) {
+                return if call_is_async(callee, ctx) {
                     format!("(await {})", call)
                 } else {
                     call
@@ -2773,8 +3267,8 @@ fn emit_call_ordered(
     }
     order.extend(overflow.into_iter().map(Some));
 
-    let identity = order.len() == args.len()
-        && order.iter().enumerate().all(|(i, s)| *s == Some(i));
+    let identity =
+        order.len() == args.len() && order.iter().enumerate().all(|(i, s)| *s == Some(i));
     if identity {
         return format!("{}({})", callee_js, rendered.join(", "));
     }
@@ -2808,9 +3302,24 @@ fn emit_call_ordered(
 
 /// Does calling `callee` produce a promise that generated code awaits?
 pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
+    if let Some(op) = ctx.task_ops.get(&callee.span) {
+        return op.is_async();
+    }
+    if ctx.local_is_async(callee.span, ctx.async_service_calls) {
+        return true;
+    }
+    if ctx.binding_calls.contains(&callee.span) {
+        return false;
+    }
     match &callee.kind {
         ExprKind::Field { object, field } => {
             if let ExprKind::Ident(root) = &object.kind {
+                if ctx.postgres && matches!(root.as_str(), "db" | "queue") {
+                    return true;
+                }
+                if root == "parallel" && ctx.task_calls.contains(&callee.span) {
+                    return true;
+                }
                 if root == "time" && field == "wait" {
                     return true;
                 }
@@ -2820,7 +3329,9 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 if root == "realtime" && (field == "publish" || field == "presence") {
                     return true;
                 }
-                if root == "ai" && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed") {
+                if root == "ai"
+                    && matches!(field.as_str(), "complete" | "stream" | "extract" | "embed")
+                {
                     return true;
                 }
                 if root == "queue" && field == "drain" {
@@ -2854,7 +3365,10 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
             }
             false
         }
-        ExprKind::Ident(name) => !ctx.models.contains_key(name) && ctx.fn_is_async(name),
+        ExprKind::Ident(name) => {
+            !ctx.models.contains_key(name)
+                && ctx.fn_is_async(ctx.callback_aliases.get(&callee.span).unwrap_or(name))
+        }
         _ => false,
     }
 }
@@ -2873,12 +3387,12 @@ pub fn block_contains_async_call(block: &Block, ctx: &EmitCtx) -> bool {
         }
         Stmt::Return { value, .. } => value
             .as_ref()
-            .map_or(false, |v| expr_contains_async_call(v, ctx)),
+            .is_some_and(|v| expr_contains_async_call(v, ctx)),
         Stmt::Assert { cond, message, .. } => {
             expr_contains_async_call(cond, ctx)
                 || message
                     .as_ref()
-                    .map_or(false, |m| expr_contains_async_call(m, ctx))
+                    .is_some_and(|m| expr_contains_async_call(m, ctx))
         }
         Stmt::For { iter, body, .. } => {
             expr_contains_async_call(iter, ctx) || block_contains_async_call(body, ctx)
@@ -2900,9 +3414,7 @@ pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
             expr_contains_async_call(callee, ctx)
                 || args.iter().any(|a| expr_contains_async_call(&a.value, ctx))
         }
-        ExprKind::Unary { expr, .. } | ExprKind::Try(expr) => {
-            expr_contains_async_call(expr, ctx)
-        }
+        ExprKind::Unary { expr, .. } | ExprKind::Try(expr) => expr_contains_async_call(expr, ctx),
         ExprKind::Binary { left, right, .. } => {
             expr_contains_async_call(left, ctx) || expr_contains_async_call(right, ctx)
         }
@@ -2924,7 +3436,7 @@ pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
                 || block_contains_async_call(then_block, ctx)
                 || else_block
                     .as_ref()
-                    .map_or(false, |b| block_contains_async_call(b, ctx))
+                    .is_some_and(|b| block_contains_async_call(b, ctx))
         }
         ExprKind::Match { subject, arms } => {
             expr_contains_async_call(subject, ctx)
@@ -2947,12 +3459,10 @@ pub fn expr_contains_async_call(expr: &Expr, ctx: &EmitCtx) -> bool {
 pub fn block_contains_try(block: &Block) -> bool {
     block.stmts.iter().any(|s| match s {
         Stmt::Let { value, .. } => expr_contains_try(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_try(target) || expr_contains_try(value)
-        }
-        Stmt::Return { value, .. } => value.as_ref().map_or(false, expr_contains_try),
+        Stmt::Assign { target, value, .. } => expr_contains_try(target) || expr_contains_try(value),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_try),
         Stmt::Assert { cond, message, .. } => {
-            expr_contains_try(cond) || message.as_ref().map_or(false, expr_contains_try)
+            expr_contains_try(cond) || message.as_ref().is_some_and(expr_contains_try)
         }
         Stmt::For { iter, body, .. } => expr_contains_try(iter) || block_contains_try(body),
         Stmt::While { cond, body, .. } => expr_contains_try(cond) || block_contains_try(body),
@@ -2983,7 +3493,7 @@ pub fn expr_contains_try(expr: &Expr) -> bool {
         } => {
             expr_contains_try(cond)
                 || block_contains_try(then_block)
-                || else_block.as_ref().map_or(false, block_contains_try)
+                || else_block.as_ref().is_some_and(block_contains_try)
         }
         ExprKind::Match { subject, arms } => {
             expr_contains_try(subject) || arms.iter().any(|a| expr_contains_try(&a.body))

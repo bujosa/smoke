@@ -4,8 +4,9 @@ use crate::codegen::js_expr::*;
 use crate::json::escape_str;
 use crate::openapi::build_openapi_compact_json;
 
-pub const DB_RUNTIME_JS: &str = r#"
-// ---- Aether data layer: relational SQLite (per-model tables) + JSON fallback ----
+macro_rules! db_runtime {
+    ($driver:expr, $queue:expr) => {
+        concat!(include_str!("tasks.js"), include_str!("channels.js"), r#"
 function __ae_db_plain(v) {
   if (v && typeof v === "object" && v._tag === "Some") return v.value;
   if (v === undefined || (v && typeof v === "object" && v._tag === "None")) return null;
@@ -15,974 +16,7 @@ function __ae_db_is_thenable(v) {
   return Boolean(v && typeof v === "object" && typeof v.then === "function");
 }
 
-function createJsonDb(filePath = null) {
-  let tables = new Map();
-  let schema = {};
-  const txStack = [];
-  const txDirty = [];
-  const listeners = new Set();
-  function emitChange(models) {
-    if (!models || models.length === 0) return;
-    for (const fn of listeners) {
-      try { fn(models); } catch (_) {}
-    }
-  }
-  function recordWrite(name) {
-    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
-    else emitChange([String(name)]);
-  }
-  if (filePath && typeof __aeNodeFs !== "undefined" && __aeNodeFs.existsSync(filePath)) {
-    const raw = JSON.parse(__aeNodeFs.readFileSync(filePath, "utf8"));
-    for (const [k, v] of Object.entries(raw)) {
-      if (Array.isArray(v)) tables.set(k, v);
-    }
-  }
-  function cloneTables(src) {
-    const copy = new Map();
-    for (const [k, v] of src.entries()) copy.set(k, [...v]);
-    return copy;
-  }
-  function persist(nextTables) {
-    if (filePath && typeof __aeNodeFs !== "undefined") {
-      const dir = path.dirname(filePath);
-      __aeNodeFs.mkdirSync(dir, { recursive: true });
-      const obj = {};
-      for (const [k, v] of nextTables.entries()) obj[k] = v;
-      const tmp = path.join(
-        dir,
-        `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
-      );
-      try {
-        __aeNodeFs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-        __aeNodeFs.renameSync(tmp, filePath);
-      } catch (e) {
-        try { if (__aeNodeFs.existsSync(tmp)) __aeNodeFs.unlinkSync(tmp); } catch (_) {}
-        throw e;
-      }
-    }
-  }
-  // Inside db.transaction writes stay in memory; the outermost commit persists atomically.
-  function commitSnapshot(nextTables) {
-    if (txStack.length === 0) persist(nextTables);
-    tables = nextTables;
-  }
-  function table(name) {
-    if (!tables.has(name)) tables.set(name, []);
-    return tables.get(name);
-  }
-  function requireId(op, name, record) {
-    if (!record || record.id === undefined || record.id === null) {
-      throw new Error(`${op}("${name}") requires a record with an 'id'`);
-    }
-  }
-  function splitFilterKey(name, k) {
-    const t = schema[name];
-    if (t && t.fields.some((f) => f.name === k)) return [k, "eq"];
-    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
-      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
-    }
-    return [k, "eq"];
-  }
-  function isQueryOpt(name, k) {
-    const t = schema[name];
-    return (k === "order_by" || k === "limit" || k === "offset") && !(t && t.fields.some((f) => f.name === k));
-  }
-  function parseQueryOpts(name, filters, allowOrder, allowPaging) {
-    let orderCol = null, orderDesc = false, limit = null, offset = null;
-    const preds = [];
-    const t = schema[name];
-    for (const k of Object.keys(filters || {})) {
-      if (isQueryOpt(name, k)) {
-        const val = filters[k];
-        if (k === "order_by") {
-          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
-          if (val !== undefined && val !== null && val !== "") {
-            const raw = String(val);
-            orderDesc = raw.startsWith("-");
-            orderCol = orderDesc ? raw.slice(1) : raw;
-            if (t && !t.fields.some((f) => f.name === orderCol)) {
-              throw new Error(`db: model '${name}' has no field '${orderCol}' for order_by`);
-            }
-          }
-        } else if (k === "limit") {
-          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
-          if (val !== undefined && val !== null) {
-            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
-            limit = val;
-          }
-        } else if (k === "offset") {
-          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
-          if (val !== undefined && val !== null) {
-            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
-            offset = val;
-          }
-        }
-        continue;
-      }
-      const [col, op] = splitFilterKey(name, k);
-      if (t && !t.fields.some((f) => f.name === col)) {
-        throw new Error(`db: model '${name}' has no field '${col}'`);
-      }
-      preds.push([col, op, filters[k]]);
-    }
-    return { preds, orderCol, orderDesc, limit, offset };
-  }
-  function matchesPreds(row, preds) {
-    for (const [col, op, rawVal] of preds) {
-      const rv = __ae_db_plain(row ? row[col] : undefined);
-      if (op === "eq") {
-        if (!__ae_eq(rv, __ae_db_plain(rawVal))) return false;
-      } else if (op === "ne") {
-        if (__ae_eq(rv, __ae_db_plain(rawVal))) return false;
-      } else if (op === "contains") {
-        const needle = String(rawVal ?? "").toLowerCase();
-        if (typeof rv !== "string" || !rv.toLowerCase().includes(needle)) return false;
-      } else if (op === "in") {
-        if (!Array.isArray(rawVal)) throw new Error(`db: '_in' filter on '${col}' expects a List`);
-        if (!rawVal.some((item) => __ae_eq(rv, __ae_db_plain(item)))) return false;
-      } else {
-        const cv = __ae_db_plain(rawVal);
-        if (rv === null || rv === undefined || cv === null || cv === undefined) return false;
-        if (op === "gt" && !(rv > cv)) return false;
-        if (op === "gte" && !(rv >= cv)) return false;
-        if (op === "lt" && !(rv < cv)) return false;
-        if (op === "lte" && !(rv <= cv)) return false;
-      }
-    }
-    return true;
-  }
-  function applyOrderAndPaging(rows, opts) {
-    let out = rows;
-    if (opts.orderCol) {
-      const col = opts.orderCol;
-      const desc = opts.orderDesc;
-      out = [...out].sort((a, b) => {
-        const av = __ae_db_plain(a ? a[col] : undefined);
-        const bv = __ae_db_plain(b ? b[col] : undefined);
-        if (av === null && bv === null) return 0;
-        if (av === null) return desc ? 1 : -1;
-        if (bv === null) return desc ? -1 : 1;
-        if (av < bv) return desc ? 1 : -1;
-        if (av > bv) return desc ? -1 : 1;
-        return 0;
-      });
-    }
-    if (opts.offset !== null || opts.limit !== null) {
-      const start = opts.offset || 0;
-      out = opts.limit !== null ? out.slice(start, start + opts.limit) : out.slice(start);
-    }
-    return out;
-  }
-  function checkUnique(op, name, record, skipId) {
-    const t = schema[name];
-    if (!t) return;
-    const rows = table(name);
-    for (const f of t.fields) {
-      if (!f.unique) continue;
-      const v = __ae_db_plain(record[f.name]);
-      if (v === null || v === undefined) continue;
-      if (rows.some((r) => r && r.id !== skipId && __ae_eq(__ae_db_plain(r[f.name]), v))) {
-        throw new Error(`${op} failed: UNIQUE constraint failed: ${name}.${f.name}`);
-      }
-    }
-  }
-  function checkForeignKeys(op, name, record, tablesRef) {
-    const t = schema[name];
-    if (!t) return;
-    for (const f of t.fields) {
-      if (!f.ref) continue;
-      const v = __ae_db_plain(record[f.name]);
-      if (v === null || v === undefined) continue;
-      const parentRows = tablesRef.get(f.ref.model) || [];
-      if (!parentRows.some((r) => r && r.id === v)) {
-        throw new Error(`${op} failed: FOREIGN KEY constraint failed: ${name}.${f.name} -> ${f.ref.model}.id`);
-      }
-    }
-  }
-  function applyDeleteCascade(next, parentName, deletedIds, dirty) {
-    if (!deletedIds || deletedIds.size === 0) return;
-    for (const [childName, childDef] of Object.entries(schema)) {
-      const childRows = next.get(childName);
-      if (!childRows || childRows.length === 0) continue;
-      for (const f of childDef.fields) {
-        if (!f.ref || f.ref.model !== parentName) continue;
-        const matching = childRows.filter((r) => r && deletedIds.has(__ae_db_plain(r[f.name])));
-        if (matching.length === 0) continue;
-        if (f.ref.onDelete === "restrict") {
-          throw new Error(`db.delete failed: FOREIGN KEY constraint failed: ${childName}.${f.name} references ${parentName}`);
-        } else if (f.ref.onDelete === "set_null") {
-          for (const r of matching) r[f.name] = None;
-          dirty.add(childName);
-        } else if (f.ref.onDelete === "cascade") {
-          const childIds = new Set(matching.map((r) => r.id));
-          next.set(childName, childRows.filter((r) => !childIds.has(r.id)));
-          dirty.add(childName);
-          applyDeleteCascade(next, childName, childIds, dirty);
-        }
-      }
-    }
-  }
-  return {
-    driver: "json",
-    __onChange(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    __init(nextSchema) {
-      schema = nextSchema || {};
-    },
-    all(name) {
-      return [...table(name)];
-    },
-    find(name, id) {
-      const found = table(name).find((row) => row && row.id === id);
-      return found !== undefined ? some(found) : None;
-    },
-    exists(name, id) {
-      return table(name).some((row) => row && row.id === id);
-    },
-    children(name, fkField, parentId) {
-      return table(name).filter((row) => row && row[fkField] === parentId);
-    },
-    parent(name, fkId) {
-      if (fkId === null || fkId === undefined || (fkId && fkId._tag === "None")) return None;
-      const key = fkId && fkId._tag === "Some" ? fkId.value : fkId;
-      if (key === null || key === undefined || key === "") return None;
-      return this.find(name, key);
-    },
-    where(name, filters) {
-      const opts = parseQueryOpts(name, filters, true, true);
-      return applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
-    },
-    first(name, filters) {
-      const opts = parseQueryOpts(name, filters, true, false);
-      const list = applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
-      return list.length > 0 ? some(list[0]) : None;
-    },
-    count(name, filters) {
-      if (!filters) return table(name).length;
-      const opts = parseQueryOpts(name, filters, false, false);
-      return table(name).filter((row) => matchesPreds(row, opts.preds)).length;
-    },
-    search(name, query, opts) {
-      const q = String(query ?? "").trim().toLowerCase();
-      const o = opts || {};
-      let rows = table(name).slice();
-      if (q.length > 0) {
-        rows = rows.filter((row) => {
-          if (!row || typeof row !== "object") return false;
-          for (const k of Object.keys(row)) {
-            const v = __ae_db_plain(row[k]);
-            if (typeof v === "string" && v.toLowerCase().includes(q)) return true;
-          }
-          return false;
-        });
-      }
-      const off = o.offset != null ? Math.max(0, Number(o.offset) || 0) : 0;
-      if (off > 0) rows = rows.slice(off);
-      if (o.limit != null) rows = rows.slice(0, Math.max(0, Number(o.limit) || 0));
-      return rows;
-    },
-    insert(name, record) {
-      requireId("db.insert", name, record);
-      if (table(name).some((row) => row && row.id === record.id)) {
-        throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${name}' (use db.upsert to replace)`);
-      }
-      checkUnique("db.insert", name, record, null);
-      const next = cloneTables(tables);
-      if (!next.has(name)) next.set(name, []);
-      next.get(name).push(record);
-      checkForeignKeys("db.insert", name, record, next);
-      commitSnapshot(next);
-      recordWrite(name);
-      return record;
-    },
-    upsert(name, record) {
-      requireId("db.upsert", name, record);
-      checkUnique("db.upsert", name, record, record.id);
-      const next = cloneTables(tables);
-      if (!next.has(name)) next.set(name, []);
-      const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === record.id);
-      if (idx >= 0) rows[idx] = record;
-      else rows.push(record);
-      checkForeignKeys("db.upsert", name, record, next);
-      commitSnapshot(next);
-      recordWrite(name);
-      return record;
-    },
-    update(name, id, record) {
-      checkUnique("db.update", name, record, id);
-      const next = cloneTables(tables);
-      if (!next.has(name)) next.set(name, []);
-      const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === id);
-      if (idx >= 0) {
-        rows[idx] = record;
-        checkForeignKeys("db.update", name, record, next);
-        commitSnapshot(next);
-        recordWrite(name);
-      }
-      return record;
-    },
-    patch(name, id, fields) {
-      const next = cloneTables(tables);
-      const rows = next.get(name);
-      if (!rows) return None;
-      const idx = rows.findIndex((row) => row && row.id === id);
-      if (idx < 0) return None;
-      const merged = { ...rows[idx], ...(fields || {}), id };
-      checkUnique("db.patch", name, merged, id);
-      rows[idx] = merged;
-      checkForeignKeys("db.patch", name, merged, next);
-      commitSnapshot(next);
-      recordWrite(name);
-      return some(merged);
-    },
-    delete(name, id) {
-      const next = cloneTables(tables);
-      if (!next.has(name)) return false;
-      const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === id);
-      if (idx >= 0) {
-        rows.splice(idx, 1);
-        const dirty = new Set();
-        applyDeleteCascade(next, name, new Set([id]), dirty);
-        commitSnapshot(next);
-        recordWrite(name);
-        for (const m of dirty) recordWrite(m);
-        return true;
-      }
-      return false;
-    },
-    delete_where(name, filters) {
-      const opts = parseQueryOpts(name, filters || {}, false, false);
-      const next = cloneTables(tables);
-      const rows = next.get(name);
-      if (!rows || rows.length === 0) return 0;
-      const keep = [];
-      const removedIds = new Set();
-      for (const r of rows) {
-        if (matchesPreds(r, opts.preds)) removedIds.add(r.id);
-        else keep.push(r);
-      }
-      if (removedIds.size === 0) return 0;
-      next.set(name, keep);
-      const dirty = new Set();
-      applyDeleteCascade(next, name, removedIds, dirty);
-      commitSnapshot(next);
-      recordWrite(name);
-      for (const m of dirty) recordWrite(m);
-      return removedIds.size;
-    },
-    transaction(fn) {
-      txStack.push(tables);
-      txDirty.push(new Set());
-      let result;
-      try {
-        result = fn();
-      } catch (e) {
-        tables = txStack.pop();
-        txDirty.pop();
-        if (e && e.__aeBail === true) return e.v;
-        throw e;
-      }
-      if (__ae_db_is_thenable(result)) {
-        tables = txStack.pop();
-        txDirty.pop();
-        throw new Error("db.transaction callback must be synchronous");
-      }
-      if (result && result._tag === "Err") {
-        tables = txStack.pop();
-        txDirty.pop();
-        return result;
-      }
-      const snapshot = txStack.pop();
-      const dirty = txDirty.pop();
-      if (txStack.length === 0) {
-        try {
-          persist(tables);
-        } catch (e) {
-          tables = snapshot;
-          throw e;
-        }
-        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
-      } else if (dirty && dirty.size > 0) {
-        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
-      }
-      return result;
-    },
-    reset() {
-      txStack.length = 0;
-      txDirty.length = 0;
-      commitSnapshot(new Map());
-    }
-  };
-}
-
-function createSqliteDb(SqliteCtor, dbPath) {
-  if (dbPath !== ":memory:" && typeof __aeNodeFs !== "undefined" && typeof path !== "undefined") {
-    __aeNodeFs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  }
-  const conn = new SqliteCtor(dbPath);
-  try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
-  if (dbPath !== ":memory:") {
-    try {
-      conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
-    } catch (_) {}
-  }
-  const SQL_TYPE = { text: "TEXT", int: "INTEGER", bool: "INTEGER", real: "REAL", json: "TEXT" };
-  let schema = {};
-  let seq = 0;
-  let txDepth = 0;
-  const txDirty = [];
-  const listeners = new Set();
-  const stmtCache = new Map();
-  function emitChange(models) {
-    if (!models || models.length === 0) return;
-    for (const fn of listeners) {
-      try { fn(models); } catch (_) {}
-    }
-  }
-  function recordWrite(name) {
-    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
-    else emitChange([String(name)]);
-  }
-  const q = (ident) => '"' + String(ident).replace(/"/g, '""') + '"';
-  function prep(sql) {
-    let stmt = stmtCache.get(sql);
-    if (!stmt) {
-      stmt = conn.prepare(sql);
-      stmtCache.set(sql, stmt);
-    }
-    return stmt;
-  }
-  function tableOf(name) {
-    const t = schema[String(name)];
-    if (!t) throw new Error(`db: unknown table '${name}' (declare a model with an 'id' field)`);
-    return t;
-  }
-  // Aether value -> SQLite column value
-  function enc(f, value) {
-    const v = f.opt ? __ae_db_plain(value) : value;
-    if (v === undefined || v === null) return null;
-    switch (f.kind) {
-      case "bool": return v ? 1 : 0;
-      case "json": return JSON.stringify(v);
-      case "int":
-      case "real": return typeof v === "number" ? v : Number(v);
-      default: return typeof v === "string" ? v : String(v);
-    }
-  }
-  // SQLite column value -> Aether value (Bool hydrated back to true/false, NULL -> None)
-  function dec(f, raw) {
-    if (raw === null || raw === undefined) {
-      if (f.opt) return None;
-      return f.def ? f.def() : null;
-    }
-    let v;
-    switch (f.kind) {
-      case "bool": v = Number(raw) !== 0; break;
-      case "json": v = JSON.parse(raw); break;
-      case "int":
-      case "real": v = Number(raw); break;
-      default: v = raw;
-    }
-    return f.opt ? some(v) : v;
-  }
-  function hydrate(t, row) {
-    const out = {};
-    for (const f of t.fields) out[f.name] = dec(f, row[f.name]);
-    return out;
-  }
-  function valueFor(f, record) {
-    const v = record[f.name];
-    return v === undefined && f.def ? f.def() : v;
-  }
-  function ensureIndexes(t) {
-    for (const f of t.cols) {
-      if (f.unique) {
-        conn.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${q("uidx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
-      } else if (f.indexed) {
-        conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
-      }
-    }
-  }
-  function createTable(t) {
-    const cols = t.cols.map((f) => {
-      let def = `, ${q(f.name)} ${SQL_TYPE[f.kind]}`;
-      if (f.ref) {
-        const act = f.ref.onDelete === "cascade" ? "CASCADE" : f.ref.onDelete === "set_null" ? "SET NULL" : "RESTRICT";
-        def += ` REFERENCES ${q(f.ref.model)}(id) ON DELETE ${act}`;
-      }
-      return def;
-    }).join("");
-    conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
-    conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
-    ensureIndexes(t);
-  }
-  function markDependentTablesDirty(parentName, visited = new Set()) {
-    for (const t of Object.values(schema)) {
-      if (visited.has(t.name)) continue;
-      for (const f of t.cols) {
-        if (f.ref && f.ref.model === parentName && (f.ref.onDelete === "cascade" || f.ref.onDelete === "set_null")) {
-          visited.add(t.name);
-          recordWrite(t.name);
-          if (f.ref.onDelete === "cascade") markDependentTablesDirty(t.name, visited);
-          break;
-        }
-      }
-    }
-  }
-  function insertRow(t, record, seqVal, conflict) {
-    const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
-    const sql = `INSERT ${conflict}INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
-    return prep(sql).run(String(record.id), seqVal, ...t.cols.map((f) => enc(f, valueFor(f, record))));
-  }
-  function tableExists(name) {
-    return Boolean(prep("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(String(name)));
-  }
-  // One-time v0.4 -> v0.5 migration: aether_records (JSON blobs) -> per-model relational tables.
-  function migrateLegacy() {
-    if (!tableExists("aether_records")) return;
-    const rows = conn.prepare("SELECT table_name, id, seq, data FROM aether_records ORDER BY seq ASC").all();
-    let moved = 0;
-    for (const r of rows) {
-      const t = schema[r.table_name];
-      if (!t) continue;
-      let rec;
-      try { rec = JSON.parse(r.data); } catch (_) { continue; }
-      if (!rec || typeof rec !== "object") continue;
-      if (rec.id === undefined || rec.id === null) rec.id = r.id;
-      insertRow(t, rec, Number(r.seq), "OR IGNORE ");
-      moved++;
-    }
-    const backup = tableExists("aether_records_v04") ? `aether_records_v04_${Date.now()}` : "aether_records_v04";
-    conn.exec("DROP INDEX IF EXISTS idx_aether_table_seq");
-    conn.exec(`ALTER TABLE aether_records RENAME TO ${q(backup)}`);
-    console.log(`[aether] Migrated ${moved} legacy record(s) into per-model tables (backup kept in '${backup}')`);
-  }
-  // Schema evolution at boot: create tables, ADD COLUMN + backfill for new fields.
-  function migrate(nextSchema) {
-    schema = {};
-    for (const [name, def] of Object.entries(nextSchema || {})) {
-      const fields = def.fields;
-      schema[name] = {
-        name,
-        fields,
-        cols: fields.filter((f) => f.name !== "id"),
-        byName: new Map(fields.map((f) => [f.name, f])),
-      };
-    }
-    stmtCache.clear();
-    conn.exec("BEGIN IMMEDIATE");
-    try {
-      for (const t of Object.values(schema)) {
-        const info = conn.prepare(`PRAGMA table_info(${q(t.name)})`).all();
-        if (info.length === 0) {
-          createTable(t);
-          continue;
-        }
-        const existing = new Map(info.map((c) => [String(c.name), String(c.type || "").toUpperCase()]));
-        if (!existing.has("id") || !existing.has("_seq")) {
-          throw new Error(`table '${t.name}' already exists but was not created by Aether`);
-        }
-        const rowCount = Number(conn.prepare(`SELECT COUNT(*) AS c FROM ${q(t.name)}`).get().c);
-        const changed = t.cols.find((f) => existing.has(f.name) && existing.get(f.name) !== SQL_TYPE[f.kind]);
-        if (changed) {
-          if (rowCount > 0) {
-            throw new Error(
-              `field '${t.name}.${changed.name}' changed storage type from ${existing.get(changed.name)} to ${SQL_TYPE[changed.kind]} ` +
-              `but table '${t.name}' has ${rowCount} row(s); migrate the data manually or restore the previous field type`
-            );
-          }
-          conn.exec(`DROP TABLE ${q(t.name)}`);
-          createTable(t);
-          continue;
-        }
-        for (const f of t.cols) {
-          if (existing.has(f.name)) continue;
-          if (rowCount > 0 && !f.opt && !f.def) {
-            throw new Error(
-              `model '${t.name}' added required field '${f.name}' but table '${t.name}' has ${rowCount} existing row(s); ` +
-              `give it a default ('${f.name}: Type = value') or make it Option<Type>`
-            );
-          }
-          conn.exec(`ALTER TABLE ${q(t.name)} ADD COLUMN ${q(f.name)} ${SQL_TYPE[f.kind]}`);
-          if (rowCount > 0 && f.def) {
-            conn.prepare(`UPDATE ${q(t.name)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
-          }
-        }
-        ensureIndexes(t);
-      }
-      migrateLegacy();
-      conn.exec("COMMIT");
-    } catch (e) {
-      try { conn.exec("ROLLBACK"); } catch (_) {}
-      throw new Error("Aether schema migration failed: " + (e && e.message ? e.message : e));
-    }
-    stmtCache.clear();
-    seq = 0;
-    for (const t of Object.values(schema)) {
-      const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.name)}`).get();
-      seq = Math.max(seq, row ? Number(row.m) : 0);
-    }
-  }
-  function splitKey(t, k) {
-    if (t.byName.has(k)) return [k, "eq"];
-    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
-      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
-    }
-    return [k, "eq"];
-  }
-  // Parameterized WHERE + ORDER BY + LIMIT/OFFSET builder. Only schema-declared column names are
-  // ever interpolated (quoted); every value is bound as a SQL parameter.
-  function buildQuery(t, filters, allowOrder, allowPaging) {
-    const clauses = [];
-    const params = [];
-    let orderSql = " ORDER BY _seq ASC";
-    let limit = null;
-    let offset = null;
-    for (const k of Object.keys(filters || {})) {
-      if ((k === "order_by" || k === "limit" || k === "offset") && !t.byName.has(k)) {
-        const val = filters[k];
-        if (k === "order_by") {
-          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
-          if (val !== undefined && val !== null && val !== "") {
-            const raw = String(val);
-            const desc = raw.startsWith("-");
-            const col = desc ? raw.slice(1) : raw;
-            const f = t.byName.get(col);
-            if (!f) throw new Error(`db: model '${t.name}' has no field '${col}' for order_by`);
-            if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be ordered`);
-            orderSql = ` ORDER BY ${q(col)} ${desc ? "DESC" : "ASC"}, _seq ASC`;
-          }
-        } else if (k === "limit") {
-          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
-          if (val !== undefined && val !== null) {
-            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
-            limit = val;
-          }
-        } else if (k === "offset") {
-          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
-          if (val !== undefined && val !== null) {
-            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
-            offset = val;
-          }
-        }
-        continue;
-      }
-      const [col, op] = splitKey(t, k);
-      const f = t.byName.get(col);
-      if (!f) throw new Error(`db: model '${t.name}' has no field '${col}'`);
-      if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be filtered`);
-      const val = filters[k];
-      if (op === "eq") {
-        const raw = enc({ kind: f.kind, opt: true }, val);
-        if (raw === null) clauses.push(`${q(col)} IS NULL`);
-        else { clauses.push(`${q(col)} = ?`); params.push(raw); }
-      } else if (op === "ne") {
-        const raw = enc({ kind: f.kind, opt: true }, val);
-        if (raw === null) clauses.push(`${q(col)} IS NOT NULL`);
-        else { clauses.push(`(${q(col)} IS NULL OR ${q(col)} != ?)`); params.push(raw); }
-      } else if (op === "contains") {
-        const esc = String(val ?? "").toLowerCase().replace(/[\\%_]/g, "\\$&");
-        clauses.push(`LOWER(${q(col)}) LIKE ? ESCAPE '\\'`);
-        params.push(`%${esc}%`);
-      } else if (op === "in") {
-        if (!Array.isArray(val)) throw new Error(`db: '_in' filter on '${t.name}.${col}' expects a List`);
-        const encoded = val.map((item) => enc({ kind: f.kind, opt: true }, item));
-        const hasNull = encoded.some((x) => x === null);
-        const nonNull = encoded.filter((x) => x !== null);
-        if (!hasNull && nonNull.length === 0) {
-          clauses.push("1 = 0");
-        } else {
-          const parts = [];
-          if (hasNull) parts.push(`${q(col)} IS NULL`);
-          if (nonNull.length > 0) {
-            parts.push(`${q(col)} IN (${nonNull.map(() => "?").join(", ")})`);
-            params.push(...nonNull);
-          }
-          clauses.push(parts.length > 1 ? `(${parts.join(" OR ")})` : parts[0]);
-        }
-      } else {
-        const raw = enc({ kind: f.kind, opt: true }, val);
-        if (raw === null) {
-          clauses.push("1 = 0");
-        } else {
-          const sym = op === "gt" ? ">" : op === "gte" ? ">=" : op === "lt" ? "<" : "<=";
-          clauses.push(`${q(col)} ${sym} ?`);
-          params.push(raw);
-        }
-      }
-    }
-    const whereSql = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
-    let pageSql = "";
-    if (allowPaging) {
-      if (limit !== null && offset !== null) {
-        pageSql = " LIMIT ? OFFSET ?";
-        params.push(limit, offset);
-      } else if (limit !== null) {
-        pageSql = " LIMIT ?";
-        params.push(limit);
-      } else if (offset !== null) {
-        pageSql = " LIMIT -1 OFFSET ?";
-        params.push(offset);
-      }
-    }
-    return { whereSql, orderSql: allowOrder ? orderSql : "", pageSql, params };
-  }
-  function rollbackTo(depth) {
-    if (depth === 0) {
-      conn.exec("ROLLBACK");
-    } else {
-      conn.exec(`ROLLBACK TO SAVEPOINT ae_${depth}`);
-      conn.exec(`RELEASE SAVEPOINT ae_${depth}`);
-    }
-  }
-
-  return {
-    driver: "sqlite",
-    __onChange(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    __init(nextSchema) {
-      migrate(nextSchema);
-    },
-    all(name) {
-      const t = tableOf(name);
-      return prep(`SELECT * FROM ${q(t.name)} ORDER BY _seq ASC`).all().map((r) => hydrate(t, r));
-    },
-    find(name, id) {
-      const t = tableOf(name);
-      const row = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
-      return row ? some(hydrate(t, row)) : None;
-    },
-    exists(name, id) {
-      const t = tableOf(name);
-      return Boolean(prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(id)));
-    },
-    children(name, fkField, parentId) {
-      return this.where(name, { [String(fkField)]: parentId });
-    },
-    parent(name, fkId) {
-      if (fkId === null || fkId === undefined || (fkId && fkId._tag === "None")) return None;
-      const key = fkId && fkId._tag === "Some" ? fkId.value : fkId;
-      if (key === null || key === undefined || key === "") return None;
-      return this.find(name, key);
-    },
-    where(name, filters) {
-      const t = tableOf(name);
-      const b = buildQuery(t, filters, true, true);
-      return prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql}${b.pageSql}`).all(...b.params).map((r) => hydrate(t, r));
-    },
-    first(name, filters) {
-      const t = tableOf(name);
-      const b = buildQuery(t, filters, true, false);
-      const row = prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql} LIMIT 1`).get(...b.params);
-      return row ? some(hydrate(t, row)) : None;
-    },
-    count(name, filters) {
-      const t = tableOf(name);
-      const b = buildQuery(t, filters, false, false);
-      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${b.whereSql}`).get(...b.params);
-      return row ? Number(row.c) : 0;
-    },
-    search(name, query, opts) {
-      const t = tableOf(name);
-      const needle = String(query ?? "").trim().toLowerCase();
-      const o = opts || {};
-      const params = [];
-      let whereSql = "";
-      if (needle.length > 0) {
-        const textCols = t.fields.filter((f) => f.kind === "text" || f.kind === "json");
-        if (textCols.length === 0) return [];
-        const pat = `%${needle}%`;
-        whereSql = " WHERE (" + textCols.map((f) => {
-          params.push(pat);
-          return `LOWER(COALESCE(CAST(${q(f.name)} AS TEXT), '')) LIKE ?`;
-        }).join(" OR ") + ")";
-      }
-      let pageSql = "";
-      if (o.limit != null) {
-        pageSql += ` LIMIT ${Math.max(0, Number(o.limit) || 0)}`;
-        if (o.offset != null) pageSql += ` OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
-      } else if (o.offset != null) {
-        pageSql += ` LIMIT -1 OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
-      }
-      return prep(`SELECT * FROM ${q(t.name)}${whereSql} ORDER BY _seq ASC${pageSql}`).all(...params).map((r) => hydrate(t, r));
-    },
-    insert(name, record) {
-      const t = tableOf(name);
-      if (!record || record.id === undefined || record.id === null) {
-        throw new Error(`db.insert("${t.name}") requires a record with an 'id'`);
-      }
-      if (prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(record.id))) {
-        throw new Error(`db.insert failed: duplicate id '${record.id}' in table '${t.name}' (use db.upsert to replace)`);
-      }
-      insertRow(t, record, ++seq, "");
-      recordWrite(t.name);
-      return record;
-    },
-    upsert(name, record) {
-      const t = tableOf(name);
-      if (!record || record.id === undefined || record.id === null) {
-        throw new Error(`db.upsert("${t.name}") requires a record with an 'id'`);
-      }
-      const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
-      const action = t.cols.length
-        ? "DO UPDATE SET " + t.cols.map((f) => `${q(f.name)} = excluded.${q(f.name)}`).join(", ")
-        : "DO NOTHING";
-      const sql = `INSERT INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
-      prep(sql).run(String(record.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, record))));
-      recordWrite(t.name);
-      return record;
-    },
-    update(name, id, record) {
-      const t = tableOf(name);
-      if (t.cols.length === 0) return record;
-      const sql = `UPDATE ${q(t.name)} SET ${t.cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
-      const res = prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
-      if (Number(res && res.changes) > 0) recordWrite(t.name);
-      return record;
-    },
-    patch(name, id, fields) {
-      const t = tableOf(name);
-      const keys = Object.keys(fields || {}).filter((k) => k !== "id");
-      if (keys.length === 0) {
-        const cur = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
-        return cur ? some(hydrate(t, cur)) : None;
-      }
-      const cols = keys.map((k) => {
-        const f = t.byName.get(k);
-        if (!f) throw new Error(`db.patch: model '${t.name}' has no field '${k}'`);
-        return f;
-      });
-      const sql = `UPDATE ${q(t.name)} SET ${cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
-      const res = prep(sql).run(...cols.map((f) => enc(f, fields[f.name])), String(id));
-      if (Number(res && res.changes) === 0) return None;
-      recordWrite(t.name);
-      const updated = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
-      return updated ? some(hydrate(t, updated)) : None;
-    },
-    delete(name, id) {
-      const t = tableOf(name);
-      const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
-      const deleted = Number(res && res.changes) > 0;
-      if (deleted) {
-        recordWrite(t.name);
-        markDependentTablesDirty(t.name);
-      }
-      return deleted;
-    },
-    delete_where(name, filters) {
-      const t = tableOf(name);
-      const b = buildQuery(t, filters || {}, false, false);
-      const res = prep(`DELETE FROM ${q(t.name)}${b.whereSql}`).run(...b.params);
-      const count = Number(res && res.changes) || 0;
-      if (count > 0) {
-        recordWrite(t.name);
-        markDependentTablesDirty(t.name);
-      }
-      return count;
-    },
-    // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
-    transaction(fn) {
-      const depth = txDepth;
-      conn.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ae_${depth}`);
-      txDepth = depth + 1;
-      txDirty.push(new Set());
-      let result;
-      try {
-        result = fn();
-      } catch (e) {
-        txDepth = depth;
-        txDirty.pop();
-        rollbackTo(depth);
-        if (e && e.__aeBail === true) return e.v;
-        throw e;
-      }
-      txDepth = depth;
-      if (__ae_db_is_thenable(result)) {
-        txDirty.pop();
-        rollbackTo(depth);
-        throw new Error("db.transaction callback must be synchronous");
-      }
-      if (result && result._tag === "Err") {
-        txDirty.pop();
-        rollbackTo(depth);
-        return result;
-      }
-      conn.exec(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ae_${depth}`);
-      const dirty = txDirty.pop();
-      if (depth === 0) {
-        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
-      } else if (dirty && dirty.size > 0 && txDirty.length > 0) {
-        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
-      }
-      return result;
-    },
-    reset() {
-      if (txDepth > 0) {
-        try { conn.exec("ROLLBACK"); } catch (_) {}
-        txDepth = 0;
-      }
-      txDirty.length = 0;
-      try { conn.exec("PRAGMA foreign_keys = OFF;"); } catch (_) {}
-      try {
-        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
-      } finally {
-        try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
-      }
-      seq = 0;
-    },
-    close() {
-      if (typeof conn.close === "function") conn.close();
-    }
-  };
-}
-
-async function createAetherDb() {
-  const isMemory = typeof process !== "undefined" && process.env.AETHER_DB_MEMORY === "1";
-  const envDriver = typeof process !== "undefined" ? process.env.AETHER_DB_DRIVER : "";
-  const envPath = typeof process !== "undefined" ? process.env.AETHER_DB_PATH : "";
-  const wantJson = envDriver === "json" || (!isMemory && envPath && envPath.endsWith(".json"));
-
-  if (!wantJson) {
-    let SqliteCtor = null;
-    if (typeof Bun !== "undefined") {
-      try {
-        const mod = await import("bun:sqlite");
-        if (mod && mod.Database) SqliteCtor = mod.Database;
-      } catch (_) {}
-    }
-    if (!SqliteCtor) {
-      try {
-        const mod = await import("node:sqlite");
-        if (mod && mod.DatabaseSync) SqliteCtor = mod.DatabaseSync;
-      } catch (_) {}
-    }
-    if (SqliteCtor) {
-      const dbPath = isMemory
-        ? ":memory:"
-        : (envPath || (typeof path !== "undefined" && typeof process !== "undefined"
-            ? path.resolve(process.cwd(), ".aether-data/aether.db")
-            : ":memory:"));
-      return createSqliteDb(SqliteCtor, dbPath);
-    }
-  }
-
-  const jsonPath = isMemory
-    ? null
-    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
-        ? path.resolve(process.cwd(), ".aether-data/db.json")
-        : null));
-  return createJsonDb(jsonPath);
-}
-
-const db = await createAetherDb();
-
+"#, $driver, r#"
 const __aeAuthStore = new AsyncLocalStorage();
 const __aeAuthSecret = (typeof process !== "undefined" && process.env.AETHER_AUTH_SECRET)
   || crypto.randomBytes(32).toString("hex");
@@ -1263,89 +297,1019 @@ const realtime = {
   },
 };
 
-// ---- queue: durable background job queues with retries & dead-letter accounting ----
-const __aeQueueStore = [];
-let __aeQueueWorkers = new Map();
-let __aeQueueRunning = false;
-function __ae_queue_register(workers) {
-  __aeQueueWorkers = new Map();
-  for (const w of workers || []) {
-    __aeQueueWorkers.set(String(w.topic), w);
-  }
+"#, $queue)
+    };
 }
-function __ae_queue_reset() { __aeQueueStore.length = 0; }
-function __ae_queue_stats() {
-  let pending = 0, running = 0, completed = 0, dead = 0;
-  for (const j of __aeQueueStore) {
-    if (j.status === "pending") pending++;
-    else if (j.status === "running") running++;
-    else if (j.status === "completed") completed++;
-    else if (j.status === "dead") dead++;
+
+pub const DB_RUNTIME_JS: &str = db_runtime!(
+    r#"
+function createJsonDb(filePath = null) {
+  let tables = new Map();
+  let schema = {};
+  const txStack = [];
+  const txDirty = [];
+  const listeners = new Set();
+  function emitChange(models) {
+    if (!models || models.length === 0) return;
+    for (const fn of listeners) {
+      try { fn(models); } catch (_) {}
+    }
   }
-  return { pending, running, completed, dead, total: __aeQueueStore.length, workers: Array.from(__aeQueueWorkers.keys()) };
-}
-const queue = {
-  enqueue(topic, payload) {
-    const t = String(topic || "default");
-    const w = __aeQueueWorkers.get(t);
-    const id = "job-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-    __aeQueueStore.push({
-      id,
-      topic: t,
-      payload: String(payload ?? ""),
-      status: "pending",
-      attempts: 0,
-      max_retries: w && w.retries > 0 ? w.retries : 3,
-      last_error: "",
-      created_at: Date.now(),
-    });
-    return id;
-  },
-  pending(topic) {
-    const t = String(topic || "");
-    return __aeQueueStore.filter((j) => j.status === "pending" && (!t || j.topic === t)).length;
-  },
-  dead_letters(topic) {
-    const t = String(topic || "");
-    return __aeQueueStore.filter((j) => j.status === "dead" && (!t || j.topic === t)).length;
-  },
-  async drain() {
-    if (__aeQueueRunning) return 0;
-    __aeQueueRunning = true;
-    let processed = 0;
-    try {
-      for (const job of __aeQueueStore) {
-        if (job.status !== "pending") continue;
-        const worker = __aeQueueWorkers.get(job.topic);
-        if (!worker || typeof worker.run !== "function") continue;
-        job.status = "running";
-        while (job.attempts < job.max_retries) {
-          job.attempts += 1;
-          try {
-            const res = await worker.run(job.payload);
-            if (res && typeof res === "object" && res._tag === "Err") {
-              job.last_error = String(res.error || "Worker returned Err");
-            } else {
-              job.status = "completed";
-              processed += 1;
-              break;
+  function recordWrite(name) {
+    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
+    else emitChange([String(name)]);
+  }
+  if (filePath && typeof __aeNodeFs !== "undefined" && __aeNodeFs.existsSync(filePath)) {
+    const raw = JSON.parse(__aeNodeFs.readFileSync(filePath, "utf8"));
+    for (const [k, v] of Object.entries(raw)) {
+      if (Array.isArray(v)) tables.set(k, v);
+    }
+  }
+  function cloneTables(src) {
+    const copy = new Map();
+    for (const [k, v] of src.entries()) copy.set(k, [...v]);
+    return copy;
+  }
+  function persist(nextTables) {
+    if (filePath && typeof __aeNodeFs !== "undefined") {
+      const dir = path.dirname(filePath);
+      __aeNodeFs.mkdirSync(dir, { recursive: true });
+      const obj = {};
+      for (const [k, v] of nextTables.entries()) obj[k] = v;
+      const tmp = path.join(
+        dir,
+        `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
+      );
+      try {
+        __aeNodeFs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+        __aeNodeFs.renameSync(tmp, filePath);
+      } catch (e) {
+        try { if (__aeNodeFs.existsSync(tmp)) __aeNodeFs.unlinkSync(tmp); } catch (_) {}
+        throw e;
+      }
+    }
+  }
+  // Inside db.transaction writes stay in memory; the outermost commit persists atomically.
+  function commitSnapshot(nextTables) {
+    if (txStack.length === 0) persist(nextTables);
+    tables = nextTables;
+  }
+  function table(name) {
+    if (!tables.has(name)) tables.set(name, []);
+    return tables.get(name);
+  }
+  function requireId(op, name, record) {
+    if (!record || record.id === undefined || record.id === null) {
+      throw new Error(`${op}("${name}") requires a record with an 'id'`);
+    }
+  }
+  function splitFilterKey(name, k) {
+    const t = schema[name];
+    if (t && t.fields.some((f) => f.name === k)) return [k, "eq"];
+    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
+      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
+    }
+    return [k, "eq"];
+  }
+  function isQueryOpt(name, k) {
+    const t = schema[name];
+    return (k === "order_by" || k === "limit" || k === "offset") && !(t && t.fields.some((f) => f.name === k));
+  }
+  function parseQueryOpts(name, filters, allowOrder, allowPaging) {
+    let orderCol = null, orderDesc = false, limit = null, offset = null;
+    const preds = [];
+    const t = schema[name];
+    for (const k of Object.keys(filters || {})) {
+      if (isQueryOpt(name, k)) {
+        const val = filters[k];
+        if (k === "order_by") {
+          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
+          if (val !== undefined && val !== null && val !== "") {
+            const raw = String(val);
+            orderDesc = raw.startsWith("-");
+            orderCol = orderDesc ? raw.slice(1) : raw;
+            if (t && !t.fields.some((f) => f.name === orderCol)) {
+              throw new Error(`db: model '${name}' has no field '${orderCol}' for order_by`);
             }
-          } catch (e) {
-            job.last_error = String(e && e.message ? e.message : e);
+          }
+        } else if (k === "limit") {
+          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
+            limit = val;
+          }
+        } else if (k === "offset") {
+          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
+            offset = val;
           }
         }
-        if (job.status !== "completed") {
-          job.status = "dead";
-          processed += 1;
+        continue;
+      }
+      const [col, op] = splitFilterKey(name, k);
+      if (t && !t.fields.some((f) => f.name === col)) {
+        throw new Error(`db: model '${name}' has no field '${col}'`);
+      }
+      preds.push([col, op, filters[k]]);
+    }
+    return { preds, orderCol, orderDesc, limit, offset };
+  }
+  function matchesPreds(row, preds) {
+    for (const [col, op, rawVal] of preds) {
+      const rv = __ae_db_plain(row ? row[col] : undefined);
+      if (op === "eq") {
+        if (!__ae_eq(rv, __ae_db_plain(rawVal))) return false;
+      } else if (op === "ne") {
+        if (__ae_eq(rv, __ae_db_plain(rawVal))) return false;
+      } else if (op === "contains") {
+        const needle = String(rawVal ?? "").toLowerCase();
+        if (typeof rv !== "string" || !rv.toLowerCase().includes(needle)) return false;
+      } else if (op === "in") {
+        if (!Array.isArray(rawVal)) throw new Error(`db: '_in' filter on '${col}' expects a List`);
+        if (!rawVal.some((item) => __ae_eq(rv, __ae_db_plain(item)))) return false;
+      } else {
+        const cv = __ae_db_plain(rawVal);
+        if (rv === null || rv === undefined || cv === null || cv === undefined) return false;
+        if (op === "gt" && !(rv > cv)) return false;
+        if (op === "gte" && !(rv >= cv)) return false;
+        if (op === "lt" && !(rv < cv)) return false;
+        if (op === "lte" && !(rv <= cv)) return false;
+      }
+    }
+    return true;
+  }
+  function applyOrderAndPaging(rows, opts) {
+    let out = rows;
+    if (opts.orderCol) {
+      const col = opts.orderCol;
+      const desc = opts.orderDesc;
+      out = [...out].sort((a, b) => {
+        const av = __ae_db_plain(a ? a[col] : undefined);
+        const bv = __ae_db_plain(b ? b[col] : undefined);
+        if (av === null && bv === null) return 0;
+        if (av === null) return desc ? 1 : -1;
+        if (bv === null) return desc ? -1 : 1;
+        if (av < bv) return desc ? 1 : -1;
+        if (av > bv) return desc ? -1 : 1;
+        return 0;
+      });
+    }
+    if (opts.offset !== null || opts.limit !== null) {
+      const start = opts.offset || 0;
+      out = opts.limit !== null ? out.slice(start, start + opts.limit) : out.slice(start);
+    }
+    return out;
+  }
+  function checkUnique(op, name, record, skipId) {
+    const t = schema[name];
+    if (!t) return;
+    const rows = table(name);
+    for (const f of t.fields) {
+      if (!f.unique) continue;
+      const v = __ae_db_plain(record[f.name]);
+      if (v === null || v === undefined) continue;
+      if (rows.some((r) => r && r.id !== skipId && __ae_eq(__ae_db_plain(r[f.name]), v))) {
+        throw Object.assign(new Error(`${op} failed: UNIQUE constraint failed: ${name}.${f.name}`), { __aeConflict: true });
+      }
+    }
+  }
+  function checkForeignKeys(op, name, record, tablesRef) {
+    const t = schema[name];
+    if (!t) return;
+    for (const f of t.fields) {
+      if (!f.ref) continue;
+      const v = __ae_db_plain(record[f.name]);
+      if (v === null || v === undefined) continue;
+      const parentRows = tablesRef.get(f.ref.model) || [];
+      if (!parentRows.some((r) => r && r.id === v)) {
+        throw new Error(`${op} failed: FOREIGN KEY constraint failed: ${name}.${f.name} -> ${f.ref.model}.id`);
+      }
+    }
+  }
+  function applyDeleteCascade(next, parentName, deletedIds, dirty) {
+    if (!deletedIds || deletedIds.size === 0) return;
+    for (const [childName, childDef] of Object.entries(schema)) {
+      const childRows = next.get(childName);
+      if (!childRows || childRows.length === 0) continue;
+      for (const f of childDef.fields) {
+        if (!f.ref || f.ref.model !== parentName) continue;
+        const matching = childRows.filter((r) => r && deletedIds.has(__ae_db_plain(r[f.name])));
+        if (matching.length === 0) continue;
+        if (f.ref.onDelete === "restrict") {
+          throw new Error(`db.delete failed: FOREIGN KEY constraint failed: ${childName}.${f.name} references ${parentName}`);
+        } else if (f.ref.onDelete === "set_null") {
+          for (const r of matching) r[f.name] = None;
+          dirty.add(childName);
+        } else if (f.ref.onDelete === "cascade") {
+          const childIds = new Set(matching.map((r) => r.id));
+          next.set(childName, childRows.filter((r) => !childIds.has(r.id)));
+          dirty.add(childName);
+          applyDeleteCascade(next, childName, childIds, dirty);
         }
       }
-    } finally {
-      __aeQueueRunning = false;
     }
-    return processed;
-  },
-};
-"#;
+  }
+  return {
+    driver: "json",
+    __onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    __init(nextSchema) {
+      schema = nextSchema || {};
+    },
+    all(name) {
+      return [...table(name)];
+    },
+    find(name, id) {
+      const found = table(name).find((row) => row && row.id === id);
+      return found !== undefined ? some(found) : None;
+    },
+    exists(name, id) {
+      return table(name).some((row) => row && row.id === id);
+    },
+    children(name, fkField, parentId) {
+      return table(name).filter((row) => row && row[fkField] === parentId);
+    },
+    parent(name, fkId) {
+      if (fkId === null || fkId === undefined || (fkId && fkId._tag === "None")) return None;
+      const key = fkId && fkId._tag === "Some" ? fkId.value : fkId;
+      if (key === null || key === undefined || key === "") return None;
+      return this.find(name, key);
+    },
+    where(name, filters) {
+      const opts = parseQueryOpts(name, filters, true, true);
+      return applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
+    },
+    first(name, filters) {
+      const opts = parseQueryOpts(name, filters, true, false);
+      const list = applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
+      return list.length > 0 ? some(list[0]) : None;
+    },
+    count(name, filters) {
+      if (!filters) return table(name).length;
+      const opts = parseQueryOpts(name, filters, false, false);
+      return table(name).filter((row) => matchesPreds(row, opts.preds)).length;
+    },
+    search(name, query, opts) {
+      const q = String(query ?? "").trim().toLowerCase();
+      const o = opts || {};
+      let rows = table(name).slice();
+      if (q.length > 0) {
+        rows = rows.filter((row) => {
+          if (!row || typeof row !== "object") return false;
+          for (const k of Object.keys(row)) {
+            const v = __ae_db_plain(row[k]);
+            if (typeof v === "string" && v.toLowerCase().includes(q)) return true;
+          }
+          return false;
+        });
+      }
+      const off = o.offset != null ? Math.max(0, Number(o.offset) || 0) : 0;
+      if (off > 0) rows = rows.slice(off);
+      if (o.limit != null) rows = rows.slice(0, Math.max(0, Number(o.limit) || 0));
+      return rows;
+    },
+    insert(name, record) {
+      schema[name]?.validate?.(record);
+      requireId("db.insert", name, record);
+      if (table(name).some((row) => row && row.id === record.id)) {
+        throw Object.assign(new Error(`db.insert failed: duplicate id '${record.id}' in table '${name}' (use db.upsert to replace)`), { __aeConflict: true });
+      }
+      checkUnique("db.insert", name, record, null);
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      next.get(name).push(record);
+      checkForeignKeys("db.insert", name, record, next);
+      commitSnapshot(next);
+      recordWrite(name);
+      return record;
+    },
+    upsert(name, record) {
+      schema[name]?.validate?.(record);
+      requireId("db.upsert", name, record);
+      checkUnique("db.upsert", name, record, record.id);
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      const rows = next.get(name);
+      const idx = rows.findIndex((row) => row && row.id === record.id);
+      if (idx >= 0) rows[idx] = record;
+      else rows.push(record);
+      checkForeignKeys("db.upsert", name, record, next);
+      commitSnapshot(next);
+      recordWrite(name);
+      return record;
+    },
+    update(name, id, record) {
+      schema[name]?.validate?.(record);
+      checkUnique("db.update", name, record, id);
+      const next = cloneTables(tables);
+      if (!next.has(name)) next.set(name, []);
+      const rows = next.get(name);
+      const idx = rows.findIndex((row) => row && row.id === id);
+      if (idx >= 0) {
+        rows[idx] = record;
+        checkForeignKeys("db.update", name, record, next);
+        commitSnapshot(next);
+        recordWrite(name);
+      }
+      return record;
+    },
+    patch(name, id, fields) {
+      schema[name]?.validate?.(fields);
+      const next = cloneTables(tables);
+      const rows = next.get(name);
+      if (!rows) return None;
+      const idx = rows.findIndex((row) => row && row.id === id);
+      if (idx < 0) return None;
+      const merged = { ...rows[idx], ...(fields || {}), id };
+      checkUnique("db.patch", name, merged, id);
+      rows[idx] = merged;
+      checkForeignKeys("db.patch", name, merged, next);
+      commitSnapshot(next);
+      recordWrite(name);
+      return some(merged);
+    },
+    delete(name, id) {
+      const next = cloneTables(tables);
+      if (!next.has(name)) return false;
+      const rows = next.get(name);
+      const idx = rows.findIndex((row) => row && row.id === id);
+      if (idx >= 0) {
+        rows.splice(idx, 1);
+        const dirty = new Set();
+        applyDeleteCascade(next, name, new Set([id]), dirty);
+        commitSnapshot(next);
+        recordWrite(name);
+        for (const m of dirty) recordWrite(m);
+        return true;
+      }
+      return false;
+    },
+    delete_where(name, filters) {
+      const opts = parseQueryOpts(name, filters || {}, false, false);
+      const next = cloneTables(tables);
+      const rows = next.get(name);
+      if (!rows || rows.length === 0) return 0;
+      const keep = [];
+      const removedIds = new Set();
+      for (const r of rows) {
+        if (matchesPreds(r, opts.preds)) removedIds.add(r.id);
+        else keep.push(r);
+      }
+      if (removedIds.size === 0) return 0;
+      next.set(name, keep);
+      const dirty = new Set();
+      applyDeleteCascade(next, name, removedIds, dirty);
+      commitSnapshot(next);
+      recordWrite(name);
+      for (const m of dirty) recordWrite(m);
+      return removedIds.size;
+    },
+    transaction(fn) {
+      const undoJobs = __aeVolatileQueue.snapshot();
+      txStack.push(tables);
+      txDirty.push(new Set());
+      let result;
+      try {
+        result = fn();
+      } catch (e) {
+        undoJobs();
+        tables = txStack.pop();
+        txDirty.pop();
+        if (e && e.__aeBail === true) return e.v;
+        throw e;
+      }
+      if (__ae_db_is_thenable(result)) {
+        undoJobs();
+        tables = txStack.pop();
+        txDirty.pop();
+        throw new Error("db.transaction callback must be synchronous");
+      }
+      if (result && result._tag === "Err") {
+        undoJobs();
+        tables = txStack.pop();
+        txDirty.pop();
+        return result;
+      }
+      const snapshot = txStack.pop();
+      const dirty = txDirty.pop();
+      if (txStack.length === 0) {
+        try {
+          persist(tables);
+        } catch (e) {
+          undoJobs();
+          tables = snapshot;
+          throw e;
+        }
+        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
+      } else if (dirty && dirty.size > 0) {
+        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
+      }
+      return result;
+    },
+    reset() {
+      txStack.length = 0;
+      txDirty.length = 0;
+      commitSnapshot(new Map());
+    }
+  };
+}
+
+function createSqliteDb(SqliteCtor, dbPath) {
+  if (dbPath !== ":memory:" && typeof __aeNodeFs !== "undefined" && typeof path !== "undefined") {
+    __aeNodeFs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const conn = new SqliteCtor(dbPath);
+  try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
+  if (dbPath !== ":memory:") {
+    try {
+      conn.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+    } catch (_) {}
+  }
+  const SQL_TYPE = { text: "TEXT", int: "INTEGER", bool: "INTEGER", real: "REAL", json: "TEXT" };
+  let schema = {};
+  let seq = 0;
+  let txDepth = 0;
+  const txDirty = [];
+  const listeners = new Set();
+  const stmtCache = new Map();
+  function emitChange(models) {
+    if (!models || models.length === 0) return;
+    for (const fn of listeners) {
+      try { fn(models); } catch (_) {}
+    }
+  }
+  function recordWrite(name) {
+    if (txDirty.length > 0) txDirty[txDirty.length - 1].add(String(name));
+    else emitChange([String(name)]);
+  }
+  const q = (ident) => '"' + String(ident).replace(/"/g, '""') + '"';
+  function prep(sql) {
+    let stmt = stmtCache.get(sql);
+    if (!stmt) {
+      stmt = conn.prepare(sql);
+      stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+  function tableOf(name) {
+    const t = schema[String(name)];
+    if (!t) throw new Error(`db: unknown table '${name}' (declare a model with an 'id' field)`);
+    return t;
+  }
+  // Aether value -> SQLite column value
+  function enc(f, value) {
+    const v = f.opt ? __ae_db_plain(value) : value;
+    if (v === undefined || v === null) return null;
+    switch (f.kind) {
+      case "bool": return v ? 1 : 0;
+      case "json": return JSON.stringify(v);
+      case "int":
+      case "real": return typeof v === "number" ? v : Number(v);
+      default: return typeof v === "string" ? v : String(v);
+    }
+  }
+  // SQLite column value -> Aether value (Bool hydrated back to true/false, NULL -> None)
+  function dec(f, raw) {
+    if (raw === null || raw === undefined) {
+      if (f.opt) return None;
+      return f.def ? f.def() : null;
+    }
+    let v;
+    switch (f.kind) {
+      case "bool": v = Number(raw) !== 0; break;
+      case "json": v = JSON.parse(raw); break;
+      case "int":
+      case "real": v = Number(raw); break;
+      default: v = raw;
+    }
+    return f.opt ? some(v) : v;
+  }
+  function hydrate(t, row) {
+    const out = {};
+    for (const f of t.fields) out[f.name] = dec(f, row[f.name]);
+    return out;
+  }
+  function valueFor(f, record) {
+    const v = record[f.name];
+    return v === undefined && f.def ? f.def() : v;
+  }
+  function ensureIndexes(t) {
+    for (const f of t.cols) {
+      if (f.unique) {
+        conn.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${q("uidx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
+      } else if (f.indexed) {
+        // idx_<table>_seq belongs to the internal _seq column.
+        const name = f.name.toLowerCase() === "seq" ? "aether_seq_field_" + t.name : "idx_" + t.name + "_" + f.name;
+        conn.exec(`CREATE INDEX IF NOT EXISTS ${q(name)} ON ${q(t.name)}(${q(f.name)})`);
+      }
+    }
+  }
+  function columnDef(f) {
+    let def = `${q(f.name)} ${SQL_TYPE[f.kind]}`;
+    if (f.ref) {
+      const act = f.ref.onDelete === "cascade" ? "CASCADE" : f.ref.onDelete === "set_null" ? "SET NULL" : "RESTRICT";
+      def += ` REFERENCES ${q(f.ref.model)}(id) ON DELETE ${act}`;
+    }
+    return def;
+  }
+  function createTable(t) {
+    const cols = t.cols.map((f) => ", " + columnDef(f)).join("");
+    conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
+    conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
+    ensureIndexes(t);
+  }
+  function markDependentTablesDirty(parentName, visited = new Set()) {
+    for (const t of Object.values(schema)) {
+      if (visited.has(t.name)) continue;
+      for (const f of t.cols) {
+        if (f.ref && f.ref.model === parentName && (f.ref.onDelete === "cascade" || f.ref.onDelete === "set_null")) {
+          visited.add(t.name);
+          recordWrite(t.name);
+          if (f.ref.onDelete === "cascade") markDependentTablesDirty(t.name, visited);
+          break;
+        }
+      }
+    }
+  }
+  function insertRow(t, record, seqVal, conflict) {
+    const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
+    const sql = `INSERT ${conflict}INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
+    return prep(sql).run(String(record.id), seqVal, ...t.cols.map((f) => enc(f, valueFor(f, record))));
+  }
+  function tableExists(name) {
+    return Boolean(prep("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(String(name)));
+  }
+  // One-time v0.4 -> v0.5 migration: aether_records (JSON blobs) -> per-model relational tables.
+  function migrateLegacy() {
+    if (!tableExists("aether_records")) return;
+    const rows = conn.prepare("SELECT table_name, id, seq, data FROM aether_records ORDER BY seq ASC").all();
+    let moved = 0;
+    for (const r of rows) {
+      const t = schema[r.table_name];
+      if (!t) continue;
+      let rec;
+      try { rec = JSON.parse(r.data); } catch (_) { continue; }
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.id === undefined || rec.id === null) rec.id = r.id;
+      insertRow(t, rec, Number(r.seq), "OR IGNORE ");
+      moved++;
+    }
+    const backup = tableExists("aether_records_v04") ? `aether_records_v04_${Date.now()}` : "aether_records_v04";
+    conn.exec("DROP INDEX IF EXISTS idx_aether_table_seq");
+    conn.exec(`ALTER TABLE aether_records RENAME TO ${q(backup)}`);
+    console.log(`[aether] Migrated ${moved} legacy record(s) into per-model tables (backup kept in '${backup}')`);
+  }
+  // Schema evolution at boot: create tables, ADD COLUMN + backfill for new fields.
+  function migrate(nextSchema) {
+    schema = {};
+    for (const [name, def] of Object.entries(nextSchema || {})) {
+      const fields = def.fields;
+      schema[name] = {
+        name,
+        validate: def.validate,
+        fields,
+        cols: fields.filter((f) => f.name !== "id"),
+        byName: new Map(fields.map((f) => [f.name, f])),
+      };
+    }
+    stmtCache.clear();
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      // A backfill may reference a new parent declared later in the source.
+      const existingTables = [];
+      for (const t of Object.values(schema)) {
+        const info = conn.prepare(`PRAGMA table_info(${q(t.name)})`).all();
+        if (info.length === 0) createTable(t);
+        else existingTables.push([t, info]);
+      }
+      for (const [t, info] of existingTables) {
+        const existing = new Map(info.map((c) => [String(c.name), String(c.type || "").toUpperCase()]));
+        if (!existing.has("id") || !existing.has("_seq")) {
+          throw new Error(`table '${t.name}' already exists but was not created by Aether`);
+        }
+        const changed = t.cols.find((f) => existing.has(f.name) && existing.get(f.name) !== SQL_TYPE[f.kind]);
+        const added = t.cols.filter((f) => !existing.has(f.name));
+        const rowCount = changed || added.length
+          ? Number(conn.prepare(`SELECT COUNT(*) AS c FROM ${q(t.name)}`).get().c)
+          : 0;
+        if (changed) {
+          if (rowCount > 0) {
+            throw new Error(
+              `field '${t.name}.${changed.name}' changed storage type from ${existing.get(changed.name)} to ${SQL_TYPE[changed.kind]} ` +
+              `but table '${t.name}' has ${rowCount} row(s); migrate the data manually or restore the previous field type`
+            );
+          }
+          conn.exec(`DROP TABLE ${q(t.name)}`);
+          createTable(t);
+          continue;
+        }
+        for (const f of added) {
+          if (rowCount > 0 && !f.opt && !f.def) {
+            throw new Error(
+              `model '${t.name}' added required field '${f.name}' but table '${t.name}' has ${rowCount} existing row(s); ` +
+              `give it a default ('${f.name}: Type = value') or make it Option<Type>`
+            );
+          }
+          conn.exec(`ALTER TABLE ${q(t.name)} ADD COLUMN ${columnDef(f)}`);
+          if (rowCount > 0 && f.def) {
+            conn.prepare(`UPDATE ${q(t.name)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
+          }
+        }
+        ensureIndexes(t);
+      }
+      migrateLegacy();
+      conn.exec("COMMIT");
+    } catch (e) {
+      try { conn.exec("ROLLBACK"); } catch (_) {}
+      throw new Error("Aether schema migration failed: " + (e && e.message ? e.message : e));
+    }
+    stmtCache.clear();
+    seq = 0;
+    for (const t of Object.values(schema)) {
+      const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.name)}`).get();
+      seq = Math.max(seq, row ? Number(row.m) : 0);
+    }
+  }
+  function splitKey(t, k) {
+    if (t.byName.has(k)) return [k, "eq"];
+    for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
+      if (k.endsWith(suf) && k.length > suf.length) return [k.slice(0, -suf.length), op];
+    }
+    return [k, "eq"];
+  }
+  // Parameterized WHERE + ORDER BY + LIMIT/OFFSET builder. Only schema-declared column names are
+  // ever interpolated (quoted); every value is bound as a SQL parameter.
+  function buildQuery(t, filters, allowOrder, allowPaging) {
+    const clauses = [];
+    const params = [];
+    let orderSql = " ORDER BY _seq ASC";
+    let limit = null;
+    let offset = null;
+    for (const k of Object.keys(filters || {})) {
+      if ((k === "order_by" || k === "limit" || k === "offset") && !t.byName.has(k)) {
+        const val = filters[k];
+        if (k === "order_by") {
+          if (!allowOrder) throw new Error(`db: 'order_by' is not supported here`);
+          if (val !== undefined && val !== null && val !== "") {
+            const raw = String(val);
+            const desc = raw.startsWith("-");
+            const col = desc ? raw.slice(1) : raw;
+            const f = t.byName.get(col);
+            if (!f) throw new Error(`db: model '${t.name}' has no field '${col}' for order_by`);
+            if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be ordered`);
+            orderSql = ` ORDER BY ${q(col)} ${desc ? "DESC" : "ASC"}, _seq ASC`;
+          }
+        } else if (k === "limit") {
+          if (!allowPaging) throw new Error(`db: 'limit' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'limit' must be a non-negative Int`);
+            limit = val;
+          }
+        } else if (k === "offset") {
+          if (!allowPaging) throw new Error(`db: 'offset' is only supported on db.where`);
+          if (val !== undefined && val !== null) {
+            if (typeof val !== "number" || !Number.isInteger(val) || val < 0) throw new Error(`db: 'offset' must be a non-negative Int`);
+            offset = val;
+          }
+        }
+        continue;
+      }
+      const [col, op] = splitKey(t, k);
+      const f = t.byName.get(col);
+      if (!f) throw new Error(`db: model '${t.name}' has no field '${col}'`);
+      if (f.kind === "json") throw new Error(`db: field '${t.name}.${col}' is not a scalar column and cannot be filtered`);
+      const val = filters[k];
+      if (op === "eq") {
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) clauses.push(`${q(col)} IS NULL`);
+        else { clauses.push(`${q(col)} = ?`); params.push(raw); }
+      } else if (op === "ne") {
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) clauses.push(`${q(col)} IS NOT NULL`);
+        else { clauses.push(`(${q(col)} IS NULL OR ${q(col)} != ?)`); params.push(raw); }
+      } else if (op === "contains") {
+        const esc = String(val ?? "").toLowerCase().replace(/[\\%_]/g, "\\$&");
+        clauses.push(`LOWER(${q(col)}) LIKE ? ESCAPE '\\'`);
+        params.push(`%${esc}%`);
+      } else if (op === "in") {
+        if (!Array.isArray(val)) throw new Error(`db: '_in' filter on '${t.name}.${col}' expects a List`);
+        const encoded = val.map((item) => enc({ kind: f.kind, opt: true }, item));
+        const hasNull = encoded.some((x) => x === null);
+        const nonNull = encoded.filter((x) => x !== null);
+        if (!hasNull && nonNull.length === 0) {
+          clauses.push("1 = 0");
+        } else {
+          const parts = [];
+          if (hasNull) parts.push(`${q(col)} IS NULL`);
+          if (nonNull.length > 0) {
+            parts.push(`${q(col)} IN (${nonNull.map(() => "?").join(", ")})`);
+            params.push(...nonNull);
+          }
+          clauses.push(parts.length > 1 ? `(${parts.join(" OR ")})` : parts[0]);
+        }
+      } else {
+        const raw = enc({ kind: f.kind, opt: true }, val);
+        if (raw === null) {
+          clauses.push("1 = 0");
+        } else {
+          const sym = op === "gt" ? ">" : op === "gte" ? ">=" : op === "lt" ? "<" : "<=";
+          clauses.push(`${q(col)} ${sym} ?`);
+          params.push(raw);
+        }
+      }
+    }
+    const whereSql = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    let pageSql = "";
+    if (allowPaging) {
+      if (limit !== null && offset !== null) {
+        pageSql = " LIMIT ? OFFSET ?";
+        params.push(limit, offset);
+      } else if (limit !== null) {
+        pageSql = " LIMIT ?";
+        params.push(limit);
+      } else if (offset !== null) {
+        pageSql = " LIMIT -1 OFFSET ?";
+        params.push(offset);
+      }
+    }
+    return { whereSql, orderSql: allowOrder ? orderSql : "", pageSql, params };
+  }
+  function rollbackTo(depth) {
+    if (depth === 0) {
+      conn.exec("ROLLBACK");
+    } else {
+      conn.exec(`ROLLBACK TO SAVEPOINT ae_${depth}`);
+      conn.exec(`RELEASE SAVEPOINT ae_${depth}`);
+    }
+  }
+
+  let jobStore;
+  return {
+    driver: "sqlite",
+    __queueStore(create = true) {
+      if (jobStore) return jobStore;
+      if (!create && !tableExists("orkalio:jobs")) return null;
+      const store = __ae_sqlite_queue(conn, prep, dbPath !== ":memory:");
+      // First use in a transaction can roll back the queue schema itself.
+      if (!txDepth) jobStore = store;
+      return store;
+    },
+    __queueStorage: dbPath === ":memory:" ? "memory" : "sqlite",
+    __resetQueue() { this.__queueStore(false)?.reset(); },
+    __onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    __init(nextSchema) {
+      migrate(nextSchema);
+    },
+    all(name) {
+      const t = tableOf(name);
+      return prep(`SELECT * FROM ${q(t.name)} ORDER BY _seq ASC`).all().map((r) => hydrate(t, r));
+    },
+    find(name, id) {
+      const t = tableOf(name);
+      const row = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      return row ? some(hydrate(t, row)) : None;
+    },
+    exists(name, id) {
+      const t = tableOf(name);
+      return Boolean(prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(id)));
+    },
+    children(name, fkField, parentId) {
+      return this.where(name, { [String(fkField)]: parentId });
+    },
+    parent(name, fkId) {
+      if (fkId === null || fkId === undefined || (fkId && fkId._tag === "None")) return None;
+      const key = fkId && fkId._tag === "Some" ? fkId.value : fkId;
+      if (key === null || key === undefined || key === "") return None;
+      return this.find(name, key);
+    },
+    where(name, filters) {
+      const t = tableOf(name);
+      const b = buildQuery(t, filters, true, true);
+      return prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql}${b.pageSql}`).all(...b.params).map((r) => hydrate(t, r));
+    },
+    first(name, filters) {
+      const t = tableOf(name);
+      const b = buildQuery(t, filters, true, false);
+      const row = prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql} LIMIT 1`).get(...b.params);
+      return row ? some(hydrate(t, row)) : None;
+    },
+    count(name, filters) {
+      const t = tableOf(name);
+      const b = buildQuery(t, filters, false, false);
+      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${b.whereSql}`).get(...b.params);
+      return row ? Number(row.c) : 0;
+    },
+    search(name, query, opts) {
+      const t = tableOf(name);
+      const needle = String(query ?? "").trim().toLowerCase();
+      const o = opts || {};
+      const params = [];
+      let whereSql = "";
+      if (needle.length > 0) {
+        const textCols = t.fields.filter((f) => f.kind === "text" || f.kind === "json");
+        if (textCols.length === 0) return [];
+        const pat = `%${needle}%`;
+        whereSql = " WHERE (" + textCols.map((f) => {
+          params.push(pat);
+          return `LOWER(COALESCE(CAST(${q(f.name)} AS TEXT), '')) LIKE ?`;
+        }).join(" OR ") + ")";
+      }
+      let pageSql = "";
+      if (o.limit != null) {
+        pageSql += ` LIMIT ${Math.max(0, Number(o.limit) || 0)}`;
+        if (o.offset != null) pageSql += ` OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
+      } else if (o.offset != null) {
+        pageSql += ` LIMIT -1 OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
+      }
+      return prep(`SELECT * FROM ${q(t.name)}${whereSql} ORDER BY _seq ASC${pageSql}`).all(...params).map((r) => hydrate(t, r));
+    },
+    insert(name, record) {
+      const t = tableOf(name);
+      t.validate?.(record);
+      if (!record || record.id === undefined || record.id === null) {
+        throw new Error(`db.insert("${t.name}") requires a record with an 'id'`);
+      }
+      if (prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(record.id))) {
+        throw Object.assign(new Error(`db.insert failed: duplicate id '${record.id}' in table '${t.name}' (use db.upsert to replace)`), { __aeConflict: true });
+      }
+      insertRow(t, record, ++seq, "");
+      recordWrite(t.name);
+      return record;
+    },
+    upsert(name, record) {
+      const t = tableOf(name);
+      t.validate?.(record);
+      if (!record || record.id === undefined || record.id === null) {
+        throw new Error(`db.upsert("${t.name}") requires a record with an 'id'`);
+      }
+      const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
+      const action = t.cols.length
+        ? "DO UPDATE SET " + t.cols.map((f) => `${q(f.name)} = excluded.${q(f.name)}`).join(", ")
+        : "DO NOTHING";
+      const sql = `INSERT INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
+      prep(sql).run(String(record.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, record))));
+      recordWrite(t.name);
+      return record;
+    },
+    update(name, id, record) {
+      const t = tableOf(name);
+      t.validate?.(record);
+      if (t.cols.length === 0) return record;
+      const sql = `UPDATE ${q(t.name)} SET ${t.cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
+      const res = prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
+      if (Number(res && res.changes) > 0) recordWrite(t.name);
+      return record;
+    },
+    patch(name, id, fields) {
+      const t = tableOf(name);
+      t.validate?.(fields);
+      const keys = Object.keys(fields || {}).filter((k) => k !== "id");
+      if (keys.length === 0) {
+        const cur = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+        return cur ? some(hydrate(t, cur)) : None;
+      }
+      const cols = keys.map((k) => {
+        const f = t.byName.get(k);
+        if (!f) throw new Error(`db.patch: model '${t.name}' has no field '${k}'`);
+        return f;
+      });
+      const sql = `UPDATE ${q(t.name)} SET ${cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
+      const res = prep(sql).run(...cols.map((f) => enc(f, fields[f.name])), String(id));
+      if (Number(res && res.changes) === 0) return None;
+      recordWrite(t.name);
+      const updated = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      return updated ? some(hydrate(t, updated)) : None;
+    },
+    delete(name, id) {
+      const t = tableOf(name);
+      const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
+      const deleted = Number(res && res.changes) > 0;
+      if (deleted) {
+        recordWrite(t.name);
+        markDependentTablesDirty(t.name);
+      }
+      return deleted;
+    },
+    delete_where(name, filters) {
+      const t = tableOf(name);
+      const b = buildQuery(t, filters || {}, false, false);
+      const res = prep(`DELETE FROM ${q(t.name)}${b.whereSql}`).run(...b.params);
+      const count = Number(res && res.changes) || 0;
+      if (count > 0) {
+        recordWrite(t.name);
+        markDependentTablesDirty(t.name);
+      }
+      return count;
+    },
+    // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
+    transaction(fn) {
+      const depth = txDepth;
+      conn.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ae_${depth}`);
+      txDepth = depth + 1;
+      txDirty.push(new Set());
+      let result;
+      try {
+        result = fn();
+      } catch (e) {
+        txDepth = depth;
+        txDirty.pop();
+        rollbackTo(depth);
+        if (e && e.__aeBail === true) return e.v;
+        throw e;
+      }
+      txDepth = depth;
+      if (__ae_db_is_thenable(result)) {
+        txDirty.pop();
+        rollbackTo(depth);
+        throw new Error("db.transaction callback must be synchronous");
+      }
+      if (result && result._tag === "Err") {
+        txDirty.pop();
+        rollbackTo(depth);
+        return result;
+      }
+      conn.exec(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ae_${depth}`);
+      const dirty = txDirty.pop();
+      if (depth === 0) {
+        if (dirty && dirty.size > 0) emitChange(Array.from(dirty));
+      } else if (dirty && dirty.size > 0 && txDirty.length > 0) {
+        for (const m of dirty) txDirty[txDirty.length - 1].add(m);
+      }
+      return result;
+    },
+    reset() {
+      if (txDepth > 0) {
+        try { conn.exec("ROLLBACK"); } catch (_) {}
+        txDepth = 0;
+      }
+      txDirty.length = 0;
+      try { conn.exec("PRAGMA foreign_keys = OFF;"); } catch (_) {}
+      try {
+        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
+      } finally {
+        try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
+      }
+      seq = 0;
+    },
+    close() {
+      if (typeof conn.close === "function") conn.close();
+    }
+  };
+}
+
+async function createAetherDb() {
+  const isMemory = typeof process !== "undefined" && process.env.AETHER_DB_MEMORY === "1";
+  const envDriver = typeof process !== "undefined" ? process.env.AETHER_DB_DRIVER : "";
+  const envPath = typeof process !== "undefined" ? process.env.AETHER_DB_PATH : "";
+  const wantJson = envDriver === "json" || (!isMemory && envPath && envPath.endsWith(".json"));
+
+  if (!wantJson) {
+    let SqliteCtor = null;
+    if (typeof Bun !== "undefined") {
+      try {
+        const mod = await import("bun:sqlite");
+        if (mod && mod.Database) SqliteCtor = mod.Database;
+      } catch (_) {}
+    }
+    if (!SqliteCtor) {
+      try {
+        const mod = await import("node:sqlite");
+        if (mod && mod.DatabaseSync) SqliteCtor = mod.DatabaseSync;
+      } catch (_) {}
+    }
+    if (SqliteCtor) {
+      const dbPath = isMemory
+        ? ":memory:"
+        : (envPath || (typeof path !== "undefined" && typeof process !== "undefined"
+            ? path.resolve(process.cwd(), ".aether-data/aether.db")
+            : ":memory:"));
+      return createSqliteDb(SqliteCtor, dbPath);
+    }
+  }
+
+  const jsonPath = isMemory
+    ? null
+    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
+        ? path.resolve(process.cwd(), ".aether-data/db.json")
+        : null));
+  return createJsonDb(jsonPath);
+}
+
+const db = await createAetherDb();
+
+"#,
+    concat!(include_str!("queue_sqlite.js"), include_str!("queue.js"))
+);
+const POSTGRES_RUNTIME_JS: &str = db_runtime!(
+    include_str!("postgres.js"),
+    include_str!("postgres_queue.js")
+);
 
 /// SQLite storage class for a model field.
 fn field_storage(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> (&'static str, bool) {
@@ -1383,9 +1347,7 @@ fn enum_is_unit_only(program: &Program, name: &str) -> bool {
 
 /// A model is database-backed when it declares `id: String` (or `Id<T>`).
 pub fn model_has_db_id(m: &ModelDecl) -> bool {
-    m.fields
-        .iter()
-        .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"))
+    m.has_db_id()
 }
 
 /// Emits the relational schema registration (`db.__init({...})`): one table per model with an
@@ -1397,7 +1359,15 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
         if !model_has_db_id(m) {
             continue;
         }
-        out.push_str(&format!("  {}: {{ fields: [\n", escape_str(&m.name)));
+        let validate = if m.fields.iter().any(|f| f.constraint.is_some()) {
+            format!("validate: __ae_validate_{}, ", m.name)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "  {}: {{ {validate}fields: [\n",
+            escape_str(&m.name)
+        ));
         for f in &m.fields {
             let (kind, opt) = if f.name == "id" {
                 ("text", false)
@@ -1435,7 +1405,6 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
     out
 }
 
-
 pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::new();
     for item in &program.items {
@@ -1445,10 +1414,7 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
                 let params: Vec<String> = m.params.iter().map(|p| p.name.clone()).collect();
                 let needs_admin = m.uses.iter().any(|u| u.name == "auth.admin");
                 let needs_user = needs_admin || m.uses.iter().any(|u| u.name == "auth.user");
-                let returns_result = m
-                    .return_type
-                    .as_ref()
-                    .map_or(false, |t| t.name == "Result");
+                let returns_result = m.return_type.as_ref().is_some_and(|t| t.name == "Result");
                 let is_async = ctx
                     .async_methods
                     .contains(&format!("{}.{}", s.name, m.name));
@@ -1489,10 +1455,7 @@ pub fn emit_rpc_decoders_js(program: &Program, ctx: &EmitCtx) -> String {
     for item in &program.items {
         let Item::Service(s) = item else { continue };
         for m in &s.methods {
-            let returns_result = m
-                .return_type
-                .as_ref()
-                .map_or(false, |t| t.name == "Result");
+            let returns_result = m.return_type.as_ref().is_some_and(|t| t.name == "Result");
             let decs: Vec<String> = m
                 .params
                 .iter()
@@ -1523,6 +1486,14 @@ fn is_scalar_type_name(name: &str) -> bool {
     matches!(name, "String" | "Id" | "Int" | "Float" | "Bool")
 }
 
+pub(super) const HTTP_RUNTIME_JS: &str = concat!(
+    "const __aeRuntimeVersion = \"aether-v",
+    env!("CARGO_PKG_VERSION"),
+    "\";\n",
+    include_str!("routes.js"),
+    include_str!("http_contract.js")
+);
+
 pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::new();
     out.push_str("const __aetherHttpRoutes = [\n");
@@ -1539,6 +1510,7 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 .filter(|p| !path_set.contains(p.name.as_str()))
                 .collect();
             let has_body_method = matches!(route.method.as_str(), "POST" | "PUT" | "PATCH");
+            let raw_body_only = route.takes_raw_body(&non_path);
             let single_complex_body = has_body_method
                 && non_path.len() == 1
                 && !is_scalar_type_name(&non_path[0].ty.name)
@@ -1547,7 +1519,7 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                         .ty
                         .args
                         .first()
-                        .map_or(false, |t| is_scalar_type_name(&t.name)));
+                        .is_some_and(|t| is_scalar_type_name(&t.name)));
 
             let mut arg_exprs = Vec::new();
             for p in &m.params {
@@ -1558,7 +1530,7 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                         escape_str(&p.ty.name),
                         escape_str(&p.name)
                     ));
-                } else if has_body_method && p.name == "body" && p.ty.name == "String" {
+                } else if raw_body_only {
                     arg_exprs.push("rawBody".to_string());
                 } else if single_complex_body && p.name == non_path[0].name {
                     arg_exprs.push(format!(
@@ -1581,18 +1553,15 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 } else {
                     let k = escape_str(&p.name);
                     if p.ty.name == "Option" {
-                        let inner_name = p
-                            .ty
-                            .args
-                            .first()
-                            .map(|t| t.name.as_str())
-                            .unwrap_or("String");
+                        let inner_name =
+                            p.ty.args
+                                .first()
+                                .map(|t| t.name.as_str())
+                                .unwrap_or("String");
                         arg_exprs.push(format!(
                             "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? None : some(__ae_parseScalar(__q, {}, {k})); }})())",
                             escape_str(inner_name)
                         ));
-                    } else if matches!(p.ty.name.as_str(), "String" | "Id") {
-                        arg_exprs.push(format!("(url.searchParams.get({k}) ?? \"\")"));
                     } else {
                         arg_exprs.push(format!(
                             "__ae_parseScalar(url.searchParams.get({k}), {}, {k})",
@@ -1602,8 +1571,8 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 }
             }
 
-            let returns_result = m.return_type.as_ref().map_or(false, |t| t.name == "Result");
-            let returns_option = m.return_type.as_ref().map_or(false, |t| t.name == "Option");
+            let returns_result = m.return_type.as_ref().is_some_and(|t| t.name == "Result");
+            let returns_option = m.return_type.as_ref().is_some_and(|t| t.name == "Option");
             let auth = if m.uses.iter().any(|u| u.name == "auth.admin") {
                 "\"admin\""
             } else if m.uses.iter().any(|u| u.name == "auth.user") {
@@ -1611,11 +1580,6 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
             } else {
                 "null"
             };
-            let raw_body_only = has_body_method
-                && non_path.len() == 1
-                && non_path[0].name == "body"
-                && non_path[0].ty.name == "String";
-
             out.push_str(&format!(
                 "  {{ method: {}, path: {}, service: {}, fnName: {}, auth: {}, returnsResult: {}, returnsOption: {}, rawBodyOnly: {}, rateLimit: {}, cacheTtl: {}, extract: (params, url, rawBody, parsedJson) => [{}] }},\n",
                 escape_str(&route.method),
@@ -1634,6 +1598,7 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
     }
     out.push_str("];\n\n");
 
+    out.push_str("const __ae_httpTable = __ae_routeTable(__aetherHttpRoutes);\n");
     out.push_str("const __aetherPolicy = {\n");
     for item in &program.items {
         let Item::Service(s) = item else { continue };
@@ -1717,10 +1682,18 @@ pub fn emit_workers_js(program: &Program) -> String {
 }
 
 pub fn emit_server(program: &Program) -> String {
-    let ctx = EmitCtx::from_program(program);
+    emit_server_with(program, EmitCtx::from_program(program))
+}
+
+pub fn emit_postgres_server(program: &Program) -> String {
+    emit_server_with(program, EmitCtx::for_postgres(program))
+}
+
+fn emit_server_with(program: &Program, ctx: EmitCtx) -> String {
     let mut out = String::new();
 
-    out.push_str("// Generated by Aether Compiler v1.0 — Backend Target (Node/Bun)\n");
+    let brand = crate::brand::Brand::for_program(program).title();
+    out.push_str(&format!("// Generated by {brand} for Node.js and Bun\n"));
     out.push_str("import __aeNodeHttp from \"node:http\";\n");
     out.push_str("import { EventEmitter as __AeEventEmitter } from \"node:events\";\n");
     out.push_str("import __aeNodeFs from \"node:fs\";\n");
@@ -1729,8 +1702,13 @@ pub fn emit_server(program: &Program) -> String {
     out.push_str("import crypto from \"node:crypto\";\n");
     out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
     out.push_str("import { fileURLToPath } from \"node:url\";\n");
+    out.push_str(super::ENV_ALIAS_JS);
     out.push_str(CORE_RUNTIME_JS);
-    out.push_str(DB_RUNTIME_JS);
+    out.push_str(if ctx.postgres {
+        POSTGRES_RUNTIME_JS
+    } else {
+        DB_RUNTIME_JS
+    });
     out.push_str(&emit_enums_js(program));
     out.push_str(&emit_models_js(program, &ctx));
     out.push_str(&emit_server_fns_js(program, &ctx));
@@ -1738,7 +1716,7 @@ pub fn emit_server(program: &Program) -> String {
     out.push_str(&emit_db_schema_js(program, &ctx));
     out.push_str(
         r#"try {
-  db.__init(__aetherSchema);
+  await db.__init(__aetherSchema);
 } catch (e) {
   console.error("[aether] " + (e && e.message ? e.message : e));
   process.exit(1);
@@ -1747,6 +1725,7 @@ pub fn emit_server(program: &Program) -> String {
 "#,
     );
     out.push_str(&emit_rpc_decoders_js(program, &ctx));
+    out.push_str(HTTP_RUNTIME_JS);
     out.push_str(&emit_http_and_jobs_js(program, &ctx));
 
     // Service dispatch table and auth requirement metadata
@@ -1786,10 +1765,27 @@ pub fn emit_server(program: &Program) -> String {
         ));
     }
 
+    out.push_str(&format!("const __aeCompilerName = \"{brand}\";\n"));
     out.push_str(
         r#"const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, "../web");
 const PORT = process.env.PORT !== undefined && process.env.PORT !== "" ? Number(process.env.PORT) : 3000;
+const __aeHost = process.env.ORKALIO_HOST || undefined;
+// Opt-in origin policy for browser traffic. Non-browser clients still need auth.
+const __aeOrigins = process.env.ORKALIO_ORIGINS === undefined ? null : new Set(
+  process.env.ORKALIO_ORIGINS.split(",").map(value => {
+    const text = value.trim();
+    let url;
+    try { url = new URL(text); } catch {}
+    if (!url || !["https:", "http:"].includes(url.protocol) || url.origin !== text) {
+      throw new Error("ORKALIO_ORIGINS expects a comma-separated list of exact HTTP(S) origins");
+    }
+    return text;
+  })
+);
+function __aeOriginAllowed(origin) {
+  return !__aeOrigins || origin == null || __aeOrigins.has(origin);
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -1855,7 +1851,7 @@ function __aeMetricsSnapshot() {
   const avg = xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
   const p95 = xs.length ? xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))] : 0;
   return {
-    runtime: "aether-v1.1",
+    runtime: __aeRuntimeVersion,
     uptime_seconds: Number(((Date.now() - __aeMetrics.startedAt) / 1000).toFixed(2)),
     http_requests_total: __aeMetrics.httpRequests,
     http_errors_total: __aeMetrics.httpErrors,
@@ -2021,7 +2017,7 @@ const __AETHER_DOCS_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Aether API Explorer</title>
+<title>${__aeCompilerName} API Explorer</title>
 <style>
   :root{--bg:#0b0f19;--surface:#131a2a;--border:#23304d;--text:#eef2ff;--muted:#94a3b8;--accent:#6366f1;--ok:#10b981;--warn:#f59e0b;--err:#f43f5e}
   *{box-sizing:border-box} body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
@@ -2047,7 +2043,7 @@ const __AETHER_DOCS_HTML = `<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <div class="title"><span>✦</span><span id="api-title">Aether API Explorer</span><span class="pill">OpenAPI 3.1</span></div>
+  <div class="title"><span>✦</span><span id="api-title">${__aeCompilerName} API Explorer</span><span class="pill">OpenAPI 3.1</span></div>
   <div class="bar">
     <input id="bearer" placeholder="Bearer token (optional)" size="28" />
     <a class="btn" href="/_aether/openapi.json" target="_blank">openapi.json</a>
@@ -2057,7 +2053,7 @@ const __AETHER_DOCS_HTML = `<!DOCTYPE html>
 <script>
 (async () => {
   const spec = await (await fetch("/_aether/openapi.json")).json();
-  document.getElementById("api-title").textContent = (spec.info && spec.info.title) || "Aether API Explorer";
+  document.getElementById("api-title").textContent = (spec.info && spec.info.title) || "${__aeCompilerName} API Explorer";
   const root = document.getElementById("ops");
   root.innerHTML = "";
   const entries = Object.entries(spec.paths || {});
@@ -2114,57 +2110,6 @@ const __AETHER_DOCS_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-function __ae_parseScalar(raw, kind, name) {
-  if (raw === null || raw === undefined) {
-    throw new Error(`missing required parameter '${name}'`);
-  }
-  const s = String(raw);
-  if (kind === "String" || kind === "Id") return s;
-  if (kind === "Int") {
-    if (!/^-?\d+$/.test(s.trim())) throw new Error(`parameter '${name}' must be an integer`);
-    return Number(s.trim());
-  }
-  if (kind === "Float") {
-    const n = Number(s.trim());
-    if (!s.trim() || !Number.isFinite(n)) throw new Error(`parameter '${name}' must be a number`);
-    return n;
-  }
-  if (kind === "Bool") {
-    const l = s.trim().toLowerCase();
-    if (l === "true" || l === "1") return true;
-    if (l === "false" || l === "0") return false;
-    throw new Error(`parameter '${name}' must be a boolean`);
-  }
-  return s;
-}
-
-function __ae_matchHttpRoute(method, pathname) {
-  const clean = (p) => String(p || "/").replace(/\/+$/, "") || "/";
-  const actual = clean(pathname);
-  const actualSegs = actual === "/" ? [] : actual.slice(1).split("/");
-  const allowedMethods = [];
-  for (const r of __aetherHttpRoutes) {
-    const pat = clean(r.path);
-    const patSegs = pat === "/" ? [] : pat.slice(1).split("/");
-    if (patSegs.length !== actualSegs.length) continue;
-    const params = {};
-    let ok = true;
-    for (let i = 0; i < patSegs.length; i++) {
-      if (patSegs[i].startsWith(":")) {
-        try { params[patSegs[i].slice(1)] = decodeURIComponent(actualSegs[i]); }
-        catch (_) { params[patSegs[i].slice(1)] = actualSegs[i]; }
-      } else if (patSegs[i] !== actualSegs[i]) {
-        ok = false;
-        break;
-      }
-    }
-    if (!ok) continue;
-    if (r.method === method) return { route: r, params, allowedMethods };
-    if (!allowedMethods.includes(r.method)) allowedMethods.push(r.method);
-  }
-  return { route: null, params: {}, allowedMethods };
-}
-
 function __ae_cronFieldMatches(field, val, isDow) {
   for (const part of String(field).split(",")) {
     const [base, stepStr] = part.split("/");
@@ -2206,6 +2151,10 @@ function __ae_cronMatches(expr, date) {
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB binary upload limit
+const UPLOAD_ACCESS = process.env.ORKALIO_UPLOAD_ACCESS ?? "public";
+if (UPLOAD_ACCESS !== "public" && UPLOAD_ACCESS !== "private") {
+  throw new Error("ORKALIO_UPLOAD_ACCESS must be public or private");
+}
 const UPLOADS_DIR = process.env.AETHER_UPLOADS_DIR
   ? path.resolve(process.env.AETHER_UPLOADS_DIR)
   : process.env.AETHER_DB_MEMORY === "1"
@@ -2225,8 +2174,9 @@ function readBodyBuffer(req, maxBytes = MAX_UPLOAD_BYTES) {
         aborted = true;
         const err = new Error("Payload too large");
         err.statusCode = 413;
+        // Stop buffering, but let the server send the 413 response.
+        chunks.length = 0;
         reject(err);
-        if (typeof req.destroy === "function") req.destroy();
         return;
       }
       chunks.push(buf);
@@ -2264,14 +2214,28 @@ function __aeParseMultipartFile(buf, contentType) {
   return null;
 }
 
-function __aeSaveUploadedFile(filename, dataBuf, contentType) {
-  __aeNodeFs.mkdirSync(UPLOADS_DIR, { recursive: true });
+function __aeUploadDirectory(req, res) {
+  if (UPLOAD_ACCESS === "public") return UPLOADS_DIR;
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Vary", "Authorization");
+  const user = extractBearerUser(req);
+  if (!user || !user.id) {
+    sendJson(res, 401, { error: "Sign in to access files" });
+    return null;
+  }
+  const owner = crypto.createHash("sha256").update(user.id).digest("hex");
+  return path.join(UPLOADS_DIR, ".private", owner);
+}
+
+function __aeSaveUploadedFile(directory, filename, dataBuf, contentType) {
+  __aeNodeFs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const rawName = path.basename(String(filename || "upload.bin"));
-  const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "upload.bin";
-  const hash = crypto.createHash("sha256").update(dataBuf).digest("hex").slice(0, 16);
+  const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.{2,}/g, "_").slice(0, 80) || "upload.bin";
+  const hash = UPLOAD_ACCESS === "private" ? crypto.randomBytes(16).toString("hex")
+    : crypto.createHash("sha256").update(dataBuf).digest("hex").slice(0, 16);
   const key = `${hash}-${safeName}`;
-  const fullPath = path.join(UPLOADS_DIR, key);
-  __aeNodeFs.writeFileSync(fullPath, dataBuf);
+  const fullPath = path.join(directory, key);
+  __aeNodeFs.writeFileSync(fullPath, dataBuf, { mode: 0o600 });
   const ext = path.extname(safeName).toLowerCase();
   const mime = contentType && contentType !== "application/octet-stream"
     ? contentType
@@ -2293,7 +2257,6 @@ function readBody(req) {
         const err = new Error("Payload too large");
         err.statusCode = 413;
         reject(err);
-        req.destroy();
         return;
       }
       chunks.push(buf);
@@ -2314,7 +2277,7 @@ function extractBearerUser(req) {
 const __aeCloudSync = (() => {
   const rawUrl = String(process.env.AETHER_DB_URL || process.env.TURSO_DATABASE_URL || "").trim();
   const token = String(process.env.AETHER_DB_TOKEN || process.env.TURSO_AUTH_TOKEN || "").trim();
-  if (!rawUrl || process.env.AETHER_DB_MEMORY === "1") {
+  if (db.driver === "postgres" || !rawUrl || process.env.AETHER_DB_MEMORY === "1") {
     return { enabled: false, mode: "local", pushed: 0, errors: 0, hydrate: async () => {}, enqueue() {}, flush: async () => {} };
   }
   const httpBase = rawUrl.replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
@@ -2445,10 +2408,11 @@ const __aeHandleHttp = async (req, res) => {
   if (__aeCloudSync.ready) { try { await __aeCloudSync.ready; } catch (_) {} }
   const __reqStart = Date.now();
   const __reqHrStart = typeof performance !== "undefined" ? performance.now() : __reqStart;
-  const __reqId = String(req.headers["x-request-id"] || "").trim()
-    || ("ae-" + __reqStart.toString(36) + "-" + Math.random().toString(36).slice(2, 8));
+  const incomingId = String(req.headers["x-request-id"] || "").trim();
+  const __reqId = /^[A-Za-z0-9_.:-]{1,128}$/.test(incomingId) ? incomingId : ("ae-" + __reqStart.toString(36) + "-" + Math.random().toString(36).slice(2, 8));
   res.__aeAcceptGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const url = new URL(req.url || "/", "http://localhost");
+  if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
   const __origWriteHead = res.writeHead.bind(res);
   let __metricRecorded = false;
   res.writeHead = (code, hdrs) => {
@@ -2458,6 +2422,12 @@ const __aeHandleHttp = async (req, res) => {
       __aeRecordMetric(req.method || "GET", url.pathname, Number(code) || 200, dur);
     }
     const merged = Object.assign({}, hdrs || {});
+    if (__aeOrigins) {
+      const origin = req.headers.origin;
+      delete merged["Access-Control-Allow-Origin"];
+      if (__aeOrigins.has(origin)) merged["Access-Control-Allow-Origin"] = origin;
+      merged["Vary"] = merged["Vary"] ? merged["Vary"] + ", Origin" : "Origin";
+    }
     if (!merged["X-Request-Id"]) merged["X-Request-Id"] = __reqId;
     if (!merged["Server-Timing"]) merged["Server-Timing"] = `app;dur=${dur.toFixed(2)}`;
     return __origWriteHead(code, merged);
@@ -2477,6 +2447,10 @@ const __aeHandleHttp = async (req, res) => {
     });
   }
 
+  if (!__aeOriginAllowed(req.headers.origin)) {
+    sendJson(res, 403, {error: "Origin not allowed"});
+    return;
+  }
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
@@ -2496,7 +2470,7 @@ const __aeHandleHttp = async (req, res) => {
     const wsStats = __aeWsStats(null);
     sendJson(res, 200, {
       ok: true,
-      runtime: "aether-v1.3",
+      runtime: __aeRuntimeVersion,
       db_driver: db.driver,
       cloud_sync: __aeCloudSync.mode,
       cloud_sync_pushed: __aeCloudSync.pushed,
@@ -2519,7 +2493,7 @@ const __aeHandleHttp = async (req, res) => {
   }
 
   if (url.pathname === "/_aether/queues" && req.method === "GET") {
-    sendJson(res, 200, __ae_queue_stats(), { "Cache-Control": "no-store" });
+    sendJson(res, 200, await __ae_queue_stats(), { "Cache-Control": "no-store" });
     return;
   }
 
@@ -2547,20 +2521,28 @@ const __aeHandleHttp = async (req, res) => {
   }
 
   if (url.pathname === "/_aether/upload" && req.method === "POST") {
+    const directory = __aeUploadDirectory(req, res);
+    if (!directory) return;
     try {
       const ct = String(req.headers["content-type"] || "application/octet-stream");
-      const rawBuf = await readBodyBuffer(req, MAX_UPLOAD_BYTES);
+      const multipart = ct.toLowerCase().includes("multipart/form-data");
+      // Bound the envelope separately so a file of exactly 5 MiB still fits.
+      const rawBuf = await readBodyBuffer(req, MAX_UPLOAD_BYTES + (multipart ? 16 * 1024 : 0));
       if (rawBuf.length === 0) {
         sendJson(res, 400, { error: "Empty upload payload" });
         return;
       }
-      if (ct.toLowerCase().includes("multipart/form-data")) {
+      if (multipart) {
         const part = __aeParseMultipartFile(rawBuf, ct);
         if (!part || !part.data || part.data.length === 0) {
           sendJson(res, 400, { error: "Multipart upload missing file part" });
           return;
         }
-        sendJson(res, 201, __aeSaveUploadedFile(part.filename, part.data, part.contentType));
+        if (part.data.length > MAX_UPLOAD_BYTES) {
+          sendJson(res, 413, { error: "Uploaded file exceeds 5 MiB limit" });
+          return;
+        }
+        sendJson(res, 201, __aeSaveUploadedFile(directory, part.filename, part.data, part.contentType));
         return;
       }
       if (ct.toLowerCase().includes("application/json")) {
@@ -2575,33 +2557,46 @@ const __aeHandleHttp = async (req, res) => {
           sendJson(res, 413, { error: "Uploaded file exceeds 5 MiB limit" });
           return;
         }
-        sendJson(res, 201, __aeSaveUploadedFile(parsed.filename || "upload.bin", dataBuf, parsed.content_type || "application/octet-stream"));
+        sendJson(res, 201, __aeSaveUploadedFile(directory, parsed.filename || "upload.bin", dataBuf, parsed.content_type || "application/octet-stream"));
         return;
       }
       const headerName = String(req.headers["x-filename"] || url.searchParams.get("filename") || "upload.bin");
-      sendJson(res, 201, __aeSaveUploadedFile(headerName, rawBuf, ct.split(";")[0].trim()));
+      sendJson(res, 201, __aeSaveUploadedFile(directory, headerName, rawBuf, ct.split(";")[0].trim()));
     } catch (e) {
       if (e && e.statusCode === 413) {
         sendJson(res, 413, { error: "Uploaded file exceeds 5 MiB limit" });
         return;
       }
-      sendJson(res, 400, { error: String(e && e.message ? e.message : "Upload failed") });
+      sendJson(res, 400, { error: "Upload failed" });
     }
     return;
   }
 
   if (url.pathname.startsWith("/_aether/files/") && req.method === "GET") {
-    const rawKey = decodeURIComponent(url.pathname.slice("/_aether/files/".length));
-    if (!rawKey || rawKey.includes("/") || rawKey.includes("\\") || rawKey.includes("..")) {
+    const directory = __aeUploadDirectory(req, res);
+    if (!directory) return;
+    const rawKey = url.pathname.slice("/_aether/files/".length);
+    if (!/^(?:[a-f0-9]{16}|[a-f0-9]{32})-[a-zA-Z0-9._-]{1,80}$/.test(rawKey) || rawKey.includes("..")) {
       sendJson(res, 400, { error: "Invalid file key" });
       return;
     }
-    const target = path.join(UPLOADS_DIR, rawKey);
+    const target = path.join(directory, rawKey);
     if (!__aeNodeFs.existsSync(target) || __aeNodeFs.statSync(target).isDirectory()) {
       sendJson(res, 404, { error: "File not found" });
       return;
     }
     const buf = __aeNodeFs.readFileSync(target);
+    if (UPLOAD_ACCESS === "private") {
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": 'attachment; filename="' + rawKey.slice(rawKey.indexOf("-") + 1) + '"',
+        "Content-Length": String(buf.length),
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*"
+      });
+      res.end(buf);
+      return;
+    }
     const etag = `W/"f-${rawKey.slice(0, 16)}-${buf.length}"`;
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304, { ETag: etag, "Access-Control-Allow-Origin": "*" });
@@ -2767,19 +2762,7 @@ const __aeHandleHttp = async (req, res) => {
       const rpcMeta = Object.prototype.hasOwnProperty.call(__aetherRpc, rpcKey) ? __aetherRpc[rpcKey] : null;
       let args;
       try {
-        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("body must be a JSON object like { \"args\": [...] }");
-        }
-        const rawArgs = parsed.args === undefined ? [] : parsed.args;
-        if (!Array.isArray(rawArgs)) throw new Error("'args' must be an array");
-        if (rpcMeta) {
-          if (rawArgs.length !== rpcMeta.arity) {
-            throw new Error(`expected ${rpcMeta.arity} argument(s), got ${rawArgs.length}`);
-          }
-          args = rpcMeta.decode(rawArgs);
-        } else {
-          args = rawArgs;
-        }
+        args = __ae_rpcArguments(rpcMeta, parsed);
       } catch (e) {
         const msg = `Invalid RPC arguments for ${rpcKey}: ${e && e.message ? e.message : e}`;
         if (rpcMeta && rpcMeta.result) {
@@ -2808,6 +2791,11 @@ const __aeHandleHttp = async (req, res) => {
         sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
         return;
       }
+      const failure = __ae_dataFailure(e);
+      if (failure) {
+        sendJson(res, failure.status, { error: failure.message });
+        return;
+      }
       console.error("[aether] RPC error:", e);
       sendJson(res, 500, { error: "Internal RPC error" });
     }
@@ -2816,7 +2804,7 @@ const __aeHandleHttp = async (req, res) => {
 
   // Declarative HTTP/REST & Webhook routes (@get, @post, @put, @patch, @delete)
   if (__aetherHttpRoutes.length > 0) {
-    const matched = __ae_matchHttpRoute(req.method || "GET", url.pathname);
+    const matched = __ae_matchRoute(__ae_httpTable, url.pathname, req.method || "GET");
     if (matched.route) {
       const r = matched.route;
       const reqUser = extractBearerUser(req);
@@ -2879,30 +2867,7 @@ const __aeHandleHttp = async (req, res) => {
         __aeMetrics.restCalls += 1;
         const svc = __aetherServices[r.service];
         const result = await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args));
-        let outStatus = 200;
-        let outPayload;
-        if (r.returnsResult && result && typeof result === "object" && (result._tag === "Ok" || result._tag === "Err")) {
-          if (result._tag === "Ok") {
-            outStatus = 200;
-            outPayload = result.value === undefined ? null : result.value;
-          } else {
-            const emsg = String(result.error || "Request failed");
-            outStatus = /not found|no encontrad/i.test(emsg)
-              ? 404
-              : /unauthorized|no autorizado/i.test(emsg)
-              ? 401
-              : /forbidden|denegado/i.test(emsg)
-              ? 403
-              : 400;
-            outPayload = { error: emsg };
-          }
-        } else if (r.returnsOption && result && typeof result === "object" && (result._tag === "Some" || result._tag === "None")) {
-          if (result._tag === "Some") { outStatus = 200; outPayload = result.value; }
-          else { outStatus = 404; outPayload = { error: "Not found" }; }
-        } else {
-          outStatus = 200;
-          outPayload = result === undefined ? null : result;
-        }
+        const {status: outStatus, payload: outPayload} = __ae_httpResponse(r, result);
         if (cacheKey && outStatus === 200) {
           __aeMetrics.cacheMisses += 1;
           __ae_cacheSet(cacheKey, outStatus, outPayload, r.cacheTtl, genBefore);
@@ -2918,6 +2883,11 @@ const __aeHandleHttp = async (req, res) => {
           sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
           return;
         }
+        const failure = __ae_dataFailure(e);
+        if (failure) {
+          sendJson(res, failure.status, { error: failure.message });
+          return;
+        }
         console.error("[aether] HTTP route error:", e);
         sendJson(res, 500, { error: "Internal server error" });
       }
@@ -2931,6 +2901,15 @@ const __aeHandleHttp = async (req, res) => {
       );
       return;
     }
+  }
+
+  // Pages are read with GET. Any other method that reaches this point matched no route.
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    sendJson(res, 404, {
+      error: `No route for ${req.method} ${url.pathname}`,
+      routes: __aetherHttpRoutes.map((r) => `${r.method} ${r.path}`),
+    });
+    return;
   }
 
   // Static Web Frontend serving with SPA history fallback, in-memory cache, ETag & Gzip
@@ -2997,8 +2976,9 @@ function __aeWsEncodeText(text) {
 }
 
 function __aeNodeWsUpgrade(req, socket) {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  if (url.pathname !== "/_aether/ws") {
+  const url = new URL(req.url || "/", "http://localhost");
+  if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
+  if (url.pathname !== "/_aether/ws" || !__aeOriginAllowed(req.headers.origin)) {
     socket.destroy();
     return;
   }
@@ -3078,8 +3058,13 @@ const __useBunNative = typeof Bun !== "undefined" && typeof Bun.serve === "funct
 if (__useBunNative) {
   const __bunSrv = Bun.serve({
     port: PORT,
+    ...(__aeHost ? {hostname: __aeHost} : {}),
     fetch(webReq, bunServer) {
+      if (!__aeOriginAllowed(webReq.headers.get("origin"))) {
+        return Response.json({error: "Origin not allowed"}, {status: 403, headers: {Vary: "Origin"}});
+      }
       const u = new URL(webReq.url);
+      if (u.pathname.startsWith("/_orkalio/")) u.pathname = "/_aether/" + u.pathname.slice(10);
       if (u.pathname === "/_aether/ws") {
         const ch = u.searchParams.get("channel") || "default";
         if (bunServer.upgrade(webReq, { data: { channel: ch } })) return;
@@ -3142,7 +3127,7 @@ if (__useBunNative) {
           Promise.resolve(__aeHandleHttp(req, res)).catch((e) => {
             if (!resolved) {
               resolved = true;
-              resolve(new Response(JSON.stringify({ error: String(e && e.message ? e.message : e) }), { status: 500, headers: { "Content-Type": "application/json" } }));
+              resolve(new Response(JSON.stringify({ error: "Internal server error" }), { status: 500, headers: { "Content-Type": "application/json" } }));
             }
           });
           queueMicrotask(() => {
@@ -3181,10 +3166,15 @@ if (__useBunNative) {
     address() { return { port: __bunSrv.port }; },
     close(cb) { try { __bunSrv.stop(true); } catch (_) {} if (cb) cb(); },
     closeAllConnections() {},
-    listen(_p, cb) { if (cb) cb(); },
+    listen(_p, _host, cb) { if (cb) cb(); },
   };
 } else {
-  server = __aeNodeHttp.createServer(__aeHandleHttp);
+  server = __aeNodeHttp.createServer((req, res) => {
+    __aeHandleHttp(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, {error: "Internal server error"});
+      else res.end();
+    });
+  });
   server.on("upgrade", __aeNodeWsUpgrade);
 }
 
@@ -3194,7 +3184,13 @@ if (__aeDevHook && typeof __aeDevHook.attachServer === "function") {
 
 const __aeJobTimers = [];
 if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherWorkers.length > 0) {
-  const qt = setInterval(() => { queue.drain().catch(() => {}); }, 250);
+  let reportedQueueFailure = false;
+  const qt = setInterval(() => {
+    queue.drain().then(() => { reportedQueueFailure = false; }, () => {
+      if (!reportedQueueFailure) console.error("Queue storage unavailable. Retrying on next poll.");
+      reportedQueueFailure = true;
+    });
+  }, 250);
   qt.unref();
   __aeJobTimers.push(qt);
 }
@@ -3245,7 +3241,7 @@ process.on("SIGTERM", __aeShutdown);
 process.on("SIGINT", __aeShutdown);
 
 Promise.resolve(__aeCloudSync.hydrate()).finally(() => {
-  server.listen(PORT, () => {
+  server.listen(PORT, __aeHost, () => {
     const addr = server.address();
     const boundPort = addr && typeof addr === "object" ? addr.port : PORT;
     console.log(`[aether] Full-stack server running at http://localhost:${boundPort} (db=${db.driver}, sync=${__aeCloudSync.mode})`);

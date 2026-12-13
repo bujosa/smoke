@@ -1,8 +1,8 @@
+mod support;
+
 use std::fs;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 use aether::codegen::{build_program, mobile, test_runner, web, BuildTarget};
 use aether::json_parse::parse_json;
@@ -143,7 +143,11 @@ fn v130_live_queues_mailbox_and_sdk_ts_python_e2e() {
             .args(["-m", "py_compile", py_path.to_str().unwrap()])
             .output()
             .expect("py_compile");
-        assert!(py_chk.status.success(), "Python SDK syntax invalid: {}", String::from_utf8_lossy(&py_chk.stderr));
+        assert!(
+            py_chk.status.success(),
+            "Python SDK syntax invalid: {}",
+            String::from_utf8_lossy(&py_chk.stderr)
+        );
     }
 
     // 2. Boot live server and hit /_aether/queues, /_aether/mailbox, and notify worker!
@@ -153,12 +157,15 @@ fn v130_live_queues_mailbox_and_sdk_ts_python_e2e() {
         .arg(out_dir.join("server/server.mjs"))
         .env("PORT", port.to_string())
         .env("AETHER_DB_MEMORY", "1")
+        .env_remove("RESEND_API_KEY")
+        .env_remove("SENDGRID_API_KEY")
+        .env_remove("POSTMARK_TOKEN")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn server");
 
-    thread::sleep(Duration::from_millis(500));
+    support::wait_for_server(&mut child, port);
 
     let script = format!(
         r#"
@@ -191,7 +198,11 @@ console.log("V13_LIVE_OK", q.completed, mb.count);
         port = port
     );
 
-    let out = Command::new(rt).arg("-e").arg(&script).output().expect("run v13 live check");
+    let out = Command::new(rt)
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .expect("run v13 live check");
     let _ = child.kill();
     let _ = child.wait();
     let _ = fs::remove_dir_all(&out_dir);
@@ -205,7 +216,7 @@ console.log("V13_LIVE_OK", q.completed, mb.count);
 }
 
 #[test]
-fn v130_chart_svg_accordion_ui_and_15_mcp_tools() {
+fn v130_chart_svg_accordion_ui_and_sdk_tool() {
     let res = analyze_file("apps/ai-studio.ae").expect("analyze ai-studio");
     assert!(!res.has_errors(), "diags: {:?}", res.diagnostics);
 
@@ -222,14 +233,27 @@ fn v130_chart_svg_accordion_ui_and_15_mcp_tools() {
     let mut mcp = McpServer::new();
     let list_req = parse_json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
     let list_json = parse_json(&mcp.handle_message(&list_req).unwrap()).unwrap();
-    let tools = list_json.get("result").and_then(|r| r.get("tools")).and_then(|t| t.as_arr()).unwrap();
-    assert_eq!(tools.len(), 15, "expected 15 MCP tools, got {}", tools.len());
-    assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_sdk")));
+    let tools = list_json
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|t| t.as_arr())
+        .unwrap();
+    assert_eq!(
+        tools.len(),
+        23,
+        "expected 23 MCP tools, got {}",
+        tools.len()
+    );
+    assert!(tools
+        .iter()
+        .any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_sdk")));
 
     let sdk_req = parse_json(
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_sdk","arguments":{"file":"apps/ai-studio.ae","lang":"ts"}}}"#,
     )
     .unwrap();
     let sdk_resp = mcp.handle_message(&sdk_req).unwrap();
-    assert!(sdk_resp.contains("export class AetherClient") && !sdk_resp.contains("\"isError\":true"));
+    assert!(
+        sdk_resp.contains("export class AetherClient") && !sdk_resp.contains("\"isError\":true")
+    );
 }

@@ -1,0 +1,27 @@
+fn {{double_all|duplicar}}(ids: List<Int>) -> Result<List<Int>, String> uses [time, server.tasks] {
+  let factor = 2
+  // {{Up to 8 calls run at once and the whole batch gets 30 seconds.|Hasta 8 llamadas a la vez y 30 segundos para el lote completo.}}
+  parallel.map(ids, (n) => {
+    time.wait(5)
+    n * factor
+  })
+}
+
+match {{double_all|duplicar}}([1, 2, 3, 4]) {
+  ok({{items|valores}}) => print({{items|valores}}.sum())
+  err({{reason|motivo}}) => print({{reason|motivo}})
+}
+
+test "{{preserves input order|conserva el orden de entrada}}" {
+  assert {{double_all|duplicar}}([3, 1, 3]) == ok([6, 2, 6])
+  assert {{double_all|duplicar}}([]) == ok([])
+}
+
+test "{{one sender and one receiver|un emisor y un receptor}}" {
+  let {{messages|mensajes}} = channel<String>()
+  let {{sender|emisor}} = spawn {
+    {{messages|mensajes}}.send("{{Hello|Hola}}")
+  }
+  assert {{messages|mensajes}}.receive() == ok("{{Hello|Hola}}")
+  assert {{sender|emisor}}.join() == ok(true)
+}

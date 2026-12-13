@@ -1,8 +1,8 @@
 # {{NAME}}
 
-Reusable **Aether (`.ae`)** package with static capability sandboxing (`permissions: []` = 100% pure).
+Reusable **Aether (`.ae`)** package with a declared capability list (`permissions: []`).
 
-## Install in an Aether App
+## Install in an Aether app
 
 ```bash
 aether add {{NAME}} --path ../{{NAME}}
@@ -19,7 +19,7 @@ import { slugify, clamp } from "{{NAME}}"
 ## Verify & Pack
 
 ```bash
-aether check src/lib.ae
-aether test src/lib.ae
+aether check
+aether test
 aether pkg pack
 ```

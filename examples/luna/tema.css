@@ -1,0 +1,77 @@
+/* Colores del tema que genera Orkalio. */
+.luna {
+  --text: #393344;
+  --accent: #55368a;
+  --accent-hover: #392260;
+  --focus-ring: #55368a;
+}
+
+body {
+  display: grid;
+  align-items: center;
+  background: #fff9ed;
+}
+
+.luna {
+  display: grid;
+  grid-template-columns: 4fr 5fr;
+  align-items: center;
+  gap: clamp(28px, 6vw, 72px);
+  padding: 32px 24px;
+}
+
+/* Portada hecha con degradados, sin imágenes externas. */
+.luna::before {
+  width: 100%;
+  content: "";
+  aspect-ratio: 3 / 4;
+  border-radius: 50% 50% 5px 5px / 38% 38% 5px 5px;
+  background:
+    radial-gradient(ellipse 85% 27% at 102% 103%, #211934 99%, transparent 100%),
+    radial-gradient(ellipse 82% 26% at -18% 94%, #302451 99%, transparent 100%),
+    linear-gradient(transparent 63%, #31245b 63%, #846495 100%),
+    radial-gradient(ellipse 60% 17% at 18% 65%, #513567 99%, transparent 100%),
+    radial-gradient(ellipse 65% 28% at 95% 68%, #92537b 99%, transparent 100%),
+    radial-gradient(circle at 55% 39%, #fff4bf 17%, transparent 17.5%),
+    radial-gradient(circle at 32% 22%, white 1px, transparent 2px),
+    radial-gradient(circle at 71% 16%, white 1px, transparent 2px),
+    linear-gradient(#21183d, #754784 30%, #ffa57e 60%);
+}
+
+.ficha { gap: 18px; }
+
+.club {
+  font: 700 11px/1.5 system-ui, sans-serif;
+  letter-spacing: 0.19em;
+  color: #764360;
+}
+
+.titulo {
+  color: #332146;
+  font-family: Georgia, serif;
+  font-size: clamp(3rem, 7.6vw, 5rem);
+  font-weight: 400;
+  letter-spacing: -0.05em;
+  line-height: 0.98;
+  max-width: 9ch;
+  text-wrap: balance;
+}
+
+.favorito {
+  align-self: flex-start;
+  border-radius: 999px;
+  padding: 14px 24px;
+  margin-top: 8px;
+}
+
+.favorito.marcado {
+  background: #fee0b4;
+  color: #402045;
+  border-color: #bb895a;
+}
+
+@media (max-width: 640px) {
+  .luna { grid-template-columns: 1fr; }
+  .luna::before { aspect-ratio: 5 / 3; border-radius: 12px; }
+  .favorito { align-self: stretch; }
+}

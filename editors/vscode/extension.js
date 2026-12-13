@@ -25,7 +25,7 @@ class AetherLspClient {
       for (const { resolve } of this.pending.values()) resolve(null);
       this.pending.clear();
       vscode.window.showErrorMessage(
-        `Aether LSP failed to start ('${this.binaryPath}'): ${err.message}. Set 'aether.binaryPath' in Settings.`
+        `Orkalio LSP failed to start ('${this.binaryPath}'): ${err.message}. Set 'orkalio.binaryPath' in Settings.`
       );
     });
     this.proc.on("exit", () => {
@@ -138,8 +138,16 @@ class AetherLspClient {
 let client = null;
 
 async function activate(context) {
-  const cfg = vscode.workspace.getConfiguration("aether");
-  const binaryPath = cfg.get("binaryPath", "aether");
+  if (!vscode.workspace.isTrusted) {
+    context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => activate(context)));
+    return;
+  }
+  const cfg = vscode.workspace.getConfiguration("orkalio");
+  const toco = vscode.workspace.getConfiguration("toco").inspect("binaryPath");
+  const legacy = vscode.workspace.getConfiguration("aether").inspect("binaryPath");
+  const binaryPath = cfg.inspect("binaryPath")?.globalValue ||
+    toco?.globalValue || legacy?.globalValue || cfg.get("binaryPath", "orkalio");
+  require("./commands").registerCommands(vscode, context, binaryPath);
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || null;
   const diagCollection = vscode.languages.createDiagnosticCollection("aether");
   context.subscriptions.push(diagCollection);

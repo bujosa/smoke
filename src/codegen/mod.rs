@@ -1,17 +1,93 @@
 pub mod backend;
+/// Server settings were first named `AETHER_*`. The same setting written `ORKALIO_*`
+/// is copied over at startup, unless the older name is already set.
+pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.env)) {
+  const __old = "AETHER_" + __k.slice(8);
+  if (__k.startsWith("ORKALIO_") && process.env[__old] === undefined) process.env[__old] = process.env[__k];
+}
+"#;
+
+pub mod console;
 pub mod edge;
+pub(crate) mod field;
+pub mod film;
 pub mod js_expr;
 pub mod minify;
 pub mod mobile;
+mod native;
 pub mod test_runner;
+mod themes;
 pub mod web;
+
+const LANDSCAPE_ENGINE: &str = concat!(
+    include_str!("landscape.js"),
+    include_str!("landscape_player.js")
+);
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Item, Program, ViewDecl};
+use crate::ast::{Item, Program, UiNode, ViewDecl};
 use crate::checker::{effect_realm, EffectRealm};
 use crate::span::FileMap;
+
+fn visit_ui_tags(
+    nodes: &[UiNode],
+    in_canvas: bool,
+    visit: &mut impl FnMut(&str, &[crate::ast::UiProp]),
+) {
+    for node in nodes {
+        match node {
+            UiNode::Element {
+                tag,
+                props,
+                children,
+                ..
+            } => {
+                // Canvas paths are rasterized by Path2D. Do not pull in the
+                // independent SVG runtime or its native dependency for those.
+                if !(in_canvas && tag == "Shape") {
+                    visit(tag, props);
+                }
+                visit_ui_tags(children, in_canvas || tag == "Canvas", visit);
+            }
+            UiNode::If {
+                then_nodes,
+                else_nodes,
+                ..
+            }
+            | UiNode::IfLet {
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                visit_ui_tags(then_nodes, in_canvas, visit);
+                visit_ui_tags(else_nodes, in_canvas, visit);
+            }
+            UiNode::Match { arms, .. } => {
+                for arm in arms {
+                    visit_ui_tags(&arm.body, in_canvas, visit);
+                }
+            }
+            UiNode::For { body, .. } => {
+                visit_ui_tags(body, in_canvas, visit);
+            }
+        }
+    }
+}
+
+fn uses_ui(program: &Program, tags: &[&str]) -> bool {
+    program.items.iter().any(|item| {
+        let Item::View(view) = item else {
+            return false;
+        };
+        let mut found = false;
+        visit_ui_tags(&view.render, false, &mut |tag, _| {
+            found |= tags.contains(&tag)
+        });
+        found
+    })
+}
 
 pub fn find_root_view(program: &Program) -> Option<&ViewDecl> {
     for item in &program.items {
@@ -49,6 +125,11 @@ pub enum BuildTarget {
     Web,
     Mobile,
     Edge,
+    Console,
+    Native,
+    Desktop,
+    Html,
+    Postgres,
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +160,13 @@ pub fn build_program_with_files(
     target: BuildTarget,
     out_dir: &Path,
 ) -> Result<Vec<BuildArtifact>, String> {
-    build_program_inner(program, Some(files), target, out_dir, BuildOptions::default())
+    build_program_inner(
+        program,
+        Some(files),
+        target,
+        out_dir,
+        BuildOptions::default(),
+    )
 }
 
 pub fn build_program_with_options(
@@ -101,6 +188,123 @@ fn build_program_inner(
 ) -> Result<Vec<BuildArtifact>, String> {
     let mut artifacts = Vec::new();
 
+    if matches!(target, BuildTarget::Desktop | BuildTarget::Html) {
+        let label = if target == BuildTarget::Html {
+            "HTML"
+        } else {
+            "Desktop"
+        };
+        let root = find_root_view(program)
+            .ok_or_else(|| format!("{label} requires a view with no parameters."))?;
+        let unsupported = program.items.iter().any(|item| match item {
+            Item::Service(_) => true,
+            Item::Route(r) => r.path != "/",
+            Item::Fn(f) => f.extern_from.is_some() || f.uses.iter().any(|e| e.name != "ui"),
+            Item::View(v) => v
+                .uses
+                .iter()
+                .chain(v.methods.iter().flat_map(|m| m.uses.iter()))
+                .any(|e| e.name != "ui"),
+            _ => false,
+        });
+        if unsupported || !root.params.is_empty() {
+            return Err(format!("{label} supports a single local page with UI effects. Use web for services, storage, externs or additional routes."));
+        }
+        let name: String = root
+            .name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let name = if name.is_empty() { "Orkalio" } else { &name };
+        let mut bundle = web::emit_bundle(program, options.minify);
+        bundle.html = bundle.html.replacen("<head>",r#"<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; script-src data:; img-src data:; font-src data:">"#,1);
+        let dir = out_dir.join(label.to_ascii_lowercase());
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if target == BuildTarget::Html {
+            let path = dir.join("index.html");
+            fs::write(&path, web::standalone_document(bundle)).map_err(|e| e.to_string())?;
+            return Ok(vec![BuildArtifact {
+                target: "html".into(),
+                path,
+            }]);
+        }
+        for (file, contents) in [
+            ("index.html", bundle.html),
+            ("styles.css", bundle.css),
+            ("app.js", bundle.js),
+            ("main.swift", include_str!("desktop.swift").to_owned()),
+            (
+                "build.sh",
+                include_str!("desktop.sh").replace("__APP__", name),
+            ),
+        ] {
+            let path = dir.join(file);
+            fs::write(&path, contents).map_err(|e| e.to_string())?;
+            artifacts.push(BuildArtifact {
+                target: "desktop".to_string(),
+                path,
+            });
+        }
+        return Ok(artifacts);
+    }
+    if target == BuildTarget::Native {
+        let path = native::compile(program, out_dir)?;
+        return Ok(vec![BuildArtifact {
+            target: "native".into(),
+            path,
+        }]);
+    }
+    if target == BuildTarget::Console
+        || (target == BuildTarget::All && console::is_console(program))
+    {
+        let dir = out_dir.join("console");
+        let mut source = console::emit(program, false)?;
+        if options.minify {
+            source = minify::minify_js(&source);
+        }
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("main.mjs");
+        fs::write(&path, source).map_err(|e| e.to_string())?;
+        artifacts.push(BuildArtifact {
+            target: "console".into(),
+            path,
+        });
+        copy_extern_modules(program, files, &dir, "console", &mut artifacts)?;
+        return Ok(artifacts);
+    }
+    if target == BuildTarget::Postgres {
+        use crate::migrate::{build_migration_with_dialect, SqlDialect};
+        let dir = out_dir.join("postgres");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let migration = build_migration_with_dialect(program, SqlDialect::Postgres);
+        let mut sql = migration
+            .sql
+            .replace("-- Schema Fingerprint:", "-- Model schema fingerprint:");
+        for table in migration.tables {
+            sql.push_str(&format!(
+                "\nALTER TABLE \"{table}\" ADD COLUMN IF NOT EXISTS \"_seq\" BIGINT GENERATED BY DEFAULT AS IDENTITY;\n"
+            ));
+        }
+        sql.push_str(include_str!("postgres_queue.sql"));
+        let mut server = backend::emit_postgres_server(program);
+        if options.minify {
+            server = minify::minify_js(&server);
+        }
+        let manifest = r#"{"private":true,"type":"module","dependencies":{"pg":"8.23.1"}}"#;
+        for (name, contents) in [
+            ("schema.sql", sql),
+            ("server.mjs", server),
+            ("package.json", manifest.to_string()),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, contents).map_err(|e| e.to_string())?;
+            artifacts.push(BuildArtifact {
+                target: "postgres".to_string(),
+                path,
+            });
+        }
+        copy_extern_modules(program, files, &dir, "postgres", &mut artifacts)?;
+    }
     if matches!(target, BuildTarget::All | BuildTarget::Server) {
         let server_dir = out_dir.join("server");
         fs::create_dir_all(&server_dir).map_err(|e| e.to_string())?;
@@ -120,23 +324,13 @@ fn build_program_inner(
     if matches!(target, BuildTarget::All | BuildTarget::Web) {
         let web_dir = out_dir.join("web");
         fs::create_dir_all(&web_dir).map_err(|e| e.to_string())?;
-        let bundle = web::emit_web(program);
+        let bundle = web::emit_bundle(program, options.minify);
         let html_path = web_dir.join("index.html");
         let js_path = web_dir.join("app.js");
         let css_path = web_dir.join("styles.css");
-        let js_out = if options.minify {
-            minify::minify_js(&bundle.js)
-        } else {
-            bundle.js
-        };
-        let css_out = if options.minify {
-            minify::minify_css(&bundle.css)
-        } else {
-            bundle.css
-        };
         fs::write(&html_path, bundle.html).map_err(|e| e.to_string())?;
-        fs::write(&js_path, js_out).map_err(|e| e.to_string())?;
-        fs::write(&css_path, css_out).map_err(|e| e.to_string())?;
+        fs::write(&js_path, bundle.js).map_err(|e| e.to_string())?;
+        fs::write(&css_path, bundle.css).map_err(|e| e.to_string())?;
         artifacts.push(BuildArtifact {
             target: "web".to_string(),
             path: html_path,
@@ -161,9 +355,21 @@ fn build_program_inner(
             code = minify::minify_js(&code);
         }
         fs::write(&app_path, code).map_err(|e| e.to_string())?;
+        let runtime_path = mobile_dir.join("aether-runtime.js");
+        let mut runtime = mobile::emit_mobile_runtime();
+        if options.minify {
+            runtime = minify::minify_js(&runtime);
+        }
+        fs::write(&runtime_path, runtime).map_err(|e| e.to_string())?;
         let pkg_path = mobile_dir.join("package.json");
         fs::write(&pkg_path, mobile::emit_mobile_package_json(program))
             .map_err(|e| e.to_string())?;
+        let tsconfig_path = mobile_dir.join("tsconfig.json");
+        fs::write(
+            &tsconfig_path,
+            "{\n  \"extends\": \"expo/tsconfig.base\"\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
         let expo_cfg_path = mobile_dir.join("app.json");
         fs::write(&expo_cfg_path, mobile::emit_mobile_app_json(program))
             .map_err(|e| e.to_string())?;
@@ -173,16 +379,36 @@ fn build_program_inner(
         });
         artifacts.push(BuildArtifact {
             target: "mobile".to_string(),
+            path: runtime_path,
+        });
+        artifacts.push(BuildArtifact {
+            target: "mobile".to_string(),
             path: pkg_path,
         });
         artifacts.push(BuildArtifact {
             target: "mobile".to_string(),
             path: expo_cfg_path,
         });
+        artifacts.push(BuildArtifact {
+            target: "mobile".to_string(),
+            path: tsconfig_path,
+        });
         copy_extern_modules(program, files, &mobile_dir, "mobile", &mut artifacts)?;
     }
 
     if matches!(target, BuildTarget::Edge) {
+        if program.items.iter().any(|item| match item {
+            Item::Fn(f) => f.uses.iter().any(|e| e.name == "server.tasks"),
+            Item::Service(s) => s
+                .methods
+                .iter()
+                .any(|m| m.uses.iter().any(|e| e.name == "server.tasks")),
+            _ => false,
+        }) {
+            return Err(
+                "parallel operations require a console or server runtime with server.tasks".into(),
+            );
+        }
         let edge_dir = out_dir.join("edge");
         fs::create_dir_all(&edge_dir).map_err(|e| e.to_string())?;
         let worker_path = edge_dir.join("worker.mjs");
@@ -233,7 +459,7 @@ fn copy_extern_modules(
             )
         });
         let wanted = match target {
-            "server" => !client_only,
+            "server" | "console" | "postgres" => !client_only,
             _ => !server_only,
         };
         if !wanted {

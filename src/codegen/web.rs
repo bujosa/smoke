@@ -44,7 +44,13 @@ fn extract_str_lit(expr: &Expr) -> Option<String> {
 
 fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
     for node in nodes {
-        if let UiNode::Element { tag, props, children, .. } = node {
+        if let UiNode::Element {
+            tag,
+            props,
+            children,
+            ..
+        } = node
+        {
             if tag == "Page" {
                 for p in props {
                     if let Some(name) = &p.name {
@@ -56,17 +62,14 @@ fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
                     }
                 }
             } else if tag == "Heading" && meta.heading.is_none() {
-                if let Some(p) = props.first() {
-                    meta.heading = extract_str_lit(&p.value);
-                }
+                meta.heading = get_prop(props, "text")
+                    .or_else(|| get_positional_prop(props, 0))
+                    .and_then(extract_str_lit);
             } else if tag == "Text" && meta.description.is_none() {
-                if let Some(p) = props.first() {
-                    if let Some(s) = extract_str_lit(&p.value) {
-                        if s.len() >= 18 {
-                            meta.description = Some(s);
-                        }
-                    }
-                }
+                meta.description = get_prop(props, "text")
+                    .or_else(|| get_positional_prop(props, 0))
+                    .and_then(extract_str_lit)
+                    .filter(|s| s.len() >= 18);
             }
             collect_static_seo(children, meta);
         }
@@ -74,6 +77,11 @@ fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
 }
 
 pub fn emit_web(program: &Program) -> WebBundle {
+    emit_bundle(program, false)
+}
+
+pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
+    let format = crate::brand::Brand::for_program(program);
     let root_view = find_root_view(program);
     let mut seo = StaticSeoMeta::default();
     if let Some(v) = root_view {
@@ -84,18 +92,29 @@ pub fn emit_web(program: &Program) -> WebBundle {
         .clone()
         .or_else(|| seo.heading.clone())
         .or_else(|| root_view.map(|v| v.name.clone()))
-        .unwrap_or_else(|| "Aether App".to_string());
+        .unwrap_or_else(|| format!("{} App", format.title()));
     let description = seo
         .description
         .clone()
-        .unwrap_or_else(|| format!("{} — Built with Aether", title));
+        .unwrap_or_else(|| format!("{} — Built with {}", title, format.title()));
     let description_short: String = description.chars().take(180).collect();
     let theme = seo.theme.as_deref().unwrap_or("focus");
-    let (theme_color, boot_bg, boot_fg) = match theme {
-        "dark" => ("#0b0d14", "#0b0d14", "#e5e7eb"),
-        "docs" => ("#090b10", "#090b10", "#e6edf3"),
-        "store" => ("#0f172a", "#f8fafc", "#0f172a"),
-        _ => ("#6366f1", "#f8fafc", "#0f172a"),
+    let design = program.themes.iter().find(|t| t.name == theme);
+    let dark = design.map_or(!matches!(theme, "focus" | "store"), |t| t.dark());
+    let (theme_color, boot_bg, boot_fg) = if let Some(custom) = design {
+        (
+            custom.background.as_str(),
+            custom.background.as_str(),
+            custom.text.as_str(),
+        )
+    } else {
+        match theme {
+            "ocean" => ("#081526", "#081526", "#F2FAFF"),
+            "dark" => ("#0b0d14", "#0b0d14", "#e5e7eb"),
+            "docs" => ("#090b10", "#090b10", "#e6edf3"),
+            "store" => ("#0f172a", "#f8fafc", "#0f172a"),
+            _ => ("#6366f1", "#f8fafc", "#0f172a"),
+        }
     };
 
     // Use relative asset paths when the app has no nested SPA routes (works on both Aether Server & static subpaths like GitHub Pages)
@@ -108,18 +127,38 @@ pub fn emit_web(program: &Program) -> WebBundle {
     let title_esc = html_escape(&title);
     let desc_esc = html_escape(&description_short);
     let heading_esc = html_escape(seo.heading.as_deref().unwrap_or(&title));
-    let favicon_svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M16 6l8.5 20h-4.1l-1.8-4.5h-5.2L11.6 26H7.5L16 6zm0 7.1l-1.7 4.6h3.4L16 13.1z' fill='%23fff'/%3E%3C/svg%3E";
+    let generator = format!("{} v{}", format.title(), env!("CARGO_PKG_VERSION"));
+    let symbol = match format {
+        crate::brand::Brand::Orkalio => Some(include_str!("../../brand/symbol-night.svg")),
+        crate::brand::Brand::Toco => Some(include_str!("../../brand/toco.svg")),
+        _ => None,
+    };
+    let encoded_icon;
+    let favicon_svg = if let Some(svg) = symbol {
+        encoded_icon = format!(
+            "data:image/svg+xml,{}",
+            svg.replace('%', "%25")
+                .replace('#', "%23")
+                .replace('<', "%3C")
+                .replace('>', "%3E")
+                .replace('"', "%22")
+                .replace('\n', "")
+        );
+        &encoded_icon
+    } else {
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M16 6l8.5 20h-4.1l-1.8-4.5h-5.2L11.6 26H7.5L16 6zm0 7.1l-1.7 4.6h3.4L16 13.1z' fill='%23fff'/%3E%3C/svg%3E"
+    };
 
     let html = format!(
         r#"<!DOCTYPE html>
-<html lang="es" data-theme="{theme}">
+<html lang="es" data-theme="{theme}" data-ae-theme="{theme}" data-ae-scheme="{scheme}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title}</title>
   <meta name="description" content="{desc}" />
   <meta name="theme-color" content="{theme_color}" />
-  <meta name="generator" content="Aether v1.1" />
+  <meta name="generator" content="{generator}" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="{title}" />
   <meta property="og:description" content="{desc}" />
@@ -135,6 +174,7 @@ pub fn emit_web(program: &Program) -> WebBundle {
 </html>
 "#,
         theme = html_escape(theme),
+        scheme = if dark { "dark" } else { "light" },
         title = title_esc,
         desc = desc_esc,
         theme_color = theme_color,
@@ -145,36 +185,74 @@ pub fn emit_web(program: &Program) -> WebBundle {
         heading = heading_esc,
     );
 
-    let css = WEB_STYLES_CSS.to_string();
+    let css = emit_styles(program, minify);
     let js = emit_web_js(program, root_view);
-
+    let js = if minify {
+        super::minify::minify_js(&js)
+    } else {
+        js
+    };
     WebBundle { html, js, css }
 }
 
-fn collect_child_view_tags(nodes: &[UiNode], all_views: &HashSet<String>, out: &mut HashSet<String>) {
-    for node in nodes {
-        match node {
-            UiNode::Element { tag, children, .. } => {
-                if all_views.contains(tag) {
-                    out.insert(tag.clone());
-                }
-                collect_child_view_tags(children, all_views, out);
-            }
-            UiNode::If { then_nodes, else_nodes, .. }
-            | UiNode::IfLet { then_nodes, else_nodes, .. } => {
-                collect_child_view_tags(then_nodes, all_views, out);
-                collect_child_view_tags(else_nodes, all_views, out);
-            }
-            UiNode::Match { arms, .. } => {
-                for arm in arms {
-                    collect_child_view_tags(&arm.body, all_views, out);
-                }
-            }
-            UiNode::For { body, .. } => {
-                collect_child_view_tags(body, all_views, out);
+/// Encode UTF-8 bytes, including delimiters and percent signs, so arbitrary
+/// strings in the source cannot terminate script, style or attribute contexts.
+pub(super) fn standalone_document(bundle: WebBundle) -> String {
+    fn data_uri(mime: &str, source: &str) -> String {
+        const HEX: &[u8] = b"0123456789ABCDEF";
+        let mut uri = format!("data:{mime};charset=utf-8,");
+        uri.reserve(source.len());
+        for byte in source.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                uri.push(byte as char);
+            } else {
+                uri.push('%');
+                uri.push(HEX[(byte >> 4) as usize] as char);
+                uri.push(HEX[(byte & 15) as usize] as char);
             }
         }
+        uri
     }
+    bundle
+        .html
+        .replacen(
+            r#"href="./styles.css""#,
+            &format!(r#"href="{}""#, data_uri("text/css", &bundle.css)),
+            1,
+        )
+        .replacen(
+            r#"src="./app.js""#,
+            &format!(r#"src="{}""#, data_uri("text/javascript", &bundle.js)),
+            1,
+        )
+}
+
+pub(crate) fn emit_styles(program: &Program, minify: bool) -> String {
+    let mut css = WEB_STYLES_CSS.to_string();
+    if super::uses_ui(program, &["Motion"]) {
+        css.push_str(include_str!("motion.css"));
+    }
+    if super::uses_ui(program, &["Scene", "Shape"]) {
+        css.push_str(include_str!("scene.css"));
+    }
+    if program.items.iter().any(|item| matches!(item, Item::View(v) if v.render.iter().any(|node|
+        matches!(node, UiNode::Element { tag, props, .. } if tag == "Page" && get_prop(props, "theme").is_some_and(|v| !matches!(&v.kind, ExprKind::Str(name) if name != "ocean")))
+    ))) {
+        css.push_str(include_str!("ocean.css"));
+    }
+    for theme in &program.themes {
+        super::themes::css(theme, &mut css);
+    }
+    // Only minify compiler-owned rules. The built-in minifier doesn't parse
+    // arbitrary author CSS (e.g. escaped identifiers or custom properties).
+    if minify {
+        css = super::minify::minify_css(&css);
+    }
+    for sheet in &program.stylesheets {
+        css.push('\n');
+        css.push_str(sheet.source.trim_start_matches('\u{feff}'));
+    }
+    css
 }
 
 fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
@@ -195,9 +273,35 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
             .any(|r| !route_param_names(&r.path).is_empty());
 
     let mut out = String::new();
-    out.push_str("// Generated by Aether Compiler v1.0 — Reactive Web Target\n");
+    out.push_str("// Generated web application\n");
     out.push_str(CORE_RUNTIME_JS);
+    out.push_str(&super::themes::web_registry(&program.themes));
     out.push_str(WEB_RUNTIME_JS);
+    if super::uses_ui(program, &["Motion"]) {
+        out.push_str(include_str!("motion.js"));
+        out.push_str(include_str!("motion_web.js"));
+    }
+    if super::uses_ui(program, &["Scene", "Shape"]) {
+        out.push_str(include_str!("scene.js"));
+        out.push_str(include_str!("scene_web.js"));
+    }
+    if super::uses_ui(program, &["Canvas"]) {
+        out.push_str(&super::film::runtime(program));
+        out.push_str(include_str!("film_player.js"));
+        out.push_str(include_str!("film_web.js"));
+    }
+    if super::uses_ui(program, &["Landscape"]) {
+        out.push_str(super::LANDSCAPE_ENGINE);
+        out.push_str(include_str!("landscape_web.js"));
+    }
+    if super::uses_ui(program, &["Solid"]) {
+        out.push_str(include_str!("solid.js"));
+        out.push_str(include_str!("solid_web.js"));
+    }
+    if super::uses_ui(program, &["FileUpload"]) {
+        out.push_str(include_str!("upload.js"));
+        out.push_str(include_str!("file_upload_web.js"));
+    }
     out.push_str(&emit_enums_js(program));
     out.push_str(&emit_models_js(program, &base_ctx));
     out.push_str(&emit_client_fns_js(program, &base_ctx));
@@ -206,10 +310,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         if let Item::Service(s) = item {
             out.push_str(&format!("const {} = {{\n", s.name));
             for m in &s.methods {
-                let expect_result = m
-                    .return_type
-                    .as_ref()
-                    .map_or(false, |t| t.name == "Result");
+                let expect_result = m.return_type.as_ref().is_some_and(|t| t.name == "Result");
                 out.push_str(&format!(
                     "  async {}(...args) {{ return __ae_rpc({}, {}, args, {}); }},\n",
                     m.name,
@@ -224,10 +325,19 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
 
     // Only emit __view_<V> for views actually rendered as child components (avoids duplicating mounted route views!)
     let mut referenced_children = HashSet::new();
+    let mut has_hold = false;
     for item in &program.items {
         if let Item::View(v) = item {
-            collect_child_view_tags(&v.render, &base_ctx.views, &mut referenced_children);
+            super::visit_ui_tags(&v.render, false, &mut |tag, props| {
+                has_hold |= tag == "Button" && get_prop(props, "on_long_press").is_some();
+                if base_ctx.views.contains(tag) {
+                    referenced_children.insert(tag.to_owned());
+                }
+            });
         }
+    }
+    if has_hold {
+        out.push_str(include_str!("hold_web.js"));
     }
     for item in &program.items {
         if let Item::View(v) = item {
@@ -239,6 +349,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
     }
 
     if multi_route {
+        out.push_str(include_str!("routes.js"));
         let mut emitted_mounts = HashSet::new();
         for r in &routes {
             if emitted_mounts.insert(r.view_name.clone()) {
@@ -251,7 +362,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
                 }
             }
         }
-        out.push_str("const __ae_routes = [\n");
+        out.push_str("const __ae_routes = __ae_routeTable([\n");
         for r in &routes {
             out.push_str(&format!(
                 "  {{ path: {}, mount: mount_{} }},\n",
@@ -259,7 +370,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
                 r.view_name
             ));
         }
-        out.push_str("];\n");
+        out.push_str("]);\n");
         out.push_str("let __ae_cleanup = null;\n");
         out.push_str("function __ae_mountCurrentRoute() {\n");
         out.push_str("  const root = document.getElementById(\"app\");\n");
@@ -285,7 +396,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         ));
     } else {
         out.push_str(
-            "document.getElementById(\"app\").innerHTML = \"<main class='ae-page'><h1>Aether Backend Ready</h1></main>\";\n",
+            "document.getElementById(\"app\").innerHTML = \"<main class='ae-page'><h1>Backend ready</h1></main>\";\n",
         );
     }
 
@@ -322,7 +433,10 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     out.push_str("  const __p_safe = __p || {};\n");
     if !view.params.is_empty() {
         let pnames: Vec<String> = view.params.iter().map(|p| p.name.clone()).collect();
-        out.push_str(&format!("  const {{ {} }} = __p_safe;\n", pnames.join(", ")));
+        out.push_str(&format!(
+            "  const {{ {} }} = __p_safe;\n",
+            pnames.join(", ")
+        ));
     }
     if has_lifecycle {
         out.push_str(&format!(
@@ -459,7 +573,9 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     out.push('\n');
 
     out.push_str("  const __ae_snapshotState = () => Object.fromEntries(Object.entries(state).map(([k, v]) => [k, Array.isArray(v) ? v.slice() : v]));\n");
-    out.push_str("  const __ae_restoreState = (snap) => { Object.assign(state, snap); __ae_schedule(); };\n");
+    out.push_str(
+        "  const __ae_restoreState = (snap) => { Object.assign(state, snap); __ae_schedule(); };\n",
+    );
     out.push_str("  let __disposed = false;\n");
     out.push_str("  let __scheduled = false;\n");
     out.push_str("  let __prevVNode = null;\n");
@@ -500,6 +616,15 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     }
 
     out.push_str("  function renderView() {\n");
+    // A route can render a fragment without Page. Do not carry over the
+    // preceding screen's palette or motion defaults in that case.
+    if !view
+        .render
+        .iter()
+        .any(|node| matches!(node, UiNode::Element { tag, .. } if tag == "Page"))
+    {
+        out.push_str("    __ae_useTheme(\"dark\");\n");
+    }
     out.push_str("    __aeModalClose = null;\n");
     out.push_str("    __compCtx.active = new Set();\n");
     out.push_str("    const __children = [];\n");
@@ -729,19 +854,17 @@ fn emit_ui_node_web(
             inner_ctx.state_vars.remove(var);
             inner_ctx.derived_vars.remove(var);
             let mut next_loops = loop_keys.to_vec();
-            next_loops.push(key_var.clone());
-            let mut out = format!("{}let {} = 0;\n", indent, idx_var);
-            out.push_str(&format!(
-                "{}for (const {} of {}) {{\n",
-                indent,
-                var,
-                emit_expr(iter, ctx)
-            ));
+            let mut out = String::new();
+            if target != "__ae_ink" {
+                next_loops.push(key_var.clone());
+                out.push_str(&format!("{}let {} = 0;\n", indent, idx_var));
+            }
+            let items = emit_expr(iter, ctx);
+            out.push_str(&format!("{indent}for (const {var} of {items}) {{\n"));
             let next_indent = format!("{}  ", indent);
-            out.push_str(&format!(
-                "{}const {} = ({} && typeof {} === \"object\" && {}.id != null) ? String({}.id) : String({}++);\n",
-                next_indent, key_var, var, var, var, var, idx_var
-            ));
+            if target != "__ae_ink" {
+                out.push_str(&format!("{next_indent}const {key_var} = ({var} && typeof {var} === \"object\" && {var}.id != null) ? String({var}.id) : String({idx_var}++);\n"));
+            }
             for n in body {
                 out.push_str(&emit_ui_node_web(
                     n,
@@ -762,9 +885,7 @@ fn emit_ui_node_web(
             children,
             ..
         } => emit_element_web(
-            tag,
-            props,
-            children,
+            (tag, props, children),
             ctx,
             target,
             indent,
@@ -782,7 +903,7 @@ fn get_prop<'a>(props: &'a [UiProp], name: &str) -> Option<&'a Expr> {
         .map(|p| &p.value)
 }
 
-fn get_positional_prop<'a>(props: &'a [UiProp], idx: usize) -> Option<&'a Expr> {
+fn get_positional_prop(props: &[UiProp], idx: usize) -> Option<&Expr> {
     props
         .iter()
         .filter(|p| p.name.is_none())
@@ -802,7 +923,10 @@ fn token_class_suffix(props: &[UiProp], ctx: &EmitCtx) -> String {
         parts.push(format!(" ae-w-${{{}}}", emit_expr(w, ctx)));
     }
     if let Some(g) = get_prop(props, "grow") {
-        parts.push(format!("${{({}) ? \" ae-grow\" : \"\"}}", emit_expr(g, ctx)));
+        parts.push(format!(
+            "${{({}) ? \" ae-grow\" : \"\"}}",
+            emit_expr(g, ctx)
+        ));
     }
     if let Some(r) = get_prop(props, "radius") {
         parts.push(format!(" ae-r-${{{}}}", emit_expr(r, ctx)));
@@ -816,10 +940,74 @@ fn token_class_suffix(props: &[UiProp], ctx: &EmitCtx) -> String {
     parts.join("")
 }
 
+// Layout defaults belong in CSS so a class can override them. Explicit
+// values still use the existing inline styles, including reactive values.
+fn layout_style(props: &[UiProp], ctx: &EmitCtx) -> String {
+    let mut rules = Vec::new();
+    for prop in props {
+        let Some(name) = prop.name.as_deref() else {
+            continue;
+        };
+        match name {
+            "gap" | "padding" | "height" => rules.push(format!("{name}:${{{}}}px", emit_expr(&prop.value, ctx))),
+            "columns" => rules.push(format!("--ae-cols:${{{}}}", emit_expr(&prop.value, ctx))),
+            "align" => rules.push(format!("align-items:${{{}}}", emit_expr(&prop.value, ctx))),
+            "justify" => rules.push(format!(
+                r#"justify-content:${{(v => v === "between" ? "space-between" : v === "end" ? "flex-end" : v === "center" ? "center" : "flex-start")({})}}"#,
+                emit_expr(&prop.value, ctx)
+            )),
+            _ => {}
+        }
+    }
+    if rules.is_empty() {
+        String::new()
+    } else {
+        format!(", style: `{}`", rules.join(";"))
+    }
+}
+
+// Reuse the existing UI control-flow emitter for if, if let, match and for.
+// The draw closure captures view state, but the clock belongs to this Canvas.
+pub(super) fn canvas_spec(props: &[UiProp], children: &[UiNode], ctx: &EmitCtx) -> String {
+    let options = drawing_props(props, ctx);
+    let mut inner = ctx.clone();
+    for name in ["seconds", "frame_ms", "progress"] {
+        inner.state_vars.remove(name);
+        inner.derived_vars.remove(name);
+    }
+    let mut id = 0;
+    let mut body = String::new();
+    for node in children {
+        body.push_str(&emit_ui_node_web(
+            node,
+            &inner,
+            "__ae_ink",
+            "    ",
+            &mut id,
+            &[],
+            false,
+        ));
+    }
+    format!("{{ {options} draw: (frame_ms, seconds, progress) => {{\n    const __ae_ink = [];\n{body}    return __ae_ink;\n  }} }}")
+}
+
+fn drawing_props(props: &[UiProp], ctx: &EmitCtx) -> String {
+    props
+        .iter()
+        .filter_map(|p| {
+            let name = p.name.as_deref()?;
+            if name == "field" {
+                let field = super::field::Field::compile(&p.value).ok()?;
+                return Some(format!("field: {}, ", field.emit(ctx)));
+            }
+            (!matches!(name, "key" | "class"))
+                .then(|| format!("{name}: {}, ", emit_expr(&p.value, ctx)))
+        })
+        .collect()
+}
+
 fn emit_element_web(
-    tag: &str,
-    props: &[UiProp],
-    children: &[UiNode],
+    element: (&str, &[UiProp], &[UiNode]),
     ctx: &EmitCtx,
     target: &str,
     indent: &str,
@@ -827,11 +1015,24 @@ fn emit_element_web(
     loop_keys: &[String],
     in_component: bool,
 ) -> String {
+    let (tag, props, children) = element;
     let my_id = *counter;
     *counter += 1;
     let child_var = format!("__c_{}", my_id);
     let mut out = String::new();
-    let has_children = !children.is_empty();
+    // Set the active theme before rendering the descendants (including Motion
+    // inside reusable views). Evaluate a reactive theme expression only once.
+    if tag == "Page" {
+        let theme = opt_expr(props, "theme", ctx, "\"dark\"");
+        out.push_str(&format!(
+            "{indent}const __pageTheme_{my_id} = __ae_useTheme({theme});\n"
+        ));
+    }
+    if target == "__ae_ink" {
+        let args = drawing_props(props, ctx);
+        return format!("{indent}{target}.push({{ op: \"{tag}\", {args}}});\n");
+    }
+    let has_children = tag != "Canvas" && !children.is_empty();
     if has_children {
         out.push_str(&format!("{}const {} = [];\n", indent, child_var));
         let next_indent = format!("{}  ", indent);
@@ -852,9 +1053,60 @@ fn emit_element_web(
     } else {
         "[]"
     };
-    let key_js = opt_expr(props, "key", ctx, "null");
+    // All built-in node constructors share the trailing (key, cssClass?) arguments.
+    // A conditional sibling can change position on each keystroke. Identify
+    // form controls by their source site and the enclosing list items.
+    let mut node_args = if let Some(key) = get_prop(props, "key") {
+        emit_expr(key, ctx)
+    } else if matches!(
+        tag,
+        "Input" | "Textarea" | "Select" | "Checkbox" | "FileUpload"
+    ) {
+        if loop_keys.is_empty() {
+            format!("\"__ae_form_{my_id}\"")
+        } else {
+            format!(
+                "JSON.stringify([\"__ae_form_{my_id}\", {}])",
+                loop_keys.join(", ")
+            )
+        }
+    } else {
+        "null".to_string()
+    };
+    if let Some(class) = get_prop(props, "class") {
+        node_args.push_str(", ");
+        node_args.push_str(&emit_expr(class, ctx));
+    }
 
     match tag {
+        "Canvas" => {
+            let spec = canvas_spec(props, children, ctx);
+            out.push_str(&format!(
+                "{indent}{target}.push(__ae_film({spec}, {node_args}));\n"
+            ));
+        }
+        "Motion" | "Scene" | "Shape" | "Solid" | "Landscape" => {
+            let options = props
+                .iter()
+                .filter_map(|p| {
+                    let name = p.name.as_deref()?;
+                    if name == "field" {
+                        let field = super::field::Field::compile(&p.value).ok()?;
+                        return Some(format!("field: {}, ", field.emit(ctx)));
+                    }
+                    (!matches!(name, "key" | "class"))
+                        .then(|| format!("{name}: {}", emit_expr(&p.value, ctx)))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let defaults = if tag == "Motion" {
+                "...__ae_activeMotion, "
+            } else {
+                ""
+            };
+            let helper = tag.to_ascii_lowercase();
+            out.push_str(&format!("{indent}{target}.push(__ae_{helper}({{ {defaults}{options} }}, {children_arg}, {node_args}));\n"));
+        }
         "Page" => {
             if let Some(title_expr) = get_prop(props, "title") {
                 out.push_str(&format!(
@@ -863,46 +1115,34 @@ fn emit_element_web(
                     emit_expr(title_expr, ctx)
                 ));
             }
-            let theme = opt_expr(props, "theme", ctx, "\"dark\"");
             out.push_str(&format!(
-                "{}if (typeof document !== \"undefined\") document.documentElement.dataset.aeTheme = String({});\n",
-                indent, theme
-            ));
-            out.push_str(&format!(
-                "{}{}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{{}}}` }}, {}, {}));\n",
-                indent, target, theme, children_arg, key_js
+                "{indent}{target}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{__pageTheme_{my_id}}}` }}, {children_arg}, {node_args}));\n"
             ));
         }
-        "Column" => {
-            let gap = opt_expr(props, "gap", ctx, "12");
-            let pad = opt_expr(props, "padding", ctx, "0");
-            let tok = token_class_suffix(props, ctx);
+        "Column" | "Grid" | "Split" | "Row" | "Card" => {
+            let base = match tag {
+                "Column" => "ae-col".to_string(),
+                "Grid" => "ae-grid".to_string(),
+                "Split" => "ae-split".to_string(),
+                "Row" => format!(
+                    "ae-row ae-row-compact-${{{}}}",
+                    opt_expr(props, "compact", ctx, "\"wrap\"")
+                ),
+                _ => format!(
+                    "ae-card ae-card-${{{}}}",
+                    opt_expr(props, "variant", ctx, "\"default\"")
+                ),
+            };
+            let tokens = token_class_suffix(props, ctx);
+            let style = layout_style(props, ctx);
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-col{}`, style: `gap:${{{}}}px;padding:${{{}}}px` }}, {}, {}));\n",
-                indent, target, tok, gap, pad, children_arg, key_js
-            ));
-        }
-        "Grid" => {
-            let cols = opt_expr(props, "columns", ctx, "3");
-            let gap = opt_expr(props, "gap", ctx, "16");
-            let tok = token_class_suffix(props, ctx);
-            out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-grid{}`, style: `--ae-cols:${{{}}};gap:${{{}}}px` }}, {}, {}));\n",
-                indent, target, tok, cols, gap, children_arg, key_js
-            ));
-        }
-        "Split" => {
-            let gap = opt_expr(props, "gap", ctx, "20");
-            let tok = token_class_suffix(props, ctx);
-            out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-split{}`, style: `gap:${{{}}}px` }}, {}, {}));\n",
-                indent, target, tok, gap, children_arg, key_js
+                "{indent}{target}.push(__ae_h(\"div\", {{ className: `{base}{tokens}`{style} }}, {children_arg}, {node_args}));\n"
             ));
         }
         "Image" => {
             let src = opt_expr(props, "src", ctx, "\"\"");
             let alt = opt_expr(props, "alt", ctx, "\"\"");
-            let height = opt_expr(props, "height", ctx, "150");
+            let style = layout_style(props, ctx);
             let has_click = get_prop(props, "on_click").is_some();
             let on_click = opt_expr(props, "on_click", ctx, "null");
             let cls = if has_click {
@@ -911,8 +1151,7 @@ fn emit_element_web(
                 "ae-image"
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"img\", {{ className: \"{}\", src: String({}), alt: String({}), style: `height:${{{}}}px`, onClick: {} }}, [], {}));\n",
-                indent, target, cls, src, alt, height, on_click, key_js
+                "{indent}{target}.push(__ae_h(\"img\", {{ className: \"{cls}\", src: String({src}), alt: String({alt}){style}, onClick: {on_click} }}, [], {node_args}));\n"
             ));
         }
         "Price" => {
@@ -920,7 +1159,7 @@ fn emit_element_web(
             let size = opt_expr(props, "size", ctx, "\"md\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"span\", {{ className: `ae-price ae-price-${{{}}}` }}, [`$${{(Number({}) / 100).toFixed(2)}}`], {}));\n",
-                indent, target, size, cents, key_js
+                indent, target, size, cents, node_args
             ));
         }
         "SpecRow" => {
@@ -928,7 +1167,7 @@ fn emit_element_web(
             let value = opt_expr(props, "value", ctx, "\"\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"div\", {{ className: \"ae-spec-row\" }}, [__ae_h(\"span\", {{ className: \"ae-spec-label\" }}, [String({})]), __ae_h(\"span\", {{ className: \"ae-spec-value\" }}, [String({})])], {}));\n",
-                indent, target, label, value, key_js
+                indent, target, label, value, node_args
             ));
         }
         "Splash" => {
@@ -940,27 +1179,39 @@ fn emit_element_web(
                 "{}{}.push(__ae_h(\"div\", {{ className: \"ae-splash\", \"data-visible\": Boolean({}) ? \"true\" : \"false\", \"aria-hidden\": Boolean({}) ? \"false\" : \"true\" }}, [\n",
                 indent, target, visible, visible
             ));
-            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-a\" }}, []),\n", indent));
-            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-b\" }}, []),\n", indent));
-            out.push_str(&format!("{}  __ae_h(\"div\", {{ className: \"ae-splash-inner\" }}, [\n", indent));
-            out.push_str(&format!("{}    __ae_h(\"div\", {{ className: \"ae-splash-mark\" }}, [\"✦\"]),\n", indent));
+            out.push_str(&format!(
+                "{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-a\" }}, []),\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}  __ae_h(\"div\", {{ className: \"ae-splash-orb ae-splash-orb-b\" }}, []),\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}  __ae_h(\"div\", {{ className: \"ae-splash-inner\" }}, [\n",
+                indent
+            ));
+            out.push_str(&format!(
+                "{}    __ae_h(\"div\", {{ className: \"ae-splash-mark\" }}, [\"✦\"]),\n",
+                indent
+            ));
             out.push_str(&format!("{}    ...(String({}) ? [__ae_h(\"span\", {{ className: \"ae-splash-badge\" }}, [String({})])] : []),\n", indent, badge, badge));
-            out.push_str(&format!("{}    __ae_h(\"h1\", {{ className: \"ae-splash-title\" }}, [String({})]),\n", indent, title));
+            out.push_str(&format!(
+                "{}    __ae_h(\"h1\", {{ className: \"ae-splash-title\" }}, [String({})]),\n",
+                indent, title
+            ));
             out.push_str(&format!("{}    ...(String({}) ? [__ae_h(\"p\", {{ className: \"ae-splash-sub\" }}, [String({})])] : []),\n", indent, subtitle, subtitle));
             out.push_str(&format!("{}    __ae_h(\"div\", {{ className: \"ae-splash-bar\" }}, [__ae_h(\"div\", {{ className: \"ae-splash-bar-fill\" }}, [])]),\n", indent));
             out.push_str(&format!("{}    ...(Array.isArray({}) && {}.length ? [__ae_h(\"div\", {{ className: \"ae-splash-actions\" }}, {})] : [])\n", indent, children_arg, children_arg, children_arg));
             out.push_str(&format!("{}  ])\n", indent));
-            out.push_str(&format!("{}], {}));\n", indent, key_js));
+            out.push_str(&format!("{}], {}));\n", indent, node_args));
         }
         "Modal" => {
             let open = opt_expr(props, "open", ctx, "false");
             let title = opt_expr(props, "title", ctx, "\"\"");
             let subtitle = opt_expr(props, "subtitle", ctx, "\"\"");
             let on_close = opt_expr(props, "on_close", ctx, "null");
-            out.push_str(&format!(
-                "{}if (Boolean({})) {{\n",
-                indent, open
-            ));
+            out.push_str(&format!("{}if (Boolean({})) {{\n", indent, open));
             out.push_str(&format!(
                 "{}  const __mc = {};\n{}  __aeModalClose = typeof __mc === \"function\" ? __mc : null;\n",
                 indent, on_close, indent
@@ -1000,27 +1251,10 @@ fn emit_element_web(
                 indent, children_arg
             ));
             out.push_str(&format!("{}    ])\n", indent));
-            out.push_str(&format!("{}  ], {}));\n", indent, key_js));
-            out.push_str(&format!("{}}} else {{\n{}  __aeModalClose = null;\n{}}}\n", indent, indent, indent));
-        }
-        "Row" => {
-            let gap = opt_expr(props, "gap", ctx, "8");
-            let align = opt_expr(props, "align", ctx, "\"center\"");
-            let justify = opt_expr(props, "justify", ctx, "\"start\"");
-            let compact = opt_expr(props, "compact", ctx, "\"wrap\"");
-            let tok = token_class_suffix(props, ctx);
+            out.push_str(&format!("{}  ], {}));\n", indent, node_args));
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-row ae-row-compact-${{{}}}{}`, style: `gap:${{{}}}px;align-items:${{{}}};justify-content:${{({} === \"between\" ? \"space-between\" : {} === \"end\" ? \"flex-end\" : {} === \"center\" ? \"center\" : \"flex-start\")}}` }}, {}, {}));\n",
-                indent, target, compact, tok, gap, align, justify, justify, justify, children_arg, key_js
-            ));
-        }
-        "Card" => {
-            let pad = opt_expr(props, "padding", ctx, "16");
-            let variant = opt_expr(props, "variant", ctx, "\"default\"");
-            let tok = token_class_suffix(props, ctx);
-            out.push_str(&format!(
-                "{}{}.push(__ae_h(\"div\", {{ className: `ae-card ae-card-${{{}}}{}`, style: `padding:${{{}}}px` }}, {}, {}));\n",
-                indent, target, variant, tok, pad, children_arg, key_js
+                "{}}} else {{\n{}  __aeModalClose = null;\n{}}}\n",
+                indent, indent, indent
             ));
         }
         "Heading" => {
@@ -1028,9 +1262,12 @@ fn emit_element_web(
                 .or_else(|| get_positional_prop(props, 0))
                 .map(|e| emit_expr(e, ctx))
                 .unwrap_or_else(|| "\"\"".to_string());
+            let focus = get_prop(props, "control_id")
+                .map(|id| format!(", \"data-ae-id\": {}, tabindex: -1", emit_expr(id, ctx)))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"h1\", {{ className: \"ae-heading\" }}, [String({})], {}));\n",
-                indent, target, text, key_js
+                "{}{}.push(__ae_h(\"h1\", {{ className: \"ae-heading\"{} }}, [String({})], {}));\n",
+                indent, target, focus, text, node_args
             ));
         }
         "Subheading" => {
@@ -1040,7 +1277,7 @@ fn emit_element_web(
                 .unwrap_or_else(|| "\"\"".to_string());
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"p\", {{ className: \"ae-subheading\" }}, [String({})], {}));\n",
-                indent, target, text, key_js
+                indent, target, text, node_args
             ));
         }
         "Text" => {
@@ -1052,7 +1289,7 @@ fn emit_element_web(
             let muted = opt_expr(props, "muted", ctx, "false");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"span\", {{ className: `ae-text${{({}) ? \" ae-strike\" : \"\"}}${{({}) ? \" ae-muted\" : \"\"}}` }}, [String({})], {}));\n",
-                indent, target, strike, muted, text, key_js
+                indent, target, strike, muted, text, node_args
             ));
         }
         "Badge" => {
@@ -1064,7 +1301,7 @@ fn emit_element_web(
             let control_id = opt_expr(props, "control_id", ctx, "null");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"span\", {{ className: `ae-badge ae-badge-${{{}}}`, \"data-ae-id\": {} }}, [String({})], {}));\n",
-                indent, target, tone, control_id, text, key_js
+                indent, target, tone, control_id, text, node_args
             ));
         }
         "Stat" => {
@@ -1073,7 +1310,7 @@ fn emit_element_web(
             let tone = opt_expr(props, "tone", ctx, "\"neutral\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"div\", {{ className: `ae-stat ae-stat-${{{}}}` }}, [__ae_h(\"div\", {{ className: \"ae-stat-top\" }}, [__ae_h(\"span\", {{ className: `ae-dot ae-dot-${{{}}}` }}, []), __ae_h(\"span\", {{ className: \"ae-stat-label\" }}, [String({})])]), __ae_h(\"div\", {{ className: \"ae-stat-value\" }}, [String({})])], {}));\n",
-                indent, target, tone, tone, label, value, key_js
+                indent, target, tone, tone, label, value, node_args
             ));
         }
         "ProgressBar" => {
@@ -1082,7 +1319,7 @@ fn emit_element_web(
             let label = opt_expr(props, "label", ctx, "\"Progreso\"");
             out.push_str(&format!(
                 "{}{{ const __pv = Number({}) || 0; const __pm = Number({}) || 0; const __pct = __pm <= 0 ? 0 : Math.min(100, Math.max(0, Math.round((__pv / __pm) * 100))); {}.push(__ae_h(\"div\", {{ className: \"ae-progress-wrap\" }}, [__ae_h(\"div\", {{ className: \"ae-progress-head\" }}, [__ae_h(\"span\", {{ className: \"ae-progress-label\" }}, [String({})]), __ae_h(\"span\", {{ className: \"ae-progress-pct\" }}, [`${{__pct}} %`])]), __ae_h(\"div\", {{ className: \"ae-progress-track\", role: \"progressbar\", \"aria-label\": String({}), \"aria-valuemin\": \"0\", \"aria-valuemax\": \"100\", \"aria-valuenow\": String(__pct) }}, [__ae_h(\"div\", {{ className: \"ae-progress-fill\", style: `width:${{__pct}}%` }}, [])])], {})); }}\n",
-                indent, value, max, target, label, label, key_js
+                indent, value, max, target, label, label, node_args
             ));
         }
         "Banner" => {
@@ -1093,7 +1330,7 @@ fn emit_element_web(
             let tone = opt_expr(props, "tone", ctx, "\"info\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"div\", {{ className: `ae-banner ae-banner-${{{}}}` }}, [__ae_h(\"span\", {{ className: \"ae-banner-msg\", role: \"status\", \"aria-live\": \"polite\" }}, [String({})]), ...(Array.isArray({}) && {}.length ? [__ae_h(\"div\", {{ className: \"ae-banner-actions\" }}, {})] : [])], {}));\n",
-                indent, target, tone, text, children_arg, children_arg, children_arg, key_js
+                indent, target, tone, text, children_arg, children_arg, children_arg, node_args
             ));
         }
         "EmptyState" => {
@@ -1104,13 +1341,13 @@ fn emit_element_web(
             let subtitle = opt_expr(props, "subtitle", ctx, "\"\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"div\", {{ className: \"ae-empty\" }}, [__ae_h(\"div\", {{ className: \"ae-empty-title\" }}, [String({})]), __ae_h(\"div\", {{ className: \"ae-empty-sub\" }}, [String({})]), ...(Array.isArray({}) && {}.length ? [__ae_h(\"div\", {{ className: \"ae-empty-actions\" }}, {})] : [])], {}));\n",
-                indent, target, title, subtitle, children_arg, children_arg, children_arg, key_js
+                indent, target, title, subtitle, children_arg, children_arg, children_arg, node_args
             ));
         }
         "Divider" => {
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"hr\", {{ className: \"ae-divider\" }}, [], {}));\n",
-                indent, target, key_js
+                indent, target, node_args
             ));
         }
         "Slot" => {
@@ -1119,7 +1356,10 @@ fn emit_element_web(
                 indent, target
             ));
             if has_children {
-                out.push_str(&format!(" else {{ {}.push(...{}); }}\n", target, children_arg));
+                out.push_str(&format!(
+                    " else {{ {}.push(...{}); }}\n",
+                    target, children_arg
+                ));
             } else {
                 out.push('\n');
             }
@@ -1164,7 +1404,7 @@ fn emit_element_web(
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"input\", {{ type: ({} || \"text\"), className: ({}) ? \"ae-input ae-input-grow\" : \"ae-input\", value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
-                indent, target, kind, grow, val_js, placeholder, label, disabled, control_id, on_input_js, on_keydown_js, key_js
+                indent, target, kind, grow, val_js, placeholder, label, disabled, control_id, on_input_js, on_keydown_js, node_args
             ));
         }
         "Select" => {
@@ -1195,7 +1435,7 @@ fn emit_element_web(
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"select\", {{ className: \"ae-select\", value: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {}, onKeyDown: {} }}, ({}).map((opt) => __ae_h(\"option\", {{ value: String(opt), selected: String(opt) === String({}) }}, [String(opt)])), {}));\n",
-                indent, target, val_js, label, disabled, control_id, on_change_js, on_keydown_js, options, val_js, key_js
+                indent, target, val_js, label, disabled, control_id, on_change_js, on_keydown_js, options, val_js, node_args
             ));
         }
         "Button" => {
@@ -1217,14 +1457,22 @@ fn emit_element_web(
                 ),
                 None => "null".to_string(),
             };
+            let accessible = opt_expr(props, "accessibility_label", ctx, "null");
+            let events = match get_prop(props, "on_long_press") {
+                Some(hold) => format!(
+                    "...__ae_hold({on_click}, {}, {on_keydown_js})",
+                    emit_expr(hold, ctx)
+                ),
+                None => format!("onClick: {on_click}, onKeyDown: {on_keydown_js}"),
+            };
             let aria_pressed = if has_active {
                 format!("String(Boolean({}))", active)
             } else {
                 "null".to_string()
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"button\", {{ type: \"button\", className: `ae-btn ae-btn-${{{}}} ae-btn-size-${{{}}}${{({}) ? \" ae-btn-active\" : \"\"}}`, \"aria-pressed\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onClick: {}, onKeyDown: {} }}, [String({})], {}));\n",
-                indent, target, variant, size, active, aria_pressed, disabled, control_id, on_click, on_keydown_js, label, key_js
+                "{}{}.push(__ae_h(\"button\", {{ type: \"button\", className: `ae-btn ae-btn-${{{}}} ae-btn-size-${{{}}}${{({}) ? \" ae-btn-active\" : \"\"}}`, \"aria-pressed\": {}, disabled: Boolean({}), \"data-ae-id\": {}, \"aria-label\": {accessible}, {events} }}, [String({})], {}));\n",
+                indent, target, variant, size, active, aria_pressed, disabled, control_id, label, node_args
             ));
         }
         "Checkbox" => {
@@ -1242,7 +1490,7 @@ fn emit_element_web(
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"input\", {{ type: \"checkbox\", className: \"ae-checkbox\", checked: Boolean({}), \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {} }}, [], {}));\n",
-                indent, target, checked, label, disabled, control_id, on_change, key_js
+                indent, target, checked, label, disabled, control_id, on_change, node_args
             ));
         }
         "Link" => {
@@ -1255,7 +1503,7 @@ fn emit_element_web(
             let control_id = opt_expr(props, "control_id", ctx, "null");
             out.push_str(&format!(
                 "{}{{ const __rawTo = String({} || \"/\").replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim(); const __safeTo = (!__rawTo.includes(\"..\") && /^(\\/(?!\\/)|\\.\\/|#|https?:\\/\\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : \"#\"; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
-                indent, to, children_arg, children_arg, children_arg, label, target, variant, control_id, key_js
+                indent, to, children_arg, children_arg, children_arg, label, target, variant, control_id, node_args
             ));
         }
         "Textarea" => {
@@ -1308,7 +1556,7 @@ fn emit_element_web(
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"textarea\", {{ className: \"ae-textarea\", rows: Number({}) || 3, value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), maxLength: {}, \"data-ae-id\": {}, onCompositionStart: (e) => {{ e.target.__aeComposing = true; }}, onCompositionEnd: {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
-                indent, target, rows, val_js, placeholder, label, disabled, max_length, control_id, on_comp_end, on_input_js, on_keydown_js, key_js
+                indent, target, rows, val_js, placeholder, label, disabled, max_length, control_id, on_comp_end, on_input_js, on_keydown_js, node_args
             ));
         }
         "Spinner" => {
@@ -1319,7 +1567,7 @@ fn emit_element_web(
             let size = opt_expr(props, "size", ctx, "\"md\"");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"div\", {{ className: `ae-spinner ae-spinner-${{{}}}`, role: \"status\", \"aria-live\": \"polite\" }}, [__ae_h(\"span\", {{ className: \"ae-spinner-ring\" }}, []), ...(String({}) ? [__ae_h(\"span\", {{ className: \"ae-spinner-label\" }}, [String({})])] : [])], {}));\n",
-                indent, target, size, label, label, key_js
+                indent, target, size, label, label, node_args
             ));
         }
         "Tabs" => {
@@ -1331,8 +1579,8 @@ fn emit_element_web(
                 None => "null".to_string(),
             };
             out.push_str(&format!(
-                "{}{{ const __tabItems = Array.isArray({}) ? {} : []; const __tabActive = String({}); const __tabCb = {}; {}.push(__ae_h(\"div\", {{ className: \"ae-tabs\", role: \"tablist\", \"data-ae-id\": {} }}, __tabItems.map((__t) => {{ const __tv = String(__t); const __sel = __tv === __tabActive; return __ae_h(\"button\", {{ type: \"button\", role: \"tab\", \"aria-selected\": String(__sel), className: __sel ? \"ae-tab ae-tab-active\" : \"ae-tab\", onClick: () => {{ if (typeof __tabCb === \"function\") __tabCb(__tv); }} }}, [__tv], __tv); }}), {})); }}\n",
-                indent, items, items, active, on_change, target, control_id, key_js
+                "{}{{ const __tabItems = Array.isArray({}) ? {} : []; const __tabActive = String({}); const __tabCb = {}; {}.push(__ae_h(\"div\", {{ className: \"ae-tabs\", role: \"tablist\", \"data-ae-id\": {} }}, __tabItems.map((__t, __i) => {{ const __tv = String(__t); const __sel = __tv === __tabActive; return __ae_h(\"button\", {{ type: \"button\", role: \"tab\", \"aria-selected\": String(__sel), tabindex: __sel || (__i === 0 && !__tabItems.some(t => String(t) === __tabActive)) ? 0 : -1, onKeyDown: __ae_tabKey, className: __sel ? \"ae-tab ae-tab-active\" : \"ae-tab\", onClick: (event) => {{ event.currentTarget.focus(); if (typeof __tabCb === \"function\") __tabCb(__tv); }} }}, [__tv], __tv); }}), {})); }}\n",
+                indent, items, items, active, on_change, target, control_id, node_args
             ));
         }
         "Avatar" => {
@@ -1342,7 +1590,7 @@ fn emit_element_web(
             let tone = opt_expr(props, "tone", ctx, "\"accent\"");
             out.push_str(&format!(
                 "{}{{ const __avName = String({} || \"\").trim(); const __avSrc = String({} || \"\").trim(); const __avParts = __avName ? __avName.split(/\\s+/).filter(Boolean) : []; const __avInit = __avParts.length >= 2 ? (__avParts[0][0] + __avParts[__avParts.length - 1][0]).toUpperCase() : (__avName.slice(0, 2).toUpperCase() || \"?\"); {}.push(__ae_h(\"div\", {{ className: `ae-avatar ae-avatar-${{{}}} ae-avatar-${{{}}}`, title: __avName || null, \"aria-label\": __avName || \"Avatar\" }}, __avSrc ? [__ae_h(\"img\", {{ className: \"ae-avatar-img\", src: __avSrc, alt: __avName }}, [])] : [__ae_h(\"span\", {{ className: \"ae-avatar-initials\" }}, [__avInit])], {})); }}\n",
-                indent, name, src, target, size, tone, key_js
+                indent, name, src, target, size, tone, node_args
             ));
         }
         "Table" => {
@@ -1351,7 +1599,7 @@ fn emit_element_web(
             let empty_text = opt_expr(props, "empty_text", ctx, "\"Sin registros\"");
             out.push_str(&format!(
                 "{}{{ const __tCols = Array.isArray({}) ? {} : []; const __tRows = Array.isArray({}) ? {} : []; const __tEmpty = String({}); {}.push(__ae_h(\"div\", {{ className: \"ae-table-wrap\" }}, [__ae_h(\"table\", {{ className: \"ae-table\" }}, [__ae_h(\"thead\", {{}}, [__ae_h(\"tr\", {{}}, __tCols.map((__c) => __ae_h(\"th\", {{}}, [String(__c)])))]), __ae_h(\"tbody\", {{}}, __tRows.length ? __tRows.map((__r, __ri) => __ae_h(\"tr\", {{}}, (Array.isArray(__r) ? __r : []).map((__cell) => __ae_h(\"td\", {{}}, [String(__cell ?? \"\")])), String(__ri))) : [__ae_h(\"tr\", {{ className: \"ae-table-empty-row\" }}, [__ae_h(\"td\", {{ colSpan: String(Math.max(1, __tCols.length)) }}, [__tEmpty])])])])], {})); }}\n",
-                indent, columns, columns, rows, rows, empty_text, target, key_js
+                indent, columns, columns, rows, rows, empty_text, target, node_args
             ));
         }
         "CodeBlock" => {
@@ -1364,7 +1612,7 @@ fn emit_element_web(
             let copyable = opt_expr(props, "copyable", ctx, "true");
             out.push_str(&format!(
                 "{}{{ const __cbCode = String({}); const __cbLang = String({}); const __cbTitle = String({}) || __cbLang; const __cbCopy = Boolean({}); {}.push(__ae_h(\"div\", {{ className: \"ae-codeblock\" }}, [__ae_h(\"div\", {{ className: \"ae-codeblock-head\" }}, [__ae_h(\"span\", {{ className: \"ae-codeblock-title\" }}, [__cbTitle]), ...(__cbCopy ? [__ae_h(\"button\", {{ type: \"button\", className: \"ae-codeblock-copy\", onClick: () => {{ ui.copy(__cbCode); ui.toast(\"Copied to clipboard\"); }} }}, [\"Copy\"])] : [])]), __ae_h(\"pre\", {{ className: \"ae-codeblock-pre\" }}, [__ae_h(\"code\", {{ className: `ae-codeblock-code ae-lang-${{__cbLang}}` }}, __ae_hlCode(__cbCode, __cbLang))])], {})); }}\n",
-                indent, code, lang, title, copyable, target, key_js
+                indent, code, lang, title, copyable, target, node_args
             ));
         }
         "FileUpload" => {
@@ -1375,12 +1623,11 @@ fn emit_element_web(
             let accept = opt_expr(props, "accept", ctx, "\"*/*\"");
             let disabled = opt_expr(props, "disabled", ctx, "false");
             let control_id = opt_expr(props, "control_id", ctx, "\"\"");
-            let on_upload = get_prop(props, "on_upload")
-                .map(|e| emit_expr(e, ctx))
-                .unwrap_or_else(|| "null".to_string());
+            let on_upload = opt_expr(props, "on_upload", ctx, "null");
+            let on_error = opt_expr(props, "on_error", ctx, "ui.toast");
             out.push_str(&format!(
-                "{}{{ const __fuLabel = String({}); const __fuAccept = String({}); const __fuDis = Boolean({}); const __fuCid = String({}); const __fuCb = {}; {}.push(__ae_h(\"label\", {{ className: \"ae-fileupload\" + (__fuDis ? \" is-disabled\" : \"\"), \"data-ae-id\": __fuCid || undefined }}, [__ae_h(\"span\", {{ className: \"ae-fileupload-icon\" }}, [\"⬆\"]), __ae_h(\"span\", {{ className: \"ae-fileupload-label\" }}, [__fuLabel]), __ae_h(\"input\", {{ type: \"file\", accept: __fuAccept, disabled: __fuDis, className: \"ae-fileupload-input\", onChange: async (e) => {{ const f = e && e.target && e.target.files && e.target.files[0]; if (!f) return; try {{ const res = await fetch(\"/_aether/upload\", {{ method: \"POST\", headers: {{ \"Content-Type\": f.type || \"application/octet-stream\", \"X-Filename\": f.name || \"upload.bin\" }}, body: f }}); const json = await res.json(); if (!res.ok || !json.url) {{ ui.toast(json.error || \"Upload failed\"); return; }} if (typeof __fuCb === \"function\") await __fuCb(json.url); }} catch (err) {{ ui.toast(\"Upload error\"); }} }} }})], {})); }}\n",
-                indent, label, accept, disabled, control_id, on_upload, target, key_js
+                "{}{}.push(__ae_fileInput({}, {}, {}, {}, {}, {}, {}));\n",
+                indent, target, label, accept, disabled, control_id, on_upload, on_error, node_args
             ));
         }
         "Chart" => {
@@ -1392,7 +1639,7 @@ fn emit_element_web(
             let height = opt_expr(props, "height", ctx, "180");
             out.push_str(&format!(
                 "{}{}.push(__ae_renderChart({}, {}, {}, {}, {}, {}, {}));\n",
-                indent, target, kind, title, labels, values, tone, height, key_js
+                indent, target, kind, title, labels, values, tone, height, node_args
             ));
         }
         "Accordion" => {
@@ -1403,7 +1650,7 @@ fn emit_element_web(
             let open = opt_expr(props, "open", ctx, "false");
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"details\", {{ className: \"ae-accordion\", open: Boolean({}) ? \"open\" : undefined }}, [__ae_h(\"summary\", {{ className: \"ae-accordion-head\" }}, [String({})]), __ae_h(\"div\", {{ className: \"ae-accordion-body\" }}, {})], {}));\n",
-                indent, target, open, title, children_arg, key_js
+                indent, target, open, title, children_arg, node_args
             ));
         }
         other => {
@@ -1441,7 +1688,7 @@ fn emit_element_web(
                     target,
                     escape_str(other),
                     children_arg,
-                    key_js
+                    node_args
                 ));
             }
         }
@@ -1551,6 +1798,7 @@ function __ae_subscribeLive(models, handler) {
   let reconnectTimer = null;
   let debounceTimer = null;
   let delay = 1000;
+  let reconnecting = false;
   const url = `/_aether/events?models=${encodeURIComponent(models.join(","))}`;
   function trigger() {
     if (closed) return;
@@ -1565,17 +1813,29 @@ function __ae_subscribeLive(models, handler) {
   function connect() {
     if (closed) return;
     try {
-      es = new EventSource(url);
-      es.onopen = () => { delay = 1000; };
-      es.addEventListener("change", trigger);
-      es.onerror = () => {
-        if (es) { try { es.close(); } catch (_) {} es = null; }
-        if (!closed) {
-          reconnectTimer = setTimeout(connect, delay);
-          delay = Math.min(delay * 2, 5000);
-        }
+      const stream = new EventSource(url);
+      es = stream;
+      stream.onopen = () => {
+        if (closed || es !== stream) return;
+        delay = 1000;
+        // Events are transient. A single refresh covers the offline interval.
+        if (reconnecting) trigger();
+        reconnecting = false;
       };
-    } catch (_) {}
+      stream.addEventListener("change", trigger);
+      stream.onerror = () => {
+        if (es !== stream) return;
+        es = null;
+        try { stream.close(); } catch (_) {}
+        retry();
+      };
+    } catch (_) { retry(); }
+  }
+  function retry() {
+    if (closed) return;
+    reconnecting = true;
+    reconnectTimer = setTimeout(connect, delay);
+    delay = Math.min(delay * 2, 5000);
   }
   connect();
   return () => {
@@ -1584,31 +1844,6 @@ function __ae_subscribeLive(models, handler) {
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (es) { try { es.close(); } catch (_) {} es = null; }
   };
-}
-
-function __ae_matchRoute(routes, pathname) {
-  const clean = (p) => String(p || "/").replace(/\/+$/, "") || "/";
-  const actual = clean(pathname);
-  const actualSegs = actual === "/" ? [] : actual.slice(1).split("/");
-  for (const r of routes) {
-    const pat = clean(r.path);
-    const patSegs = pat === "/" ? [] : pat.slice(1).split("/");
-    if (patSegs.length !== actualSegs.length) continue;
-    const params = {};
-    let ok = true;
-    for (let i = 0; i < patSegs.length; i++) {
-      if (patSegs[i].startsWith(":")) {
-        try { params[patSegs[i].slice(1)] = decodeURIComponent(actualSegs[i]); }
-        catch (_) { params[patSegs[i].slice(1)] = actualSegs[i]; }
-      } else if (patSegs[i] !== actualSegs[i]) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return { route: r, params };
-  }
-  const fallback = routes.find((r) => clean(r.path) === "/") || routes[0];
-  return fallback ? { route: fallback, params: {} } : null;
 }
 
 async function __ae_rpc(service, method, args, expectResult = false) {
@@ -1920,12 +2155,50 @@ if (typeof document !== "undefined") {
   });
 }
 
-function __ae_h(tag, props, children, key = null) {
+const __ae_builtinBars = new Map([["ocean","#081526"],["dark","#0b0d14"],["docs","#090b10"],["store","#0f172a"],["focus","#6366f1"]]);
+let __ae_activeMotion = {};
+function __ae_useTheme(value) {
+  const name = __ae_themes.has(value) || __ae_builtinBars.has(value) ? value : "dark";
+  const custom = __ae_themes.get(name);
+  __ae_activeMotion = custom?.motion || {};
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    if (root.dataset.aeTheme !== name) {
+      root.dataset.aeTheme = root.dataset.theme = name;
+      const dark = custom?.dark ?? (name !== "focus" && name !== "store");
+      root.dataset.aeScheme = dark ? "dark" : "light";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = custom?.background ?? __ae_builtinBars.get(name);
+    }
+  }
+  return name;
+}
+
+function __ae_h(tag, props, children, key = null, cssClass) {
+  if (cssClass) {
+    props.className = props.className ? props.className + " " + cssClass : cssClass;
+  }
   return { tag, props: props || {}, children: (children || []).flat(), key };
 }
 
-const __aeSvgTags = new Set(["svg", "g", "path", "rect", "polyline", "polygon", "circle", "line", "text", "title"]);
-function __ae_renderChart(kind, title, labels, values, tone, height, key = null) {
+function __ae_tabKey(event) {
+  const current = event.currentTarget;
+  const tabs = Array.from(current.parentElement.children);
+  const index = tabs.indexOf(current);
+  let next;
+  switch (event.key) {
+    case "Home": next = 0; break;
+    case "End": next = tabs.length - 1; break;
+    case "ArrowRight": next = (index + 1) % tabs.length; break;
+    case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+    default: return;
+  }
+  event.preventDefault();
+  tabs[next].click();
+}
+
+const __aeSvgTags = new Set(["svg", "g", "defs", "linearGradient", "stop", "path", "rect", "polyline", "polygon", "circle", "line", "text", "title"]);
+function __ae_renderChart(kind, title, labels, values, tone, height, key = null, cssClass) {
   const ls = Array.isArray(labels) ? labels.map(String) : [];
   const vs = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
   const n = Math.max(ls.length, vs.length);
@@ -1979,7 +2252,7 @@ function __ae_renderChart(kind, title, labels, values, tone, height, key = null)
   const kids = [];
   if (title) kids.push(__ae_h("div", { className: "ae-chart-title" }, [String(title)]));
   kids.push(__ae_h("svg", { className: "ae-chart-svg", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet" }, svgKids));
-  return __ae_h("div", { className: "ae-chart" }, kids, key);
+  return __ae_h("div", { className: "ae-chart" }, kids, key, cssClass);
 }
 
 function __ae_applyProps(el, prevProps, nextProps) {
@@ -1987,6 +2260,10 @@ function __ae_applyProps(el, prevProps, nextProps) {
   const keys = new Set([...Object.keys(prevProps || {}), ...Object.keys(nextProps || {})]);
   for (const k of keys) {
     const v = nextProps[k];
+    if (k === "__film" && el.localName === "orkalio-canvas") {
+      el.scene = v;
+      continue;
+    }
     if (k === "className") {
       const nextCls = v || "";
       if (typeof SVGElement !== "undefined" && el instanceof SVGElement) {
@@ -2086,11 +2363,27 @@ function __ae_patchChildren(parent, oldChildren, newChildren) {
         dom = __ae_createDom(nc);
       }
     } else {
-      dom = __ae_createDom(nc);
+      // A keyed replay must not recreate unrelated animations or inputs.
+      const previous = oldChildren[i];
+      if (previous && !__ae_isKeyed(previous) && previous._el?.parentNode === parent && previous.tag === nc.tag) {
+        dom = previous._el;
+        nc._el = dom;
+        __ae_applyProps(dom, previous.props, nc.props);
+        __ae_patchChildren(dom, previous.children, nc.children);
+      } else {
+        dom = __ae_createDom(nc);
+      }
     }
     const refNode = parent.childNodes[i] || null;
     if (refNode !== dom) {
-      parent.insertBefore(dom, refNode);
+      // insertBefore detaches an existing node, losing focus and selection.
+      // Move the preceding siblings instead if this subtree owns the cursor.
+      if (dom.parentNode === parent && dom.contains(document.activeElement)) {
+        const after = dom.nextSibling;
+        while (parent.childNodes[i] !== dom) parent.insertBefore(parent.childNodes[i], after);
+      } else {
+        parent.insertBefore(dom, refNode);
+      }
     }
   }
 
@@ -2132,9 +2425,9 @@ function __ae_patchNode(parent, oldVNode, newVNode, index) {
 function __ae_hlCode(code, lang) {
   const src = String(code ?? "");
   const l = String(lang || "ae").toLowerCase();
-  if (l !== "ae" && l !== "aether") return [src];
+  if (!["ae", "aether", "toco", "oki", "orkalio"].includes(l)) return [src];
   const re = new RegExp(
-    "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
+    "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|api|crud|page|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Motion|Scene|Shape|Solid|Landscape|Canvas|Circle|Rect|Line|Particles|Shader|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
     "g"
   );
   const out = [];
@@ -2172,8 +2465,7 @@ const WEB_STYLES_CSS: &str = r##":root {
   --focus-ring: #6366f1;
 }
 
-:root[data-ae-theme="focus"],
-:root[data-ae-theme="store"] {
+:root[data-ae-scheme="light"] {
   --bg: #F5F6F1;
   --surface: #FFFFFF;
   --surface-2: #EEF1EB;
@@ -2194,10 +2486,10 @@ const WEB_STYLES_CSS: &str = r##":root {
 
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif);
   background-color: var(--bg);
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--font-size, 16px);
   line-height: 1.5;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
@@ -2209,6 +2501,9 @@ body {
 }
 
 .ae-page {
+  display: var(--page-layout, block);
+  flex-direction: column;
+  gap: var(--spacing, 0px);
   max-width: 880px;
   margin: 0 auto;
   padding: 24px;
@@ -2216,15 +2511,17 @@ body {
 .ae-page-store {
   max-width: 1120px;
 }
-.ae-col { display: flex; flex-direction: column; }
-.ae-row { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; }
+.ae-col { display: flex; flex-direction: column; gap: var(--spacing, 12px); }
+.ae-row { display: flex; flex-direction: row; gap: var(--spacing, 8px); justify-content: flex-start; align-items: center; flex-wrap: wrap; }
 .ae-row-compact-keep { flex-wrap: nowrap; }
 .ae-grid {
+  gap: var(--spacing, 16px);
   display: grid;
   grid-template-columns: repeat(var(--ae-cols, 3), minmax(0, 1fr));
   align-items: stretch;
 }
 .ae-split {
+  gap: var(--spacing, 20px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
   align-items: start;
@@ -2234,6 +2531,7 @@ body {
   top: 20px;
 }
 .ae-image {
+  height: 150px;
   width: 100%;
   object-fit: cover;
   border-radius: 9px;
@@ -2252,7 +2550,7 @@ body {
 
 .ae-heading {
   margin: 0;
-  font-size: 32px;
+  font-size: var(--title-size, 32px);
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.15;
@@ -2265,7 +2563,7 @@ body {
   color: var(--muted);
 }
 .ae-text {
-  font-size: 16px;
+  font-size: var(--font-size, 16px);
   color: var(--text);
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -2274,6 +2572,7 @@ body {
 .ae-strike { text-decoration: line-through; color: var(--muted); }
 
 .ae-card {
+  padding: var(--spacing, 16px);
   background: var(--surface);
   border: 1px solid var(--surface-border);
   border-radius: var(--radius);
@@ -2371,26 +2670,26 @@ body {
   line-height: 1.3;
   white-space: nowrap;
 }
-.ae-badge-neutral { background: #EEF1EB; color: #53645B; }
-.ae-badge-accent { background: #E3F1EC; color: #14634C; }
+.ae-badge-neutral { background: var(--badge-neutral-bg, #EEF1EB); color: var(--badge-neutral-fg, #53645B); }
+.ae-badge-accent { background: var(--badge-accent-bg, #E3F1EC); color: var(--badge-accent-fg, #14634C); }
 .ae-badge-success { background: #E3F1EC; color: #14634C; }
 .ae-badge-warning { background: #FFF1D2; color: #6E4A0D; }
 .ae-badge-danger { background: #FBE9E6; color: #8B302B; }
 
-:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-neutral { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
-:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-accent { background: rgba(99, 102, 241, 0.2); color: #c7d2fe; }
-:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-success { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
-:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-:root:not([data-ae-theme="focus"]):not([data-ae-theme="store"]) .ae-badge-danger { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+:root[data-ae-scheme="dark"] .ae-badge-neutral { background: var(--badge-neutral-bg, rgba(148, 163, 184, 0.16)); color: var(--badge-neutral-fg, #cbd5e1); }
+:root[data-ae-scheme="dark"] .ae-badge-accent { background: var(--badge-accent-bg, rgba(99, 102, 241, 0.2)); color: var(--badge-accent-fg, #c7d2fe); }
+:root[data-ae-scheme="dark"] .ae-badge-success { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+:root[data-ae-scheme="dark"] .ae-badge-warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+:root[data-ae-scheme="dark"] .ae-badge-danger { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
 
 .ae-input, .ae-select {
   min-height: 44px;
   background: var(--surface);
   border: 1px solid var(--surface-border-strong);
   color: var(--text);
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   padding: 8px 12px;
-  font-size: 15px;
+  font-size: var(--font-size, 15px);
   font-family: inherit;
   transition: border-color 150ms ease, background-color 150ms ease;
 }
@@ -2404,7 +2703,7 @@ body {
 .ae-btn {
   min-height: 44px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   padding: 8px 16px;
   font-weight: 600;
   cursor: pointer;
@@ -2422,7 +2721,7 @@ body {
   font-size: 13px;
 }
 .ae-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.ae-btn-primary { background: var(--accent); color: #FFFFFF; }
+.ae-btn-primary { background: var(--accent); color: var(--on-primary, #FFFFFF); }
 .ae-btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .ae-btn-secondary {
   background: var(--surface);
@@ -2444,13 +2743,13 @@ body {
   padding: 8px 12px;
 }
 .ae-btn-danger:hover:not(:disabled) { background: #FBE9E6; }
-:root:not([data-ae-theme="focus"]) .ae-btn-danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.16); }
+:root[data-ae-scheme="dark"] .ae-btn-danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.16); }
 .ae-btn-active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #FFFFFF;
+  color: var(--on-primary, #FFFFFF);
 }
-.ae-btn-active:hover:not(:disabled) { background: var(--accent-hover); color: #FFFFFF; }
+.ae-btn-active:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-primary, #FFFFFF); }
 
 .ae-checkbox {
   appearance: none;
@@ -2462,7 +2761,7 @@ body {
   margin: -10px 0 -10px -10px;
   padding: 0;
   border: none;
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   background: transparent;
   cursor: pointer;
   position: relative;
@@ -2544,7 +2843,7 @@ body {
     grid-template-columns: 1fr;
   }
   .ae-page { padding: 16px; }
-  .ae-heading { font-size: 26px; }
+  .ae-heading { font-size: var(--title-size, 26px); }
   .ae-row-compact-stack {
     flex-direction: row;
     flex-wrap: wrap;
@@ -3005,7 +3304,7 @@ body {
   width: 36px;
   height: 36px;
   min-width: 36px;
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   border: 1px solid var(--surface-border);
   background: var(--surface-2);
   color: var(--text);
@@ -3073,7 +3372,7 @@ body {
 .ae-link-muted:hover { color: var(--text); }
 .ae-link-button {
   padding: 8px 14px;
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   border: 1px solid var(--surface-border);
   background: var(--surface);
   color: var(--text);
@@ -3272,6 +3571,7 @@ body {
 .ae-tok-cm { color: #64748b; font-style: italic; }
 
 :root[data-ae-theme="docs"] {
+  color-scheme: dark;
   --bg: #070910;
   --surface: rgba(14, 19, 34, 0.84);
   --surface-2: rgba(22, 31, 54, 0.72);
@@ -3302,6 +3602,15 @@ body {
   grid-template-columns: 274px minmax(0, 1fr);
   align-items: start;
 }
+.ae-page-docs .ae-split > *,
+.ae-page-docs .ae-col,
+.ae-page-docs .ae-codeblock-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ae-page-docs .ae-codeblock-pre { overflow-wrap: normal; }
+.ae-page-docs .ae-codeblock-copy { min-height: 32px; }
+.ae-page-docs :focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
 .ae-page-docs .ae-split > :first-child {
   position: sticky;
   top: 20px;
@@ -3341,6 +3650,7 @@ body {
   font-weight: 600;
 }
 .ae-page-docs .ae-heading {
+  scroll-margin-top: 20px;
   font-size: clamp(26px, 3.4vw, 36px);
   font-weight: 800;
   letter-spacing: -0.03em;
@@ -3359,7 +3669,11 @@ body {
 }
 @media (max-width: 880px) {
   .ae-page-docs { padding: 16px 14px 48px; }
-  .ae-page-docs .ae-split { grid-template-columns: 1fr; }
+  .ae-page-docs .ae-split { grid-template-columns: 220px minmax(0, 1fr); }
+  .ae-page-docs .ae-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 639px) {
+  .ae-page-docs .ae-split { grid-template-columns: minmax(0, 1fr); }
   .ae-page-docs .ae-split > :first-child { position: static; max-height: none; }
 }
 .ae-fileupload {
@@ -3367,7 +3681,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 9px 14px;
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   border: 1.5px dashed rgba(99, 102, 241, 0.45);
   background: rgba(99, 102, 241, 0.08);
   color: inherit;
@@ -3396,7 +3710,7 @@ body {
 }
 .ae-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
 .ae-accordion {
-  border-radius: 10px;
+  border-radius: var(--control-radius, 10px);
   border: 1px solid rgba(148, 163, 184, 0.22);
   overflow: hidden;
 }

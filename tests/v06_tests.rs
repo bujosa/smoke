@@ -24,6 +24,9 @@ impl LiveServer {
         let mut cmd = Command::new("node");
         cmd.arg(server_mjs)
             .env("PORT", "0")
+            // Bind to loopback so the OS never hands out a port that another local
+            // program already holds on 127.0.0.1, where the requests below connect.
+            .env("ORKALIO_HOST", "127.0.0.1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in env {
@@ -62,7 +65,11 @@ impl LiveServer {
                     .take_while(|c| c.is_ascii_digit())
                     .collect();
                 if let Ok(port) = digits.parse::<u16>() {
-                    return Ok(Self { child, port, _log: log });
+                    return Ok(Self {
+                        child,
+                        port,
+                        _log: log,
+                    });
                 }
             }
             if let Ok(Some(_)) = child.try_wait() {
@@ -80,7 +87,9 @@ impl LiveServer {
 
     fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let req = format!(
             "{} {} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             method,
@@ -192,13 +201,17 @@ test "unique enforces distinct emails and allows multiple None handles" {
         assert_eq!(s1, 200, "driver={} b1={}", driver, b1);
         assert!(b1.contains("\"Ok\""), "driver={} b1={}", driver, b1);
 
-        // Duplicate email on different id must fail (500 from uncaught UNIQUE constraint)
+        // A unique conflict must be distinguishable from an internal failure.
         let (s2, _) = srv.request(
             "POST",
             "/_aether/rpc/Accounts/create",
             r#"{"args":["u2","dup@aether.dev","user",null]}"#,
         );
-        assert_eq!(s2, 500, "driver={} should reject duplicate unique email", driver);
+        assert_eq!(
+            s2, 409,
+            "driver={} should reject duplicate unique email",
+            driver
+        );
 
         // Multiple null handles are allowed, duplicate non-null handle rejected
         let (s3, b3) = srv.request(
@@ -212,7 +225,11 @@ test "unique enforces distinct emails and allows multiple None handles" {
             "/_aether/rpc/Accounts/create",
             r#"{"args":["u4","u4@aether.dev","user","neo"]}"#,
         );
-        assert_eq!(s4, 500, "driver={} should reject duplicate unique handle", driver);
+        assert_eq!(
+            s4, 409,
+            "driver={} should reject duplicate unique handle",
+            driver
+        );
 
         // Updating u3 with its own handle succeeds
         let (s5, b5) = srv.request(
@@ -252,20 +269,32 @@ service S {
 "#;
     let bad_res = analyze("bad_queries.ae", bad);
     assert_eq!(
-        bad_res.diagnostics.iter().filter(|d| d.code == "E0117").count(),
+        bad_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0117")
+            .count(),
         2,
         "Expected 2 E0117 (prise_gt & order_by -prise): {:#?}",
         bad_res.diagnostics
     );
     assert_eq!(
-        bad_res.diagnostics.iter().filter(|d| d.code == "E0118").count(),
+        bad_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0118")
+            .count(),
         2,
         "Expected 2 E0118 (price_contains & active_gt): {:#?}",
         bad_res.diagnostics
     );
     assert!(bad_res.diagnostics.iter().any(|d| d.code == "E0102"));
     assert_eq!(
-        bad_res.diagnostics.iter().filter(|d| d.code == "E0111").count(),
+        bad_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0111")
+            .count(),
         2,
         "Expected 2 E0111 (price_in & limit): {:#?}",
         bad_res.diagnostics
@@ -363,8 +392,8 @@ test "rich SQLite queries work" {
 #[test]
 fn v06_compound_assignment_mul_and_div() {
     let src = r#"
-fn calc() -> Int {
-  let mut x = 5
+fn calc() -> Float {
+  let mut x = 5.0
   x += 3
   x *= 4
   x -= 2
@@ -373,7 +402,7 @@ fn calc() -> Int {
 }
 
 test "compound assignment += -= *= /= works" {
-  assert calc() == 10
+  assert calc() == 10.0
 }
 "#;
     let res = analyze("compound_ops.ae", src);
@@ -460,11 +489,8 @@ route "/" -> LiveNotes
     let mobile_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
     assert!(mobile_tsx.contains("/_aether/events?models="));
 
-    let srv = LiveServer::start(
-        &dir.join("server/server.mjs"),
-        &[("AETHER_DB_MEMORY", "1")],
-    )
-    .unwrap();
+    let srv =
+        LiveServer::start(&dir.join("server/server.mjs"), &[("AETHER_DB_MEMORY", "1")]).unwrap();
 
     // Non-GET on /_aether/events returns 405
     let (s405, _) = srv.request("POST", "/_aether/events", "{}");
@@ -497,7 +523,11 @@ route "/" -> LiveNotes
     assert!(hbody.contains("\"live_clients\":1"), "{}", hbody);
 
     // A rolled-back transaction MUST NOT emit an SSE event, then a committed insert MUST emit seq:1!
-    let (ts, tbody) = srv.request("POST", "/_aether/rpc/Notes/failing_tx", r#"{"args":["n0"]}"#);
+    let (ts, tbody) = srv.request(
+        "POST",
+        "/_aether/rpc/Notes/failing_tx",
+        r#"{"args":["n0"]}"#,
+    );
     assert_eq!(ts, 200);
     assert!(tbody.contains("\"Err\""), "{}", tbody);
 
@@ -544,7 +574,11 @@ fn v06_formatter_is_idempotent_and_preserves_real_projects() {
     assert!(formatted.contains("    // keep comment\n"));
     assert!(formatted.contains("    db.transaction(() => {\n      let x=1\n      ok(x)\n    })\n"));
     let check = analyze("formatted.ae", &formatted);
-    assert!(!check.has_errors(), "Formatted output had errors: {:#?}", check.diagnostics);
+    assert!(
+        !check.has_errors(),
+        "Formatted output had errors: {:#?}",
+        check.diagnostics
+    );
 
     // Every real showcase file formats idempotently and remains 100% valid Aether
     for path in [
@@ -569,7 +603,11 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
     // initialize
     let init = parse_json(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
     let resp = mcp.handle_message(&init).unwrap();
-    assert!(resp.contains("2024-11-05") && resp.contains("aether-mcp"), "{}", resp);
+    assert!(
+        resp.contains("2024-11-05") && resp.contains("aether-mcp"),
+        "{}",
+        resp
+    );
 
     // notifications/initialized returns None
     let notif = parse_json(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).unwrap();
@@ -592,7 +630,12 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
         "aether_symbol",
         "aether_fmt",
     ] {
-        assert!(list_resp.contains(tool), "Missing MCP tool '{}': {}", tool, list_resp);
+        assert!(
+            list_resp.contains(tool),
+            "Missing MCP tool '{}': {}",
+            tool,
+            list_resp
+        );
     }
 
     // tools/call: aether_spec
@@ -609,7 +652,11 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
     )
     .unwrap();
     let chk_resp = mcp.handle_message(&chk_call).unwrap();
-    assert!(chk_resp.contains("\"isError\":false") && chk_resp.contains("\\\"ok\\\": true"), "{}", chk_resp);
+    assert!(
+        chk_resp.contains("\"isError\":false") && chk_resp.contains("\\\"ok\\\": true"),
+        "{}",
+        chk_resp
+    );
 
     let sym_call = parse_json(
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aether_symbol","arguments":{"file":"apps/shop.ae","symbol":"Store.checkout"}}}"#,
@@ -630,7 +677,11 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
     )
     .unwrap();
     let tst_resp = mcp.handle_message(&tst_call).unwrap();
-    assert!(tst_resp.contains("\"isError\":false") && tst_resp.contains("\\\"passed\\\": 3"), "{}", tst_resp);
+    assert!(
+        tst_resp.contains("\"isError\":false") && tst_resp.contains("\\\"passed\\\": 3"),
+        "{}",
+        tst_resp
+    );
 
     // Unknown method returns JSON-RPC -32601
     let unk = parse_json(r#"{"jsonrpc":"2.0","id":8,"method":"unknown/foo"}"#).unwrap();
@@ -680,7 +731,11 @@ fn v06_lsp_completion_document_symbol_and_formatting() {
     ))
     .unwrap();
     let (c2, _) = srv.handle_message(&comp_db);
-    assert!(c2[0].contains("\"label\":\"where\"") && c2[0].contains("\"label\":\"transaction\""), "Got: {}", c2[0]);
+    assert!(
+        c2[0].contains("\"label\":\"where\"") && c2[0].contains("\"label\":\"transaction\""),
+        "Got: {}",
+        c2[0]
+    );
 
     // Switch to valid document so documentSymbol exposes the full hierarchy including View
     let valid_src = "model Item {\n  id: String\n  @index title: String\n}\n\nservice Items {\n  fn all_items() -> List<Item> uses [db.read] {\n    db.all(\"Item\")\n  }\n}\n\nview App() uses [ui, net] {\n  state count: Int = 0\n  fn reload() uses [net] {\n    let _a = Items.all_items()\n  }\n  render {\n    Page(title: \"Hi\") { Text(\"{count}\") }\n  }\n}\n";
@@ -726,7 +781,11 @@ fn v06_lsp_completion_document_symbol_and_formatting() {
     ))
     .unwrap();
     let (fr, _) = srv.handle_message(&fmt_req);
-    assert!(fr[0].contains("model M {\\n  id:String\\n}\\n"), "Got: {}", fr[0]);
+    assert!(
+        fr[0].contains("model M {\\n  id:String\\n}\\n"),
+        "Got: {}",
+        fr[0]
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -758,7 +817,11 @@ view BadInput() uses [ui] {
 "#;
     let bad_res = analyze("bad_v061.ae", bad);
     assert_eq!(
-        bad_res.diagnostics.iter().filter(|d| d.code == "E0406").count(),
+        bad_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0406")
+            .count(),
         2,
         "Expected 2 E0406 for stray break/continue: {:#?}",
         bad_res.diagnostics
@@ -897,7 +960,7 @@ test "v0.6.1 raw strings, map literals, while/break/continue, snake_case stdlib,
     assert!(web_js.contains("type: (\"password\" || \"text\")"));
     assert!(web_js.contains("type: (\"email\" || \"text\")"));
     let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
-    assert!(mob_tsx.contains("secureTextEntry={(\"password\") === \"password\"}"));
+    assert!(mob_tsx.contains("secureTextEntry={((\"password\" as string)) === \"password\"}"));
     assert!(mob_tsx.contains("keyboardType="));
     let _ = fs::remove_dir_all(&dir);
 }
@@ -931,7 +994,12 @@ view Bad uses [ui, device.camera] {
         bad_res.diagnostics
     );
     assert!(
-        bad_res.diagnostics.iter().filter(|d| d.code == "E0137").count() >= 2,
+        bad_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0137")
+            .count()
+            >= 2,
         "Expected E0137 for invalid Avatar size & tone: {:#?}",
         bad_res.diagnostics
     );
@@ -998,12 +1066,20 @@ view FieldApp uses [ui, storage.local, device.haptics, device.camera, device.gps
 route "/" -> FieldApp
 "#;
     let res = analyze("field_ops.ae", src);
-    assert!(!res.has_errors(), "Unexpected errors: {:#?}", res.diagnostics);
+    assert!(
+        !res.has_errors(),
+        "Unexpected errors: {:#?}",
+        res.diagnostics
+    );
 
     let dir = std::env::temp_dir().join(format!("aether_v062_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let artifacts = build_program(&res.program, BuildTarget::All, &dir).unwrap();
-    assert_eq!(artifacts.len(), 7, "Expected 7 artifacts including mobile/package.json & app.json");
+    assert_eq!(
+        artifacts.len(),
+        9,
+        "Expected 9 artifacts including the mobile runtime and tsconfig"
+    );
 
     // Verify Web JS + CSS
     let web_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
@@ -1044,14 +1120,29 @@ route "/" -> FieldApp
     assert!(mob_tsx.contains("await device.camera.capture()"));
     assert!(mob_tsx.contains("accessibilityRole=\"tablist\""));
     assert!(mob_tsx.contains("styles.avatar"));
+    assert!(mob_tsx.contains("__ae_tabItems("));
+    assert!(mob_tsx.contains("const __avName = __ae_avatarText("));
+    let tsconfig = fs::read_to_string(dir.join("mobile/tsconfig.json")).unwrap();
+    let config = aether::json_parse::parse_json(&tsconfig).unwrap();
+    assert_eq!(
+        config.get("extends").unwrap().as_str(),
+        Some("expo/tsconfig.base")
+    );
     assert!(mob_tsx.contains("styles.tableWrap"));
 
     // Verify generated Expo package.json & app.json parse cleanly and include required native deps
     let pkg_raw = fs::read_to_string(dir.join("mobile/package.json")).unwrap();
-    let pkg = aether::json_parse::parse_json(&pkg_raw).expect("mobile/package.json must be valid JSON");
-    assert_eq!(pkg.get("name").and_then(|v| v.as_str()), Some("fieldops-mobile"));
+    assert!(pkg_raw.contains("\"typecheck\": \"tsc --noEmit\""));
+    let pkg =
+        aether::json_parse::parse_json(&pkg_raw).expect("mobile/package.json must be valid JSON");
+    assert_eq!(
+        pkg.get("name").and_then(|v| v.as_str()),
+        Some("fieldops-mobile")
+    );
     let deps = pkg.get("dependencies").unwrap();
-    assert!(deps.get("@react-native-async-storage/async-storage").is_some());
+    assert!(deps
+        .get("@react-native-async-storage/async-storage")
+        .is_some());
     assert!(deps.get("expo-haptics").is_some());
     assert!(deps.get("expo-image-picker").is_some());
     assert!(deps.get("expo-location").is_some());
@@ -1059,9 +1150,13 @@ route "/" -> FieldApp
     assert!(deps.get("expo-notifications").is_some());
 
     let app_raw = fs::read_to_string(dir.join("mobile/app.json")).unwrap();
-    let app_json = aether::json_parse::parse_json(&app_raw).expect("mobile/app.json must be valid JSON");
+    let app_json =
+        aether::json_parse::parse_json(&app_raw).expect("mobile/app.json must be valid JSON");
     assert_eq!(
-        app_json.get("expo").and_then(|e| e.get("name")).and_then(|v| v.as_str()),
+        app_json
+            .get("expo")
+            .and_then(|e| e.get("name"))
+            .and_then(|v| v.as_str()),
         Some("FieldOps Mobile")
     );
     assert!(app_raw.contains("NSCameraUsageDescription"));

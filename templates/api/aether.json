@@ -1,4 +1,5 @@
 {
   "name": "{{NAME}}",
-  "entry": "app.ae"
+  "entry": "app.ae",
+  "target": "server"
 }

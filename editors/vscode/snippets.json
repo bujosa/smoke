@@ -1,0 +1,60 @@
+{
+  "Scoped routine and typed channel": {
+    "prefix": "spawn",
+    "description": "Use inside a function with server.tasks or a test",
+    "body": [
+      "let ${1:messages} = channel<String>(0)",
+      "let ${2:sender} = spawn { ${1:messages}.send(\"${3:Hello}\", 1000) }",
+      "print(${1:messages}.receive(1000).unwrap())",
+      "${2:sender}.join()"
+    ]
+  },
+  "Programmable canvas": {
+    "prefix": "canvas",
+    "body": ["Canvas(width: 960, height: 540, duration: ${1:8000}, fps: 30) {", "  Circle(x: 60 + 840 * progress, y: 270, radius: ${2:32}, fill: \"${3:#FFEE88}\")", "}"]
+  },
+  "Pixel formula in a Canvas": {
+    "prefix": "field",
+    "body": ["Shader(field: 0.5 + 0.5 * math.sin(6 * u + 2 * math.pi() * progress), color: \"${1:#100F42}\", accent: \"${2:#66EFCD}\")"]
+  },
+  "Shader in a Canvas": {
+    "prefix": "shader",
+    "body": ["Shader(kind: \"${1|aurora,ocean,plasma|}\", color: \"${2:#49F2C7}\", accent: \"${3:#A688FF}\")"]
+  },
+  "Particles in a Canvas": {
+    "prefix": "particles",
+    "body": ["Particles(kind: \"${1|snow,rain,stars,sparks|}\", count: ${2:120}, seed: ${3:42})"]
+  },
+  "Animated landscape": {
+    "prefix": "landscape",
+    "body": ["Landscape(sky: \"${1|aurora,night,dawn|}\", terrain: \"${2|fjord,islands,open|}\", wind: ${3:42}, alt: \"${4:Northern lights}\")"]
+  },
+  "Shared theme": {
+    "prefix": "theme",
+    "body": ["theme ${1:Aurora} {","  primary: \"${2:#55368A}\"","  background: \"${3:#F8F6FC}\"","  font: \"${4:system}\"","  spacing: 16","  radius: 18","  motion: \"rise\"","  duration: 520","}"]
+  },
+  "Shared task list": {
+    "prefix": "simple",
+    "body": ["model ${1:Task} {","  title: String","  done: Bool = false","}","","api $1 { crud }","","page ${2:Home} {","  title \"${3:Mis tareas}\"","  input \"${4:Nueva tarea}\" -> $1.create","  for row in $1.all {","    checkbox row.done","    text row.title","  }","}"]
+  },
+  "Model": {
+    "prefix": "model",
+    "body": ["model ${1:Product} {","  id: String","  ${2:name}: String","}"]
+  },
+  "Service with HTTP GET": {
+    "prefix": "get",
+    "body": ["service ${1:Health} {","  @get \"/api/${2:health}\"","  fn ${3:status}() -> Result<String, String> {","    ok(\"${4:ready}\")","  }","}"]
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": ["fn ${1:double}(${2:n}: Int) -> Int {","  $2 * 2","}"]
+  },
+  "View": {
+    "prefix": "view",
+    "body": ["view ${1:Welcome}() uses [ui] {","  render {","    Page(title: \"$1\", theme: \"focus\") {","      Heading(\"${2:Hello, Orkalio!}\")","    }","  }","}","","route \"/${3:welcome}\" -> $1"]
+  },
+  "Test": {
+    "prefix": "test",
+    "body": ["test \"${1:double returns twice the input}\" {","  assert ${2:double(3) == 6}","}"]
+  }
+}

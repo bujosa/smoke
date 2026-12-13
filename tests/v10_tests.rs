@@ -136,7 +136,11 @@ test "consumer runs only its own tests and uses package helper" {
     // Consumer tests run cleanly (1 consumer test; package internal tests skipped!)
     let (app_ok, app_out) = test_runner::run_inline_tests(&app_res.program).unwrap();
     assert!(app_ok, "{}", app_out);
-    assert!(app_out.contains("\"total\": 1") && app_out.contains("\"passed\": 1"), "{}", app_out);
+    assert!(
+        app_out.contains("\"total\": 1") && app_out.contains("\"passed\": 1"),
+        "{}",
+        app_out
+    );
 
     // Build all 3 targets minified + verify Web/Server JS
     let dist_dir = app_dir.join("dist");
@@ -153,7 +157,11 @@ test "consumer runs only its own tests and uses package helper" {
         .arg(dist_dir.join("web/app.js"))
         .output()
         .unwrap();
-    assert!(chk.status.success(), "{}", String::from_utf8_lossy(&chk.stderr));
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
 
     // Audit reports clean OK!
     let (m, audit) = audit_project(&app_dir).unwrap();
@@ -259,6 +267,8 @@ fn v10_git_package_dependency_and_install() {
     assert!(lock.contains("\"rev\":"), "{}", lock);
     let installed = install_dependencies(&app_dir).unwrap();
     assert_eq!(installed.len(), 1);
+    let (_, locked) = aether::package::audit_project_with_lock(&app_dir, true).unwrap();
+    assert!(locked[0].violations.is_empty(), "{locked:?}");
 
     let app_ae = app_dir.join("app.ae");
     fs::write(
@@ -348,13 +358,31 @@ fn f() -> List<Book> uses [db.read] { db.children("Book", "no_such_col", "1") }
     let plan = build_migration(&shop.program);
     assert!(plan.fingerprint.starts_with("sha256:"));
     assert!(plan.sql.contains("PRAGMA foreign_keys = ON;"));
-    assert!(plan.sql.contains("FOREIGN KEY (\"product_id\") REFERENCES \"Product\"(\"id\") ON DELETE CASCADE"));
+    assert!(plan
+        .sql
+        .contains("FOREIGN KEY (\"product_id\") REFERENCES \"Product\"(\"id\") ON DELETE CASCADE"));
     // Topological order: Product MUST be created before Review!
-    let pos_prod = plan.sql.find("CREATE TABLE IF NOT EXISTS \"Product\"").unwrap();
-    let pos_rev = plan.sql.find("CREATE TABLE IF NOT EXISTS \"Review\"").unwrap();
-    assert!(pos_prod < pos_rev, "Parent table Product must precede Review:\n{}", plan.sql);
+    let pos_prod = plan
+        .sql
+        .find("CREATE TABLE IF NOT EXISTS \"Product\"")
+        .unwrap();
+    let pos_rev = plan
+        .sql
+        .find("CREATE TABLE IF NOT EXISTS \"Review\"")
+        .unwrap();
+    assert!(
+        pos_prod < pos_rev,
+        "Parent table Product must precede Review:\n{}",
+        plan.sql
+    );
     let mjson = parse_json(&migration_plan_json(&plan)).unwrap();
-    assert!(mjson.get("foreign_keys").and_then(|v| v.as_i64()).unwrap_or(0) >= 1);
+    assert!(
+        mjson
+            .get("foreign_keys")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            >= 1
+    );
 
     // 3. MCP server exposes all 12 tools including `aether_pkg_audit` and `aether_migrate`
     let mut mcp = aether::mcp::McpServer::new();
@@ -366,9 +394,17 @@ fn f() -> List<Book> uses [db.read] { db.children("Book", "no_such_col", "1") }
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .unwrap();
-    assert!(tools.len() >= 12, "expected at least 12 MCP tools, got {}", tools.len());
-    assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_pkg_audit")));
-    assert!(tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_migrate")));
+    assert!(
+        tools.len() >= 12,
+        "expected at least 12 MCP tools, got {}",
+        tools.len()
+    );
+    assert!(tools
+        .iter()
+        .any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_pkg_audit")));
+    assert!(tools
+        .iter()
+        .any(|t| t.get("name").and_then(|n| n.as_str()) == Some("aether_migrate")));
 
     let mig_req = parse_json(
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_migrate","arguments":{"file":"apps/shop.ae"}}}"#,

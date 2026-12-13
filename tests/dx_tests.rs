@@ -15,7 +15,8 @@ use aether::scaffold::{scaffold_project, ProjectTemplate};
 
 #[test]
 fn json_parser_handles_nested_values_escapes_and_surrogates() {
-    let raw = r#"{"ok": true, "count": -42, "pi": 3.14, "arr": [null, "a\nb\t\"c\"", "\uD83D\uDE80"]}"#;
+    let raw =
+        r#"{"ok": true, "count": -42, "pi": 3.14, "arr": [null, "a\nb\t\"c\"", "\uD83D\uDE80"]}"#;
     let val = parse_json(raw).expect("parse_json failed");
     assert_eq!(val.get("ok").and_then(|v| v.as_bool()), Some(true));
     assert_eq!(val.get("count").and_then(|v| v.as_i64()), Some(-42));
@@ -40,7 +41,11 @@ fn lsp_framing_diagnostics_hover_definition_and_code_actions() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    fs::write(dir.join("aether.json"), r#"{"name":"demo","entry":"app.ae"}"#).unwrap();
+    fs::write(
+        dir.join("aether.json"),
+        r#"{"name":"demo","entry":"app.ae"}"#,
+    )
+    .unwrap();
     let models_path = dir.join("models.ae");
     fs::write(
         &models_path,
@@ -249,7 +254,11 @@ fn lsp_unrelated_sibling_isolation_and_utf8_uri_roundtrip() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    fs::write(dir.join("aether.json"), r#"{"name":"shop","entry":"shop.ae"}"#).unwrap();
+    fs::write(
+        dir.join("aether.json"),
+        r#"{"name":"shop","entry":"shop.ae"}"#,
+    )
+    .unwrap();
     let shop_path = dir.join("shop.ae");
     let shop_broken = "fn broken_shop() -> Int {\n  const x = 1\n  x\n}\n";
     fs::write(&shop_path, shop_broken).unwrap();
@@ -278,7 +287,9 @@ fn lsp_unrelated_sibling_isolation_and_utf8_uri_roundtrip() {
     ))
     .unwrap();
     let (shop_notifs, _) = srv.handle_message(&open_shop);
-    assert!(shop_notifs.iter().any(|n| n.contains(&shop_uri) && n.contains("E0030")));
+    assert!(shop_notifs
+        .iter()
+        .any(|n| n.contains(&shop_uri) && n.contains("E0030")));
 
     // 2. Open unrelated standalone.ae -> MUST emit E0030 for standalone.ae (M1)
     // AND MUST NOT wipe shop.ae diagnostics (M2)!
@@ -290,7 +301,9 @@ fn lsp_unrelated_sibling_isolation_and_utf8_uri_roundtrip() {
     .unwrap();
     let (sib_notifs, _) = srv.handle_message(&open_sib);
     assert!(
-        sib_notifs.iter().any(|n| n.contains(&sibling_uri) && n.contains("E0030")),
+        sib_notifs
+            .iter()
+            .any(|n| n.contains(&sibling_uri) && n.contains("E0030")),
         "Unrelated sibling must still receive its own diagnostics, got: {:?}",
         sib_notifs
     );
@@ -323,7 +336,10 @@ fn json_parser_linear_speed_and_depth_limit() {
     let payload = format!(r#"{{"text":"{}"}}"#, big_str);
     let start = std::time::Instant::now();
     let val = parse_json(&payload).expect("large JSON failed");
-    assert_eq!(val.get("text").and_then(|v| v.as_str()).map(|s| s.len()), Some(256 * 1024));
+    assert_eq!(
+        val.get("text").and_then(|v| v.as_str()).map(|s| s.len()),
+        Some(256 * 1024)
+    );
     assert!(
         start.elapsed() < std::time::Duration::from_millis(500),
         "JSON parser took too long ({:?}), likely quadratic",
@@ -333,7 +349,11 @@ fn json_parser_linear_speed_and_depth_limit() {
     // M7b: Deep nesting returns Err instead of overflowing the stack
     let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
     let err = parse_json(&deep).expect_err("deeply nested JSON should error");
-    assert!(err.to_lowercase().contains("depth"), "Unexpected error: {}", err);
+    assert!(
+        err.to_lowercase().contains("depth"),
+        "Unexpected error: {}",
+        err
+    );
 }
 
 #[test]
@@ -341,7 +361,10 @@ fn dev_server_env_precedence_and_extern_fingerprint() {
     // M6: CLI --port and dev hook vars override .env; .env still supplies app secrets/vars
     let dotenv = vec![
         ("PORT".to_string(), "3000".to_string()),
-        ("AETHER_DEV_HOOK".to_string(), "file:///evil.mjs".to_string()),
+        (
+            "AETHER_DEV_HOOK".to_string(),
+            "file:///evil.mjs".to_string(),
+        ),
         ("STRIPE_KEY".to_string(), "sk_test_123".to_string()),
     ];
     let env = build_server_env(
@@ -352,15 +375,28 @@ fn dev_server_env_precedence_and_extern_fingerprint() {
         &dotenv,
     );
     assert_eq!(env.get("PORT").map(String::as_str), Some("4318"));
-    assert_eq!(env.get("AETHER_DEV_HOOK").map(String::as_str), Some("file:///real-hook.mjs"));
-    assert_eq!(env.get("STRIPE_KEY").map(String::as_str), Some("sk_test_123"));
-    assert_eq!(env.get("AETHER_AUTH_SECRET").map(String::as_str), Some("dev-secret-abc"));
+    assert_eq!(
+        env.get("AETHER_DEV_HOOK").map(String::as_str),
+        Some("file:///real-hook.mjs")
+    );
+    assert_eq!(
+        env.get("STRIPE_KEY").map(String::as_str),
+        Some("sk_test_123")
+    );
+    assert_eq!(
+        env.get("AETHER_AUTH_SECRET").map(String::as_str),
+        Some("dev-secret-abc")
+    );
 
     // M5: Server fingerprint detects edits to a server-realm extern .mjs module
     let dir = std::env::temp_dir().join(format!("aether_v05_dev_ext_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("helper.mjs"), "export function hi(s) { return 'v1:' + s; }\n").unwrap();
+    fs::write(
+        dir.join("helper.mjs"),
+        "export function hi(s) { return 'v1:' + s; }\n",
+    )
+    .unwrap();
     let app = dir.join("app.ae");
     fs::write(
         &app,
@@ -376,10 +412,17 @@ fn dev_server_env_precedence_and_extern_fingerprint() {
     let fp1 = server_fingerprint(&res.program, &server_path);
 
     // Edit helper.mjs and rebuild -> server.mjs is identical, but server_fingerprint MUST change
-    fs::write(dir.join("helper.mjs"), "export function hi(s) { return 'v2:' + s; }\n").unwrap();
+    fs::write(
+        dir.join("helper.mjs"),
+        "export function hi(s) { return 'v2:' + s; }\n",
+    )
+    .unwrap();
     build_program_with_files(&res.program, &res.files, BuildTarget::Server, &dist).unwrap();
     let fp2 = server_fingerprint(&res.program, &server_path);
-    assert_ne!(fp1, fp2, "server_fingerprint must detect server-realm extern edits");
+    assert_ne!(
+        fp1, fp2,
+        "server_fingerprint must detect server-realm extern edits"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

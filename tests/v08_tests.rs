@@ -27,6 +27,9 @@ impl LiveServer {
         let mut child = Command::new(&runtime)
             .arg(server_mjs)
             .env("PORT", "0")
+            // Bind to loopback so the OS never hands out a port that another local
+            // program already holds on 127.0.0.1, where the requests below connect.
+            .env("ORKALIO_HOST", "127.0.0.1")
             .env("AETHER_DB_MEMORY", "1")
             .env("AETHER_AUTH_SECRET", "v08-test-secret-32-chars-minimum!")
             .stdout(Stdio::piped())
@@ -135,7 +138,11 @@ service BadPolicy {
 "#;
     let res = analyze("bad_v08.ae", bad);
     let e0139 = res.diagnostics.iter().filter(|d| d.code == "E0139").count();
-    assert!(e0139 >= 5, "Expected 5 E0139 policy errors, got: {:#?}", res.diagnostics);
+    assert!(
+        e0139 >= 5,
+        "Expected 5 E0139 policy errors, got: {:#?}",
+        res.diagnostics
+    );
 }
 
 #[test]
@@ -151,16 +158,24 @@ fn v08_openapi_3_1_generation_and_mcp_tool() {
     assert!(schemas.get("Product").is_some());
     assert!(schemas.get("Review").is_some());
     assert!(schemas.get("OrderStatus").unwrap().get("oneOf").is_some());
-    assert!(oa_str.contains("\"x-aether-ref\": \"Product (cascade)\""), "{}", oa_str);
+    assert!(
+        oa_str.contains("\"x-aether-ref\": \"Product (cascade)\""),
+        "{}",
+        oa_str
+    );
 
     let paths = oa.get("paths").unwrap();
     let get_products = paths.get("/api/products").unwrap().get("get").unwrap();
     assert_eq!(
-        get_products.get("x-aether-cache-ttl").and_then(|v| v.as_i64()),
+        get_products
+            .get("x-aether-cache-ttl")
+            .and_then(|v| v.as_i64()),
         Some(30)
     );
     assert_eq!(
-        get_products.get("x-aether-rate-limit-rpm").and_then(|v| v.as_i64()),
+        get_products
+            .get("x-aether-rate-limit-rpm")
+            .and_then(|v| v.as_i64()),
         Some(120)
     );
     assert!(paths.get("/api/products/{id}").is_some());
@@ -177,7 +192,11 @@ fn v08_openapi_3_1_generation_and_mcp_tool() {
     )
     .unwrap();
     let call_resp = mcp.handle_message(&call_req).unwrap();
-    assert!(call_resp.contains("3.1.0") && call_resp.contains("\"isError\":false"), "{}", call_resp);
+    assert!(
+        call_resp.contains("3.1.0") && call_resp.contains("\"isError\":false"),
+        "{}",
+        call_resp
+    );
 }
 
 #[test]
@@ -216,10 +235,24 @@ service Notes {
     let (hs, hhead, hbody) = srv.request("GET", "/_aether/health", "", &[]);
     assert_eq!(hs, 200);
     assert!(hbody.contains("\"runtime\":\"aether-v"), "{}", hbody);
-    assert!(hbody.contains("\"openapi\":\"/_aether/openapi.json\""), "{}", hbody);
+    assert!(
+        hbody.contains("\"openapi\":\"/_aether/openapi.json\""),
+        "{}",
+        hbody
+    );
     assert!(hbody.contains("\"docs\":\"/_aether/docs\""), "{}", hbody);
-    assert!(hhead.to_lowercase().contains("x-content-type-options: nosniff"), "{}", hhead);
-    assert!(hhead.to_lowercase().contains("x-frame-options: deny"), "{}", hhead);
+    assert!(
+        hhead
+            .to_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "{}",
+        hhead
+    );
+    assert!(
+        hhead.to_lowercase().contains("x-frame-options: deny"),
+        "{}",
+        hhead
+    );
 
     // 2. Live /_aether/openapi.json and /_aether/docs
     let (oas, _, oabody) = srv.request("GET", "/_aether/openapi.json", "", &[]);
@@ -239,13 +272,21 @@ service Notes {
     assert_eq!(b1.trim(), "[]");
     assert!(h1.to_lowercase().contains("x-aether-cache: miss"), "{}", h1);
     assert!(h1.to_lowercase().contains("x-ratelimit-limit: 3"), "{}", h1);
-    assert!(h1.to_lowercase().contains("x-ratelimit-remaining: 2"), "{}", h1);
+    assert!(
+        h1.to_lowercase().contains("x-ratelimit-remaining: 2"),
+        "{}",
+        h1
+    );
 
     let (s2, h2, b2) = srv.request("GET", "/api/notes", "", &[]);
     assert_eq!(s2, 200);
     assert_eq!(b2.trim(), "[]");
     assert!(h2.to_lowercase().contains("x-aether-cache: hit"), "{}", h2);
-    assert!(h2.to_lowercase().contains("x-ratelimit-remaining: 1"), "{}", h2);
+    assert!(
+        h2.to_lowercase().contains("x-ratelimit-remaining: 1"),
+        "{}",
+        h2
+    );
 
     // Insert a note -> db.__onChange immediately invalidates cache!
     let (sp, _, bp) = srv.request(
@@ -260,7 +301,11 @@ service Notes {
     assert_eq!(s3, 200);
     assert!(h3.to_lowercase().contains("x-aether-cache: miss"), "{}", h3);
     assert!(b3.contains("fresh after write"), "{}", b3);
-    assert!(h3.to_lowercase().contains("x-ratelimit-remaining: 0"), "{}", h3);
+    assert!(
+        h3.to_lowercase().contains("x-ratelimit-remaining: 0"),
+        "{}",
+        h3
+    );
 
     // 4th GET within 60s hits @rate_limit 3 -> 429 Too Many Requests!
     let (s4, h4, b4) = srv.request("GET", "/api/notes", "", &[]);
@@ -327,12 +372,30 @@ fn v081_tree_shaking_dedup_views_minify_gzip_and_etag_304() {
     let web_min = fs::read_to_string(dir_min.join("web/app.js")).unwrap();
     let css_min = fs::read_to_string(dir_min.join("web/styles.css")).unwrap();
     let srv_min = fs::read_to_string(dir_min.join("server/server.mjs")).unwrap();
-    assert!(web_min.len() < web_raw.len(), "minified web JS should be smaller");
-    assert!(css_min.len() < css_raw.len() * 9 / 10, "minified CSS should shrink >= 10% (raw={}, min={})", css_raw.len(), css_min.len());
-    assert!(srv_min.len() < srv_raw.len(), "minified server JS should be smaller");
+    assert!(
+        web_min.len() < web_raw.len(),
+        "minified web JS should be smaller"
+    );
+    assert!(
+        css_min.len() < css_raw.len() * 9 / 10,
+        "minified CSS should shrink >= 10% (raw={}, min={})",
+        css_raw.len(),
+        css_min.len()
+    );
+    assert!(
+        srv_min.len() < srv_raw.len(),
+        "minified server JS should be smaller"
+    );
 
-    for path in [dir_min.join("web/app.js"), dir_min.join("server/server.mjs")] {
-        let chk = Command::new("node").arg("--check").arg(&path).output().unwrap();
+    for path in [
+        dir_min.join("web/app.js"),
+        dir_min.join("server/server.mjs"),
+    ] {
+        let chk = Command::new("node")
+            .arg("--check")
+            .arg(&path)
+            .output()
+            .unwrap();
         assert!(
             chk.status.success(),
             "node --check failed on minified {:?}: {}",
@@ -350,7 +413,11 @@ fn v081_tree_shaking_dedup_views_minify_gzip_and_etag_304() {
         &[("Accept-Encoding", "gzip")],
     );
     assert_eq!(s_oa, 200);
-    assert!(h_oa.to_lowercase().contains("content-encoding: gzip"), "{}", h_oa);
+    assert!(
+        h_oa.to_lowercase().contains("content-encoding: gzip"),
+        "{}",
+        h_oa
+    );
     let etag = h_oa
         .lines()
         .find(|l| l.to_lowercase().starts_with("etag:"))
@@ -367,7 +434,11 @@ fn v081_tree_shaking_dedup_views_minify_gzip_and_etag_304() {
 
     let (s_js, h_js, _) = srv.request("GET", "/app.js", "", &[("Accept-Encoding", "gzip")]);
     assert_eq!(s_js, 200);
-    assert!(h_js.to_lowercase().contains("content-encoding: gzip"), "{}", h_js);
+    assert!(
+        h_js.to_lowercase().contains("content-encoding: gzip"),
+        "{}",
+        h_js
+    );
     let js_etag = h_js
         .lines()
         .find(|l| l.to_lowercase().starts_with("etag:"))
@@ -406,7 +477,13 @@ fn v09_context_cli_and_mcp_tool() {
     let parsed = parse_json(&js).expect("valid context json");
     assert_eq!(parsed.get("ok").and_then(|v| v.as_bool()), Some(true));
     assert_eq!(parsed.get("error_count").and_then(|v| v.as_i64()), Some(0));
-    assert!(parsed.get("http_routes").and_then(|v| v.as_i64()).unwrap_or(0) >= 3);
+    assert!(
+        parsed
+            .get("http_routes")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            >= 3
+    );
     assert!(parsed.get("tests").and_then(|v| v.as_i64()).unwrap_or(0) >= 1);
 
     // 3. MCP server exposes 10 tools including `aether_context`, and invokes it cleanly
@@ -419,7 +496,11 @@ fn v09_context_cli_and_mcp_tool() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .expect("tools array");
-    assert!(tools.len() >= 10, "expected >= 10 MCP tools, got {}", tools.len());
+    assert!(
+        tools.len() >= 10,
+        "expected >= 10 MCP tools, got {}",
+        tools.len()
+    );
     assert!(
         tools
             .iter()
@@ -431,7 +512,9 @@ fn v09_context_cli_and_mcp_tool() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_context","arguments":{"file":"apps/shop.ae"}}}"#,
     )
     .unwrap();
-    let call_raw = mcp.handle_message(&call_req).expect("aether_context response");
+    let call_raw = mcp
+        .handle_message(&call_req)
+        .expect("aether_context response");
     assert!(call_raw.contains("GET /api/products"), "{}", call_raw);
     assert!(call_raw.contains("@ref(Product,cascade)"), "{}", call_raw);
 }
@@ -486,10 +569,18 @@ route "/" -> DocsDemo
     let mob = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
 
     // Single-route apps use relative ./styles.css & ./app.js for static subpath hosting (GitHub Pages)
-    assert!(html.contains("./styles.css") && html.contains("./app.js"), "{}", html);
+    assert!(
+        html.contains("./styles.css") && html.contains("./app.js"),
+        "{}",
+        html
+    );
     assert!(web_js.contains("__ae_hlCode") && web_js.contains("ae-codeblock"));
     assert!(css.contains("ae-page-docs") && css.contains("ae-tok-kw"));
     assert!(mob.contains("styles.codeBlock") && mob.contains("ui.copy"));
+    assert!(mob.contains("require(\"expo-clipboard\")"));
+    assert!(mob.contains("await clipboard?.setStringAsync"));
+    let pkg = fs::read_to_string(dir.join("mobile/package.json")).unwrap();
+    assert!(pkg.contains("\"expo-clipboard\""));
 
     let chk = Command::new("node")
         .arg("--check")
