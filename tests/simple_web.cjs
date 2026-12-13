@@ -13,7 +13,7 @@ const { JSDOM } = require("jsdom");
 
 const compiler = process.env.ORKALIO_BIN || path.resolve("target/release/orkalio");
 
-async function start(cwd, env = {}) {
+async function start(cwd, env = {}, expectedDriver = env.AETHER_DB_DRIVER || "sqlite") {
   const child = spawn(process.execPath, ["dist/server/server.mjs"], {
     // Loopback only: another local program may hold the same port number on 127.0.0.1.
     cwd, env: { PORT: "0", ORKALIO_HOST: "127.0.0.1", AETHER_DB_PATH: path.join(cwd, "app.db"), ...env },
@@ -24,7 +24,7 @@ async function start(cwd, env = {}) {
     for await (const line of createInterface({ input: child.stdout })) {
       const base = line.match(/http:\/\/localhost:\d+/)?.[0]?.replace("localhost", "127.0.0.1");
       if (!base) continue;
-      assert.ok(line.includes("db=" + (env.AETHER_DB_DRIVER || "sqlite")), line);
+      assert.ok(line.includes("db=" + expectedDriver), line);
       return {
         base,
         async stop() {
@@ -94,7 +94,7 @@ route "/items/new" -> Form
   for (const target of ["all", "edge"]) {
     execFileSync(compiler, ["build", "app.oki", "--strict", "--minify", "--target", target], {cwd});
   }
-  server = await start(cwd);
+  server = await start(cwd, {}, "none");
   const {default: edge} = await import(pathToFileURL(path.join(cwd, "dist/edge/worker.mjs")));
   for (const request of [req => fetch(req), req => edge.fetch(req)]) {
     const check = async (endpoint, status, value, init) => {
@@ -183,7 +183,7 @@ service Calls {
     execFileSync(compiler, ["build", "app.oki", "--strict", "--minify", "--target", target], {cwd});
   }
   const {default: edge} = await import(pathToFileURL(path.join(cwd, "dist/edge/worker.mjs")));
-  server = await start(cwd);
+  server = await start(cwd, {}, "none");
   const post = (endpoint, data, headers = {}) => new Request(server.base + endpoint, {
     method: "POST", headers: {"Content-Type": "application/json", ...headers}, body: JSON.stringify(data),
   });
