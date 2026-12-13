@@ -94,7 +94,7 @@ route "/items/new" -> Form
   for (const target of ["all", "edge"]) {
     execFileSync(compiler, ["build", "app.oki", "--strict", "--minify", "--target", target], {cwd});
   }
-  server = await start(cwd, {}, "none");
+  server = await start(cwd);
   const {default: edge} = await import(pathToFileURL(path.join(cwd, "dist/edge/worker.mjs")));
   for (const request of [req => fetch(req), req => edge.fetch(req)]) {
     const check = async (endpoint, status, value, init) => {
