@@ -10,7 +10,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/extension"
-cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/snippets.json" "$EXT_DIR/orkalio.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$STAGE/extension/"
+cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/binary.js" "$EXT_DIR/snippets.json" "$EXT_DIR/orkalio.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$STAGE/extension/"
 
 cat > "$STAGE/[Content_Types].xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>

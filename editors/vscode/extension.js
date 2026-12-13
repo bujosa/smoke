@@ -1,19 +1,24 @@
-// Zero-dependency VS Code LSP client for `aether lsp` (no npm install required).
+// Zero-dependency VS Code / Cursor LSP client for `orkalio lsp` (no npm install required).
 const vscode = require("vscode");
-const { spawn } = require("child_process");
+const { spawn } = require("node:child_process");
+const { resolveBinaryPath } = require("./binary");
 
-class AetherLspClient {
-  constructor(binaryPath, workspaceRoot, diagCollection) {
+class OrkalioLspClient {
+  constructor(binaryPath, workspaceRoot, diagCollection, onStateChange) {
     this.binaryPath = binaryPath;
     this.workspaceRoot = workspaceRoot;
     this.diagCollection = diagCollection;
+    this.onStateChange = onStateChange || (() => {});
     this.nextId = 1;
     this.pending = new Map();
     this.buf = Buffer.alloc(0);
     this.proc = null;
+    this.stopping = false;
   }
 
   start() {
+    this.stopping = false;
+    this.onStateChange("starting", this.binaryPath);
     this.proc = spawn(this.binaryPath, ["lsp"], {
       cwd: this.workspaceRoot || undefined,
       stdio: ["pipe", "pipe", "ignore"],
@@ -24,14 +29,18 @@ class AetherLspClient {
       this.proc = null;
       for (const { resolve } of this.pending.values()) resolve(null);
       this.pending.clear();
+      this.onStateChange("error", `${this.binaryPath}: ${err.message}`);
       vscode.window.showErrorMessage(
-        `Orkalio LSP failed to start ('${this.binaryPath}'): ${err.message}. Set 'orkalio.binaryPath' in Settings.`
+        `Orkalio LSP failed to start ('${this.binaryPath}'): ${err.message}. Install 'orkalio' or set 'orkalio.binaryPath' in Settings.`
       );
     });
-    this.proc.on("exit", () => {
+    this.proc.on("exit", (code) => {
       this.proc = null;
       for (const { resolve } of this.pending.values()) resolve(null);
       this.pending.clear();
+      if (!this.stopping) {
+        this.onStateChange("error", `LSP exited with code ${code ?? "unknown"}`);
+      }
     });
 
     return this.request("initialize", {
@@ -39,11 +48,16 @@ class AetherLspClient {
       rootUri: this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot).toString() : null,
       capabilities: {},
     }).then((res) => {
-      if (res) this.notify("initialized", {});
+      if (res) {
+        this.notify("initialized", {});
+        this.onStateChange("ready", this.binaryPath);
+      }
+      return res;
     });
   }
 
   stop() {
+    this.stopping = true;
     if (!this.proc) return;
     try {
       this.notify("exit", {});
@@ -127,7 +141,7 @@ class AetherLspClient {
             : vscode.DiagnosticSeverity.Error;
         const vd = new vscode.Diagnostic(range, d.message, sev);
         vd.code = d.code;
-        vd.source = d.source || "aether";
+        vd.source = d.source || "orkalio";
         return vd;
       });
       this.diagCollection.set(uri, diags);
@@ -136,41 +150,92 @@ class AetherLspClient {
 }
 
 let client = null;
+let activated = false;
 
 async function activate(context) {
   if (!vscode.workspace.isTrusted) {
-    context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => activate(context)));
+    context.subscriptions.push(
+      vscode.workspace.onDidGrantWorkspaceTrust(() => {
+        if (!activated) activate(context);
+      })
+    );
     return;
   }
-  const cfg = vscode.workspace.getConfiguration("orkalio");
-  const toco = vscode.workspace.getConfiguration("toco").inspect("binaryPath");
-  const legacy = vscode.workspace.getConfiguration("aether").inspect("binaryPath");
-  const binaryPath = cfg.inspect("binaryPath")?.globalValue ||
-    toco?.globalValue || legacy?.globalValue || cfg.get("binaryPath", "orkalio");
-  require("./commands").registerCommands(vscode, context, binaryPath);
+  if (activated) return;
+  activated = true;
+
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || null;
-  const diagCollection = vscode.languages.createDiagnosticCollection("aether");
+  let currentBinary = resolveBinaryPath(vscode, root);
+
+  const diagCollection = vscode.languages.createDiagnosticCollection("orkalio");
   context.subscriptions.push(diagCollection);
 
-  client = new AetherLspClient(binaryPath, root, diagCollection);
-  await client.start();
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusBar.command = "orkalio.menu";
+  statusBar.text = "$(sync~spin) Orkalio";
+  statusBar.tooltip = "Starting Orkalio language server…";
+  statusBar.show();
+  context.subscriptions.push(statusBar);
 
-  for (const doc of vscode.workspace.textDocuments) {
-    if (doc.languageId === "aether") {
-      client.notify("textDocument/didOpen", {
-        textDocument: {
-          uri: doc.uri.toString(),
-          languageId: "aether",
-          version: doc.version,
-          text: doc.getText(),
-        },
-      });
+  function updateStatus(state, detail) {
+    if (state === "starting") {
+      statusBar.text = "$(sync~spin) Orkalio";
+      statusBar.tooltip = `Starting Orkalio LSP (${detail}) — Click for quick actions`;
+    } else if (state === "ready") {
+      statusBar.text = "$(check) Orkalio";
+      statusBar.tooltip = `Orkalio LSP active (${detail}) — Click for quick actions`;
+    } else {
+      statusBar.text = "$(warning) Orkalio LSP";
+      statusBar.tooltip = `Orkalio LSP offline (${detail}) — Click for quick actions or Restart LSP`;
     }
   }
 
-  context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument((doc) => {
+  function syncOpenDocuments() {
+    if (!client) return;
+    for (const doc of vscode.workspace.textDocuments) {
       if (doc.languageId === "aether") {
+        client.notify("textDocument/didOpen", {
+          textDocument: {
+            uri: doc.uri.toString(),
+            languageId: "aether",
+            version: doc.version,
+            text: doc.getText(),
+          },
+        });
+      }
+    }
+  }
+
+  async function startLsp() {
+    if (client) {
+      client.stop();
+      client = null;
+    }
+    diagCollection.clear();
+    currentBinary = resolveBinaryPath(vscode, root);
+    client = new OrkalioLspClient(currentBinary, root, diagCollection, updateStatus);
+    await client.start();
+    syncOpenDocuments();
+  }
+
+  require("./commands").registerCommands(vscode, context, () => currentBinary, {
+    restartLsp: startLsp,
+  });
+
+  await startLsp();
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (
+        e.affectsConfiguration("orkalio.binaryPath") ||
+        e.affectsConfiguration("toco.binaryPath") ||
+        e.affectsConfiguration("aether.binaryPath")
+      ) {
+        startLsp();
+      }
+    }),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId === "aether" && client) {
         client.notify("textDocument/didOpen", {
           textDocument: {
             uri: doc.uri.toString(),
@@ -182,7 +247,7 @@ async function activate(context) {
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.languageId === "aether") {
+      if (e.document.languageId === "aether" && client) {
         client.notify("textDocument/didChange", {
           textDocument: { uri: e.document.uri.toString(), version: e.document.version },
           contentChanges: [{ text: e.document.getText() }],
@@ -190,14 +255,16 @@ async function activate(context) {
       }
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc.languageId === "aether") {
+      if (doc.languageId === "aether" && client) {
         client.notify("textDocument/didClose", {
           textDocument: { uri: doc.uri.toString() },
         });
+        diagCollection.delete(doc.uri);
       }
     }),
     vscode.languages.registerHoverProvider("aether", {
       async provideHover(doc, pos) {
+        if (!client) return null;
         const res = await client.request("textDocument/hover", {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -208,6 +275,7 @@ async function activate(context) {
     }),
     vscode.languages.registerDefinitionProvider("aether", {
       async provideDefinition(doc, pos) {
+        if (!client) return null;
         const res = await client.request("textDocument/definition", {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -224,6 +292,7 @@ async function activate(context) {
     }),
     vscode.languages.registerCodeActionsProvider("aether", {
       async provideCodeActions(doc, range) {
+        if (!client) return [];
         const res = await client.request("textDocument/codeAction", {
           textDocument: { uri: doc.uri.toString() },
           range: {
@@ -258,6 +327,7 @@ async function activate(context) {
       "aether",
       {
         async provideCompletionItems(doc, pos) {
+          if (!client) return [];
           const res = await client.request("textDocument/completion", {
             textDocument: { uri: doc.uri.toString() },
             position: { line: pos.line, character: pos.character },
@@ -290,6 +360,7 @@ async function activate(context) {
     ),
     vscode.languages.registerDocumentSymbolProvider("aether", {
       async provideDocumentSymbols(doc) {
+        if (!client) return [];
         const res = await client.request("textDocument/documentSymbol", {
           textDocument: { uri: doc.uri.toString() },
         });
@@ -327,6 +398,7 @@ async function activate(context) {
     }),
     vscode.languages.registerDocumentFormattingEditProvider("aether", {
       async provideDocumentFormattingEdits(doc) {
+        if (!client) return [];
         const res = await client.request("textDocument/formatting", {
           textDocument: { uri: doc.uri.toString() },
           options: { tabSize: 2, insertSpaces: true },
@@ -347,7 +419,11 @@ async function activate(context) {
 }
 
 function deactivate() {
-  if (client) client.stop();
+  activated = false;
+  if (client) {
+    client.stop();
+    client = null;
+  }
 }
 
 module.exports = { activate, deactivate };

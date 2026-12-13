@@ -1,23 +1,48 @@
-# Orkalio for VS Code and Cursor
+# Orkalio for VS Code, Cursor & Antigravity
 
-Open a `.oki`, `.toco` or `.ae` file to get syntax highlighting, live diagnostics, symbol navigation, completion, formatting and quick fixes. The extension uses the compiler's language server and the same templates as the terminal.
+Zero-dependency language support and native LSP client for **Orkalio** (`.oki`, `.toco`, `.ae`).
 
-## Start here
+Open any `.oki`, `.toco`, or `.ae` file to get:
+- **Live LSP diagnostics & quick fixes** powered directly by `orkalio lsp`
+- **Hover types, go-to-definition, autocompletion, document outline & formatting**
+- **Editor toolbar buttons** (`Run Current File`, `Run Tests`, `Verify Project`)
+- **Status Bar menu** (`$(check) Orkalio`) with quick actions and live LSP health
+- **Rich TextMate syntax highlighting & snippets** (`model`, `get`, `view`, `fn`, `test`, `spawn`, `canvas`, `field`, `shader`, `particles`, `landscape`, `theme`, `simple`)
+- **Automatic compiler discovery** on `PATH`, `~/.local/bin/orkalio`, `/opt/homebrew/bin/orkalio`, `/usr/local/bin/orkalio`, and `~/.cargo/bin/orkalio` (works seamlessly even when launching VS Code or Cursor from Dock/Spotlight)
 
-1. Install the VSIX with **Extensions → Install from VSIX**.
-2. Put the development build of `orkalio` on your PATH or set **Orkalio › Binary Path** to its absolute path. If you build from source, use `cargo build --release --bin orkalio` and select `target/release/orkalio`.
-3. In a trusted window open the command palette and choose **Orkalio: New Project**. Pick the starter, parent folder and a name. Orkalio opens the new folder in a separate window.
+## Install
 
-## Start a routine
+### From VSIX
+```bash
+code --install-extension orkalio-vscode-1.5.0.vsix --force
+# Cursor
+cursor --install-extension orkalio-vscode-1.5.0.vsix --force
+# Antigravity
+agy --install-extension orkalio-vscode-1.5.0.vsix --force
+```
 
-Choose the **routines** starter, then run **Orkalio: Verify Project**. Type `spawn` inside a test to insert a typed channel and a sender. Use `parallel.select` to receive one message from several channels. Functions using these operations declare `server.tasks`.
+Or in the editor: **Extensions → `...` → Install from VSIX…**
 
-## Draw an animation
+### Compiler binary
+Make sure `orkalio` is installed in `~/.local/bin/orkalio` (or on `PATH`), or configure **Settings → Orkalio › Binary Path** (`orkalio.binaryPath`).
 
-Choose the **animation** starter. Run **Orkalio: Verify Project** and open `dist/html/index.html`. Type `canvas` inside a view to insert a drawing surface. Inside it, use `field` for a color formula, `shader` for a preset or `particles` for a particle layer. Complete `math.` or `physics.` to see function signatures. Type `orkalio help video` in the terminal for MP4 export requirements.
+## Commands
 
-## Edit an app
+Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) or click **`Orkalio`** in the status bar:
 
-Open the project root as your workspace. **Orkalio: Generate Module** previews a model, service, view or CRUD module. Review the proposed file and import in the Output panel, then use **Create module** to apply them. Generated HTTP routes are public examples for local use. **Orkalio: Verify Project** checks the project and runs its tests, then builds the app if both steps pass.
+| Command | Description |
+| --- | --- |
+| **Orkalio: Run Current File** | Runs the active `.oki`/`.toco`/`.ae` file in the integrated terminal |
+| **Orkalio: Start Dev Server** | Launches `orkalio dev` with live reload |
+| **Orkalio: Run Tests** | Runs inline tests in the active file or workspace |
+| **Orkalio: Verify Project** | Runs `check` + `test` + `build` on the project |
+| **Orkalio: Auto-Fix Current File** | Applies deterministic compiler fixes (`orkalio fix`) |
+| **Orkalio: Generate Module** | Previews and creates a `model`, `service`, `view`, or `crud` module |
+| **Orkalio: New Project** | Scaffolds a project from the 13 built-in starters |
+| **Orkalio: Check Runtimes (Doctor)** | Checks Node, Bun, and SQLite availability |
+| **Orkalio: Restart Language Server** | Restarts `orkalio lsp` without reloading the editor |
 
-Type `model`, `get`, `view`, `fn` or `test` to insert a snippet. The editor keeps the existing `aether` language ID for settings compatibility. An existing user setting for `toco.binaryPath` or `aether.binaryPath` is honored when the new setting is unset.
+## Packaging from source (0 npm dependencies)
+```bash
+bash scripts/pack-vsix.sh
+```

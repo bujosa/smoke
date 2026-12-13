@@ -74,6 +74,7 @@ jobs:
           node --check dist-shop-edge/edge/worker.mjs
           ! grep -q "node:" dist-shop-edge/edge/worker.mjs
           bash scripts/pack-vsix.sh /tmp/aether-ci.vsix
+          node --check editors/vscode/binary.js
           node --check editors/vscode/extension.js
           node --check editors/vscode/commands.js
           node --test tests/editor_commands.cjs

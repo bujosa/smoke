@@ -1,17 +1,39 @@
 {
   "name": "aether-lang",
   "displayName": "Orkalio · Full-stack language",
-  "description": "Create, edit and verify Orkalio projects. Syntax highlighting, snippets and diagnostics for .oki, .toco and .ae.",
+  "description": "Create, run, test, and verify Orkalio projects. Zero-dependency LSP diagnostics, completion, formatting, quick fixes, snippets, and syntax highlighting for .oki, .toco and .ae.",
   "version": "1.5.0",
   "publisher": "aether-lang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bujosa/orkalio-vscode.git"
+  },
   "engines": {
     "vscode": "^1.80.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "orkalio",
+    "oki",
+    "aether",
+    "toco",
+    "full-stack",
+    "lsp",
+    "ai-agent"
   ],
   "activationEvents": [
-    "onLanguage:aether"
+    "onLanguage:aether",
+    "onCommand:orkalio.newProject",
+    "onCommand:orkalio.doctor",
+    "workspaceContains:**/*.oki",
+    "workspaceContains:**/orkalio.json",
+    "workspaceContains:**/aether.json"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -49,11 +71,11 @@
     "configuration": {
       "title": "Orkalio",
       "properties": {
-        "aether.binaryPath": {
+        "orkalio.binaryPath": {
           "type": "string",
-          "default": "aether",
-          "description": "Path to the `aether` compiler binary.",
-          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
+          "default": "orkalio",
+          "scope": "machine",
+          "description": "Absolute path to the Orkalio compiler. Defaults to 'orkalio' on PATH or ~/.local/bin/orkalio."
         },
         "toco.binaryPath": {
           "type": "string",
@@ -62,11 +84,11 @@
           "description": "Path to the Toco compiler. The default uses toco on PATH.",
           "deprecationMessage": "For the new compiler set orkalio.binaryPath."
         },
-        "orkalio.binaryPath": {
+        "aether.binaryPath": {
           "type": "string",
-          "default": "orkalio",
-          "scope": "machine",
-          "description": "Absolute path to the Orkalio compiler. Defaults to orkalio on PATH."
+          "default": "aether",
+          "description": "Path to the `aether` compiler binary.",
+          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
         }
       }
     },
@@ -93,9 +115,81 @@
         "command": "orkalio.verify",
         "category": "Orkalio",
         "title": "Verify Project",
+        "icon": "$(check-all)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.runFile",
+        "category": "Orkalio",
+        "title": "Run Current File",
+        "icon": "$(play)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.devServer",
+        "category": "Orkalio",
+        "title": "Start Dev Server",
+        "icon": "$(radio-tower)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.runTests",
+        "category": "Orkalio",
+        "title": "Run Tests",
+        "icon": "$(beaker)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.fixFile",
+        "category": "Orkalio",
+        "title": "Auto-Fix Current File",
+        "icon": "$(wrench)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.doctor",
+        "category": "Orkalio",
+        "title": "Check Runtimes (Doctor)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.restartLsp",
+        "category": "Orkalio",
+        "title": "Restart Language Server",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.showOutput",
+        "category": "Orkalio",
+        "title": "Show Output",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "orkalio.menu",
+        "category": "Orkalio",
+        "title": "Quick Actions",
         "enablement": "isWorkspaceTrusted"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "orkalio.runFile",
+          "when": "resourceLangId == aether && isWorkspaceTrusted",
+          "group": "navigation@1"
+        },
+        {
+          "command": "orkalio.runTests",
+          "when": "resourceLangId == aether && isWorkspaceTrusted",
+          "group": "navigation@2"
+        },
+        {
+          "command": "orkalio.verify",
+          "when": "resourceLangId == aether && isWorkspaceTrusted",
+          "group": "navigation@3"
+        }
+      ]
+    }
   },
   "icon": "orkalio.png",
   "capabilities": {
