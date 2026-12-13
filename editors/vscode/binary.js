@@ -1,4 +1,5 @@
-// Zero-dependency compiler path resolver for Orkalio (handles GUI launches on macOS/Linux/Windows).
+// Zero-dependency compiler path & runtime environment resolver for Orkalio
+// (handles GUI launches on macOS/Linux/Windows where PATH omits ~/.local/bin, ~/.bun/bin, nvm, homebrew).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -32,6 +33,76 @@ function findInDirs(name, dirs, platform, existsFn) {
     }
   }
   return null;
+}
+
+function findNvmNodeBins(homeDir) {
+  try {
+    const versionsDir = path.join(homeDir, ".nvm", "versions", "node");
+    const entries = fs.readdirSync(versionsDir);
+    return entries
+      .filter((name) => /^v\d+/.test(name))
+      .sort((a, b) => {
+        const pa = a.slice(1).split(".").map(Number);
+        const pb = b.slice(1).split(".").map(Number);
+        for (let i = 0; i < 3; i++) {
+          if ((pb[i] || 0) !== (pa[i] || 0)) return (pb[i] || 0) - (pa[i] || 0);
+        }
+        return 0;
+      })
+      .map((ver) => path.join(versionsDir, ver, "bin"));
+  } catch (_) {
+    return [];
+  }
+}
+
+function buildCompilerEnv(baseEnv = process.env, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const homeDir = opts.homeDir || os.homedir();
+  const dirExists =
+    opts.dirExists ||
+    ((p) => {
+      try {
+        return fs.statSync(p).isDirectory();
+      } catch (_) {
+        return false;
+      }
+    });
+
+  const pathKey =
+    Object.keys(baseEnv).find((k) => k.toLowerCase() === "path") || "PATH";
+  const existing = (baseEnv[pathKey] || "").split(path.delimiter).filter(Boolean);
+  const seen = new Set(existing);
+
+  const extraDirs =
+    platform === "win32"
+      ? [
+          path.join(homeDir, ".local", "bin"),
+          path.join(homeDir, ".bun", "bin"),
+          path.join(homeDir, ".cargo", "bin"),
+        ]
+      : [
+          path.join(homeDir, ".local", "bin"),
+          path.join(homeDir, ".bun", "bin"),
+          path.join(homeDir, ".volta", "bin"),
+          path.join(homeDir, ".asdf", "shims"),
+          path.join(homeDir, ".cargo", "bin"),
+          "/opt/homebrew/bin",
+          "/usr/local/bin",
+          ...findNvmNodeBins(homeDir),
+        ];
+
+  const merged = [...existing];
+  for (const dir of extraDirs) {
+    if (dir && !seen.has(dir) && dirExists(dir)) {
+      seen.add(dir);
+      merged.push(dir);
+    }
+  }
+
+  return {
+    ...baseEnv,
+    [pathKey]: merged.join(path.delimiter),
+  };
 }
 
 function getConfiguredBinary(vscode) {
@@ -99,4 +170,4 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
   return findInDirs(configured, fallbackDirs, platform, existsFn) || configured;
 }
 
-module.exports = { resolveBinaryPath, getConfiguredBinary };
+module.exports = { resolveBinaryPath, getConfiguredBinary, buildCompilerEnv };

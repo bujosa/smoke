@@ -25,6 +25,9 @@ pub struct LspServer {
     brand: crate::brand::Brand,
     workspace_root: Option<PathBuf>,
     overlays: HashMap<PathBuf, String>,
+    /// Map canonical filesystem paths back to the exact client URI opened by the editor
+    /// (prevents macOS `/var` -> `/private/var` or symlinked-workspace diagnostic mismatches).
+    uri_aliases: HashMap<PathBuf, String>,
     /// Per-entry set of URIs that have had diagnostics published, so analyzing one
     /// entry never wipes diagnostics owned by an unrelated entry in the same workspace.
     published_uris: HashMap<PathBuf, HashSet<String>>,
@@ -49,6 +52,7 @@ impl LspServer {
             brand: crate::brand::Brand::default(),
             workspace_root: None,
             overlays: HashMap::new(),
+            uri_aliases: HashMap::new(),
             published_uris: HashMap::new(),
             last_entry: None,
             last_files: None,
@@ -132,6 +136,7 @@ impl LspServer {
                     ) {
                         if let Some(path) = uri_to_path(uri) {
                             let canon = fs::canonicalize(&path).unwrap_or(path);
+                            self.uri_aliases.insert(canon.clone(), uri.to_string());
                             self.overlays.insert(canon.clone(), text.to_string());
                             return (self.reanalyze_and_publish(&canon), false);
                         }
@@ -156,6 +161,7 @@ impl LspServer {
                     {
                         if let Some(path) = uri_to_path(uri) {
                             let canon = fs::canonicalize(&path).unwrap_or(path);
+                            self.uri_aliases.insert(canon.clone(), uri.to_string());
                             self.overlays.insert(canon.clone(), last_text.to_string());
                             return (self.reanalyze_and_publish(&canon), false);
                         }
@@ -171,6 +177,7 @@ impl LspServer {
                 {
                     if let Some(path) = uri_to_path(uri) {
                         let canon = fs::canonicalize(&path).unwrap_or(path);
+                        self.uri_aliases.insert(canon.clone(), uri.to_string());
                         if let Some(text) =
                             params.and_then(|p| p.get("text")).and_then(|v| v.as_str())
                         {
@@ -193,7 +200,8 @@ impl LspServer {
                         if canon.exists() {
                             return (self.reanalyze_and_publish(&canon), false);
                         }
-                        let closed_uri = path_to_uri(&canon);
+                        let closed_uri = self.uri_for_path(&canon);
+                        self.uri_aliases.remove(&canon);
                         for uris in self.published_uris.values_mut() {
                             uris.remove(&closed_uri);
                             uris.remove(uri);
@@ -247,6 +255,13 @@ impl LspServer {
         }
     }
 
+    fn uri_for_path(&self, path: &Path) -> String {
+        self.uri_aliases
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path_to_uri(path))
+    }
+
     fn ensure_analyzed_for(&mut self, file_path: &Path) {
         if let Some(files) = &self.last_files {
             if files
@@ -294,7 +309,7 @@ impl LspServer {
         // Ensure every file in this entry's FileMap gets a publishDiagnostics notification
         for fe in &out.files.entries {
             if let Some(abs) = &fe.abs_path {
-                let u = path_to_uri(abs);
+                let u = self.uri_for_path(abs);
                 current_uris.insert(u.clone());
                 by_uri.entry(u).or_default();
             }
@@ -311,7 +326,7 @@ impl LspServer {
             let uri = fe
                 .abs_path
                 .as_ref()
-                .map(|p| path_to_uri(p))
+                .map(|p| self.uri_for_path(p))
                 .unwrap_or_else(|| path_to_uri(Path::new(&fe.file.name)));
             current_uris.insert(uri.clone());
             let (sl, sc) = fe.file.utf16_line_col(local.start);
@@ -401,7 +416,7 @@ impl LspServer {
             .location
             .abs_path
             .as_ref()
-            .map(|p| path_to_uri(p))
+            .map(|p| self.uri_for_path(p))
             .unwrap_or_else(|| path_to_uri(Path::new(&sym.location.file_name)));
         Json::obj(vec![
             ("uri", Json::s(uri)),

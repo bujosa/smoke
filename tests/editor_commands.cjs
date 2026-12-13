@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { registerCommands } = require("../editors/vscode/commands");
-const { resolveBinaryPath } = require("../editors/vscode/binary");
+const { resolveBinaryPath, buildCompilerEnv } = require("../editors/vscode/binary");
 
 const binary = path.resolve(process.env.CARGO_TARGET_DIR || "target", "release", "orkalio");
 const uri = (fsPath) => ({ fsPath, toString: () => fsPath });
@@ -196,4 +196,19 @@ test("resolveBinaryPath finds ~/.local/bin/orkalio when GUI PATH omits it", () =
     existsSync: () => false,
   });
   assert.equal(customResolved, "/Users/tester/custom/orkalio");
+
+  const enriched = buildCompilerEnv(
+    { PATH: "/usr/bin:/bin" },
+    {
+      platform: "darwin",
+      homeDir: "/Users/tester",
+      dirExists: (p) =>
+        p === "/Users/tester/.local/bin" ||
+        p === "/Users/tester/.bun/bin" ||
+        p === "/opt/homebrew/bin",
+    }
+  );
+  assert.ok(enriched.PATH.includes("/Users/tester/.local/bin"));
+  assert.ok(enriched.PATH.includes("/Users/tester/.bun/bin"));
+  assert.ok(enriched.PATH.includes("/opt/homebrew/bin"));
 });

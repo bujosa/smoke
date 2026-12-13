@@ -1,7 +1,25 @@
 // Zero-dependency VS Code / Cursor LSP client for `orkalio lsp` (no npm install required).
 const vscode = require("vscode");
+const fs = require("node:fs");
 const { spawn } = require("node:child_process");
-const { resolveBinaryPath } = require("./binary");
+const { resolveBinaryPath, buildCompilerEnv } = require("./binary");
+
+function normalizeUriForOpenDocs(uriStr) {
+  const parsed = vscode.Uri.parse(uriStr);
+  try {
+    const targetReal = fs.realpathSync(parsed.fsPath);
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.uri && doc.uri.fsPath) {
+        try {
+          if (fs.realpathSync(doc.uri.fsPath) === targetReal) {
+            return doc.uri;
+          }
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  return parsed;
+}
 
 class OrkalioLspClient {
   constructor(binaryPath, workspaceRoot, diagCollection, onStateChange) {
@@ -21,6 +39,7 @@ class OrkalioLspClient {
     this.onStateChange("starting", this.binaryPath);
     this.proc = spawn(this.binaryPath, ["lsp"], {
       cwd: this.workspaceRoot || undefined,
+      env: buildCompilerEnv(),
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.proc.stdout.on("data", (chunk) => this.onData(chunk));
@@ -127,7 +146,7 @@ class OrkalioLspClient {
       return;
     }
     if (msg.method === "textDocument/publishDiagnostics" && msg.params) {
-      const uri = vscode.Uri.parse(msg.params.uri);
+      const uri = normalizeUriForOpenDocs(msg.params.uri);
       const diags = (msg.params.diagnostics || []).map((d) => {
         const range = new vscode.Range(
           d.range.start.line,
@@ -307,7 +326,7 @@ async function activate(context) {
           action.isPreferred = Boolean(a.isPreferred);
           const edit = new vscode.WorkspaceEdit();
           for (const [uriStr, edits] of Object.entries(a.edit?.changes || {})) {
-            const targetUri = vscode.Uri.parse(uriStr);
+            const targetUri = normalizeUriForOpenDocs(uriStr);
             for (const te of edits) {
               const r = new vscode.Range(
                 te.range.start.line,

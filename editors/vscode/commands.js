@@ -1,5 +1,6 @@
 const execFile = require("node:util").promisify(require("node:child_process").execFile);
 const path = require("node:path");
+const { buildCompilerEnv } = require("./binary");
 
 function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
   const output = vscode.window.createOutputChannel("Orkalio");
@@ -17,6 +18,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     try {
       const { stdout } = await execFile(getBinary(), [...args, "--json"], {
         cwd,
+        env: buildCompilerEnv(),
         maxBuffer: 4 * 1024 * 1024,
         timeout: 90000,
       });
