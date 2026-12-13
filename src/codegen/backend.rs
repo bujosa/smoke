@@ -1543,8 +1543,103 @@ pub(super) const HTTP_RUNTIME_JS: &str = concat!(
     include_str!("http_contract.js")
 );
 
+fn json_expr_for_type(
+    ty: &TypeExpr,
+    val: &str,
+    models: &std::collections::HashSet<&str>,
+) -> String {
+    match ty.name.as_str() {
+        "String" => format!("JSON.stringify({val} ?? \"\")"),
+        "Int" | "Float" => format!("(Number.isFinite({val}) ? String({val}) : \"null\")"),
+        "Bool" => format!("({val} ? \"true\" : \"false\")"),
+        "Option" => {
+            let inner = ty
+                .args
+                .first()
+                .map(|t| json_expr_for_type(t, "(__ov)", models))
+                .unwrap_or_else(|| "JSON.stringify(__ae_restJson(__ov))".to_string());
+            format!(
+                "(({val} == null || {val}._tag === \"None\") ? \"null\" : ((__ov) => {inner})({val}._tag === \"Some\" ? {val}.value : {val}))"
+            )
+        }
+        "List" => {
+            if let Some(elem) = ty.args.first() {
+                let item_fn = json_serializer_fn(elem, models);
+                format!("__ae_json_list({val}, {item_fn})")
+            } else {
+                format!("JSON.stringify(__ae_restJson({val}))")
+            }
+        }
+        name if models.contains(name) => format!("__ae_json_{name}({val})"),
+        _ => format!("JSON.stringify(__ae_restJson({val}))"),
+    }
+}
+
+fn json_serializer_fn(ty: &TypeExpr, models: &std::collections::HashSet<&str>) -> String {
+    match ty.name.as_str() {
+        "String" => "(v) => JSON.stringify(v ?? \"\")".to_string(),
+        "Int" | "Float" => "(v) => Number.isFinite(v) ? String(v) : \"null\"".to_string(),
+        "Bool" => "(v) => v ? \"true\" : \"false\"".to_string(),
+        "List" => {
+            if let Some(elem) = ty.args.first() {
+                let elem_fn = json_serializer_fn(elem, models);
+                format!("(v) => __ae_json_list(v, {elem_fn})")
+            } else {
+                "(v) => JSON.stringify(__ae_restJson(v))".to_string()
+            }
+        }
+        name if models.contains(name) => format!("__ae_json_{name}"),
+        _ => "(v) => JSON.stringify(__ae_restJson(v))".to_string(),
+    }
+}
+
+fn emit_compiled_json_serializers(program: &Program) -> (String, std::collections::HashSet<&str>) {
+    let mut model_names = std::collections::HashSet::new();
+    let mut models = Vec::new();
+    for item in &program.items {
+        if let Item::Model(m) = item {
+            model_names.insert(m.name.as_str());
+            models.push(m);
+        }
+    }
+    let has_http = program.items.iter().any(|item| match item {
+        Item::Service(s) => s.methods.iter().any(|m| m.http_route.is_some()),
+        _ => false,
+    });
+    if !has_http || models.is_empty() {
+        return (String::new(), model_names);
+    }
+    let mut out = String::new();
+    for m in models {
+        out.push_str(&format!(
+            "function __ae_json_{}(o) {{\n  if (!o || typeof o !== \"object\") return JSON.stringify(o);\n  return ",
+            m.name
+        ));
+        if m.fields.is_empty() {
+            out.push_str("\"{}\";\n}\n");
+            continue;
+        }
+        let mut parts = Vec::with_capacity(m.fields.len());
+        for (i, f) in m.fields.iter().enumerate() {
+            let prefix = if i == 0 {
+                format!("{{\"{}\":", f.name)
+            } else {
+                format!(",\"{}\":", f.name)
+            };
+            let access = format!("o.{}", f.name);
+            let val_js = json_expr_for_type(&f.ty, &access, &model_names);
+            parts.push(format!("{} + {}", escape_str(&prefix), val_js));
+        }
+        out.push_str(&parts.join(" + "));
+        out.push_str(" + \"}\";\n}\n");
+    }
+    (out, model_names)
+}
+
 pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::new();
+    let (serializers_js, model_names) = emit_compiled_json_serializers(program);
+    out.push_str(&serializers_js);
     out.push_str("const __aetherHttpRoutes = [\n");
     for item in &program.items {
         let Item::Service(s) = item else { continue };
@@ -1650,8 +1745,29 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 "null"
             };
             let uses_query = arg_exprs.iter().any(|e| e.contains("url.searchParams"));
+            let unwrapped_ret = m.return_type.as_ref().and_then(|t| {
+                if t.name == "Result" || t.name == "Option" {
+                    t.args.first()
+                } else {
+                    Some(t)
+                }
+            });
+            let serialize_js = match unwrapped_ret {
+                Some(t)
+                    if matches!(t.name.as_str(), "String" | "Int" | "Float" | "Bool")
+                        || model_names.contains(t.name.as_str())
+                        || (t.name == "List"
+                            && t.args.first().is_some_and(|e| {
+                                matches!(e.name.as_str(), "String" | "Int" | "Float" | "Bool")
+                                    || model_names.contains(e.name.as_str())
+                            })) =>
+                {
+                    json_serializer_fn(t, &model_names)
+                }
+                _ => "null".to_string(),
+            };
             out.push_str(&format!(
-                "  {{ method: {}, path: {}, service: {}, fnName: {}, auth: {}, returnsResult: {}, returnsOption: {}, rawBodyOnly: {}, usesQuery: {}, rateLimit: {}, cacheTtl: {}, extract: (params, url, rawBody, parsedJson) => [{}] }},\n",
+                "  {{ method: {}, path: {}, service: {}, fnName: {}, auth: {}, returnsResult: {}, returnsOption: {}, rawBodyOnly: {}, usesQuery: {}, rateLimit: {}, cacheTtl: {}, serialize: {}, extract: (params, url, rawBody, parsedJson) => [{}] }},\n",
                 escape_str(&route.method),
                 escape_str(&route.path),
                 escape_str(&s.name),
@@ -1663,6 +1779,7 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 uses_query,
                 m.rate_limit_rpm.map(|(n, _)| n).unwrap_or(0),
                 m.cache_ttl_secs.map(|(n, _)| n).unwrap_or(0),
+                serialize_js,
                 arg_exprs.join(", ")
             ));
         }
@@ -2044,8 +2161,7 @@ function __aeWriteHead(req, res, pathname, reqHrStart, reqId, code, hdrs) {
   return res.writeHead(code, merged);
 }
 
-function sendJson(res, status, payload, extraHeaders = null) {
-  const jsonStr = JSON.stringify(payload);
+function sendRawJson(res, status, jsonStr, extraHeaders = null) {
   const useGzip = jsonStr.length >= 1024 && __aeAcceptsGzip(res.__aeAcceptEnc);
   let body;
   let byteLen;
@@ -2078,6 +2194,10 @@ function sendJson(res, status, payload, extraHeaders = null) {
     res.writeHead(status, headers);
   }
   res.end(body);
+}
+
+function sendJson(res, status, payload, extraHeaders = null) {
+  sendRawJson(res, status, JSON.stringify(payload), extraHeaders);
 }
 
 const __aeOpenApiBuf = Buffer.from(__aetherOpenApiJson, "utf8");
@@ -2991,7 +3111,8 @@ const __aeHandleHttp = async (req, res) => {
             __aeMetrics.restCalls += 1;
             if (!extraHdrs) extraHdrs = {};
             extraHdrs["X-Aether-Cache"] = "HIT";
-            sendJson(res, hit.status, hit.payload, extraHdrs);
+            if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, extraHdrs);
+            else sendJson(res, hit.status, hit.payload, extraHdrs);
             return;
           }
         }
@@ -3021,14 +3142,14 @@ const __aeHandleHttp = async (req, res) => {
         const result = __aeNeedsReqStore
           ? await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args))
           : await svc[r.fnName](...args);
-        const {status: outStatus, payload: outPayload} = __ae_httpResponse(r, result);
+        const {status: outStatus, json: outJson} = __ae_httpResponseJson(r, result);
         if (cacheKey && outStatus === 200) {
           __aeMetrics.cacheMisses += 1;
-          __ae_cacheSet(cacheKey, outStatus, outPayload, r.cacheTtl, genBefore);
+          __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
           if (!extraHdrs) extraHdrs = {};
           extraHdrs["X-Aether-Cache"] = "MISS";
         }
-        sendJson(res, outStatus, outPayload, extraHdrs);
+        sendRawJson(res, outStatus, outJson, extraHdrs);
       } catch (e) {
         if (e && e.statusCode === 413) {
           sendJson(res, 413, { error: "Request payload exceeds 1 MiB limit" });
@@ -3211,8 +3332,7 @@ function __aeNodeWsUpgrade(req, socket) {
 let server;
 const __useBunNative = typeof Bun !== "undefined" && typeof Bun.serve === "function" && !__aeDevHook;
 if (__useBunNative) {
-  const __aeBunJson = (webReq, pathname, method, reqHrStart, reqId, status, payload, extraHdrs) => {
-    const jsonStr = JSON.stringify(payload);
+  const __aeBunRawJson = (webReq, pathname, method, reqHrStart, reqId, status, jsonStr, extraHdrs) => {
     const useGzip = jsonStr.length >= 1024 && __aeAcceptsGzip(webReq.headers.get("accept-encoding"));
     const body = useGzip ? __aeNodeZlib.gzipSync(Buffer.from(jsonStr, "utf8"), { level: 6 }) : jsonStr;
     const dur = Math.max(0, performance.now() - reqHrStart);
@@ -3246,6 +3366,8 @@ if (__useBunNative) {
     }
     return new Response(body, { status, headers: hdrs });
   };
+  const __aeBunJson = (webReq, pathname, method, reqHrStart, reqId, status, payload, extraHdrs) =>
+    __aeBunRawJson(webReq, pathname, method, reqHrStart, reqId, status, JSON.stringify(payload), extraHdrs);
 
   const __bunSrv = Bun.serve({
     port: PORT,
@@ -3315,18 +3437,20 @@ if (__useBunNative) {
               __aeMetrics.restCalls += 1;
               if (!extraHdrs) extraHdrs = {};
               extraHdrs["X-Aether-Cache"] = "HIT";
-              return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs);
+              return typeof hit.payload === "string"
+                ? __aeBunRawJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs)
+                : __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs);
             }
           }
           const finishRoute = (result, genBefore) => {
-            const { status: outStatus, payload: outPayload } = __ae_httpResponse(r, result);
+            const { status: outStatus, json: outJson } = __ae_httpResponseJson(r, result);
             if (cacheKey && outStatus === 200) {
               __aeMetrics.cacheMisses += 1;
-              __ae_cacheSet(cacheKey, outStatus, outPayload, r.cacheTtl, genBefore);
+              __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
               if (!extraHdrs) extraHdrs = {};
               extraHdrs["X-Aether-Cache"] = "MISS";
             }
-            return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, outStatus, outPayload, extraHdrs);
+            return __aeBunRawJson(webReq, pathname, method, __reqHrStart, __reqId, outStatus, outJson, extraHdrs);
           };
           const handleErr = (e) => {
             if (e && e.statusCode === 413) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 413, { error: "Request payload exceeds 1 MiB limit" }, null);

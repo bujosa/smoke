@@ -405,8 +405,8 @@ const __aeEdgeRates = new Map();
 const __aeEdgeMetrics = { startedAt: Date.now(), requests: 0, errors: 0, rpcCalls: 0, restCalls: 0, cacheHits: 0, cacheMisses: 0, rateLimited: 0 };
 db.__onChange(() => { __aeEdgeCache.clear(); });
 
-function __aeEdgeJson(status, data, extra = {}) {
-  return new Response(JSON.stringify(data), {
+function __aeEdgeRawJson(status, jsonStr, extra = {}) {
+  return new Response(jsonStr, {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -416,6 +416,9 @@ function __aeEdgeJson(status, data, extra = {}) {
       ...extra,
     },
   });
+}
+function __aeEdgeJson(status, data, extra = {}) {
+  return __aeEdgeRawJson(status, JSON.stringify(data), extra);
 }
 
 function __aeEdgeFinish(resp, reqId, t0, pathname) {
@@ -552,7 +555,9 @@ export default {
         if (hit && hit.exp > Date.now()) {
           __aeEdgeMetrics.cacheHits += 1;
           __aeEdgeMetrics.restCalls += 1;
-          return done(__aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" }));
+          return done(typeof hit.body === "string"
+            ? __aeEdgeRawJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" })
+            : __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" }));
         }
         extraHdrs["X-Aether-Cache"] = "MISS";
       }
@@ -572,12 +577,12 @@ export default {
       try {
         __aeEdgeMetrics.restCalls += 1;
         const result = await __aetherServices[r.service][r.fnName](...callArgs);
-        const {status, payload} = __ae_httpResponse(r, result);
+        const {status, json} = __ae_httpResponseJson(r, result);
         if (status === 200 && r.method === "GET" && r.cacheTtl > 0) {
           __aeEdgeMetrics.cacheMisses += 1;
-          __aeEdgeCache.set(cacheKey, { status, body: payload, exp: Date.now() + r.cacheTtl * 1000 });
+          __aeEdgeCache.set(cacheKey, { status, body: json, exp: Date.now() + r.cacheTtl * 1000 });
         }
-        return done(__aeEdgeJson(status, payload, extraHdrs));
+        return done(__aeEdgeRawJson(status, json, extraHdrs));
       } catch (e) {
         const failure = __ae_dataFailure(e);
         const code = failure?.status || e?.__aeHttpStatus || 500;

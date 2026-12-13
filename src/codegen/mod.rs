@@ -7,6 +7,7 @@ pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.e
 }
 "#;
 
+pub mod c_backend;
 pub mod console;
 pub mod edge;
 pub(crate) mod field;
@@ -14,10 +15,13 @@ pub mod film;
 pub mod js_expr;
 pub mod minify;
 pub mod mobile;
-mod native;
+pub mod native;
+pub mod optimize;
 pub mod test_runner;
 mod themes;
+pub mod wasm;
 pub mod web;
+pub mod zig_backend;
 
 const LANDSCAPE_ENGINE: &str = concat!(
     include_str!("landscape.js"),
@@ -127,6 +131,9 @@ pub enum BuildTarget {
     Edge,
     Console,
     Native,
+    C,
+    Zig,
+    Wasm,
     Desktop,
     Html,
     Postgres,
@@ -195,6 +202,13 @@ fn build_program_inner(
     out_dir: &Path,
     options: BuildOptions,
 ) -> Result<Vec<BuildArtifact>, String> {
+    let inline_small = options.minify
+        || matches!(
+            target,
+            BuildTarget::Native | BuildTarget::C | BuildTarget::Zig | BuildTarget::Wasm
+        );
+    let optimized = optimize::optimize_program(program, inline_small);
+    let program = &optimized;
     let mut artifacts = Vec::new();
 
     if matches!(target, BuildTarget::Desktop | BuildTarget::Html) {
@@ -262,6 +276,36 @@ fn build_program_inner(
             target: "native".into(),
             path,
         }]);
+    }
+    if target == BuildTarget::C {
+        let paths = c_backend::build_c(program, out_dir)?;
+        return Ok(paths
+            .into_iter()
+            .map(|path| BuildArtifact {
+                target: "c".into(),
+                path,
+            })
+            .collect());
+    }
+    if target == BuildTarget::Zig {
+        let paths = zig_backend::build_zig(program, out_dir)?;
+        return Ok(paths
+            .into_iter()
+            .map(|path| BuildArtifact {
+                target: "zig".into(),
+                path,
+            })
+            .collect());
+    }
+    if target == BuildTarget::Wasm {
+        let paths = wasm::build_wasm(program, out_dir)?;
+        return Ok(paths
+            .into_iter()
+            .map(|path| BuildArtifact {
+                target: "wasm".into(),
+                path,
+            })
+            .collect());
     }
     if target == BuildTarget::Console
         || (target == BuildTarget::All && console::is_console(program))

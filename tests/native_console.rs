@@ -74,14 +74,36 @@ fn unsupported_programs_do_not_fall_back_or_replace_a_previous_binary() {
     app.expect(include_str!("../examples/hola.oki"), "Hello, world!\n");
     let before = fs::read(app.executable()).unwrap();
     for src in [
-        include_str!("../examples/hello.oki"),
-        "fn main() { print([1,2,3]) }",
+        "view Home() uses [ui] {\n  render {\n    Page(title: \"Hi\") { Heading(\"Hi\") }\n  }\n}\nroute \"/\" -> Home\n",
+        "service Store {\n  @get \"/items\"\n  fn list() -> List<String> uses [env] {\n    return [env.get(\"X\").unwrap_or(\"none\")]\n  }\n}\n",
     ] {
         let error = app.build(src);
         assert!(!error.status.success());
         assert!(String::from_utf8_lossy(&error.stdout).contains("--target console"));
         assert_eq!(fs::read(app.executable()).unwrap(), before);
     }
+}
+
+#[test]
+fn lists_models_floats_and_http_services_compile_to_native_executables() {
+    Project::new().expect(
+        r#"
+model Point { x: Float; y: Float }
+fn main() {
+  let nums = [1.5, 2.5, 6.0]
+  let p = Point(x: 3.0, y: 4.0)
+  let d = math.sqrt((p.x * p.x) + (p.y * p.y))
+  print("{nums.sum()} {d}")
+}
+"#,
+        "10 5\n",
+    );
+
+    // Compile examples/hello.oki (HTTP service) straight to native Rust executable
+    let app = Project::new();
+    let build = app.build(include_str!("../examples/hello.oki"));
+    assert!(build.status.success(), "{build:?}");
+    assert!(app.executable().is_file());
 }
 
 #[test]

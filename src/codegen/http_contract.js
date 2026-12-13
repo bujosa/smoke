@@ -52,6 +52,33 @@ function __ae_httpResponse(route, result) {
   return {status: 200, payload: __ae_restJson((wrapped ? result.value : result) ?? null)};
 }
 
+function __ae_json_list(arr, itemFn) {
+  if (!Array.isArray(arr)) return "[]";
+  const len = arr.length;
+  if (len === 0) return "[]";
+  let out = "[" + itemFn(arr[0]);
+  for (let i = 1; i < len; i++) out += "," + itemFn(arr[i]);
+  return out + "]";
+}
+
+function __ae_httpResponseJson(route, result) {
+  if (route.returnsResult && result?._tag === "Err") {
+    const error = String(result.error || "Request failed");
+    const status = /not found|no encontrad/i.test(error) ? 404
+      : /unauthorized|no autorizado/i.test(error) ? 401
+      : /forbidden|denegado/i.test(error) ? 403 : 400;
+    return {status, json: '{"error":' + JSON.stringify(error) + '}'};
+  }
+  if (route.returnsOption && result?._tag === "None") {
+    return {status: 404, json: '{"error":"Not found"}'};
+  }
+  const wrapped = (route.returnsResult && result?._tag === "Ok")
+    || (route.returnsOption && result?._tag === "Some");
+  const val = (wrapped ? result.value : result) ?? null;
+  if (route.serialize) return {status: 200, json: route.serialize(val)};
+  return {status: 200, json: JSON.stringify(__ae_restJson(val))};
+}
+
 function __ae_rpcArguments(meta, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error('body must be a JSON object like { "args": [...] }');

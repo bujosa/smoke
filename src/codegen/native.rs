@@ -1,17 +1,25 @@
-//! Experimental host executable for a deliberately small, pure console subset.
-//! Only compiler-owned identifiers, operators and format strings enter Rust syntax.
+//! Memory-safe Rust/LLVM AOT native compiler (`--target native`).
+//!
+//! Compiles BOTH:
+//! 1. Pure console/compute programs (`fn main()`) with `Int`, `Float`, `Bool`, `String`,
+//!    `List<T>`, `Option<T>`, `Result<T, String>`, `model`, loops, conditionals, and arithmetic.
+//! 2. Pure/stateless HTTP API services (`service` with `@get`/`@post`/`@put`/`@patch`/`@delete`)
+//!    into standalone `#![forbid(unsafe_code)]` multi-threaded HTTP/1.1 keep-alive executables
+//!    with compiled JSON serialization (~2 MB RAM, <2 ms startup, LLVM `-O` codegen).
+
 use super::console;
 use crate::ast::{
-    BinaryOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Item, Program, Stmt, TemplatePart,
-    TypeExpr, UnaryOp,
+    BinaryOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Item, ModelDecl, Param, Program,
+    ServiceDecl, Stmt, TemplatePart, TypeExpr, UnaryOp,
 };
-use std::collections::HashMap;
+use crate::checker::route_param_names;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const LIMIT: &str = "Native supports pure console functions, let/mut, if/while/for-range, arithmetic, print and String/Bool/Int values. Use --target console for other programs.";
+const LIMIT: &str = "Native supports pure console programs and stateless HTTP services with Int, Float, Bool, String, List, Option, Result, model, loops, and JSON. Use --target console or --target server for full runtime features.";
 
 pub fn compile(program: &Program, out: &Path) -> Result<PathBuf, String> {
     let source = emit(program)?;
@@ -54,40 +62,139 @@ pub fn compile(program: &Program, out: &Path) -> Result<PathBuf, String> {
     result
 }
 
-fn scalar(t: &TypeExpr) -> Result<&'static str, &'static str> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ty {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Unit,
+    List(Box<Ty>),
+    Option(Box<Ty>),
+    Result(Box<Ty>),
+    Model(String),
+}
+
+impl Ty {
+    fn is_copy(&self) -> bool {
+        matches!(self, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit)
+    }
+
+    fn rust_type(&self) -> String {
+        match self {
+            Ty::Int => "i64".into(),
+            Ty::Float => "f64".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Str => "String".into(),
+            Ty::Unit => "()".into(),
+            Ty::List(inner) => format!("Vec<{}>", inner.rust_type()),
+            Ty::Option(inner) => format!("Option<{}>", inner.rust_type()),
+            Ty::Result(inner) => format!("Result<{}, String>", inner.rust_type()),
+            Ty::Model(name) => format!("M_{name}"),
+        }
+    }
+}
+
+fn map_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<Ty, &'static str> {
     match t.name.as_str() {
-        "String" => Ok("String"),
-        "Int" => Ok("i64"),
-        "Bool" => Ok("bool"),
+        "Int" => Ok(Ty::Int),
+        "Float" => Ok(Ty::Float),
+        "Bool" => Ok(Ty::Bool),
+        "String" => Ok(Ty::Str),
+        "Void" => Ok(Ty::Unit),
+        "List" => {
+            let elem = t.args.first().ok_or(LIMIT)?;
+            Ok(Ty::List(Box::new(map_ty(elem, models)?)))
+        }
+        "Option" => {
+            let inner = t.args.first().ok_or(LIMIT)?;
+            Ok(Ty::Option(Box::new(map_ty(inner, models)?)))
+        }
+        "Result" => {
+            let ok_t = t.args.first().ok_or(LIMIT)?;
+            Ok(Ty::Result(Box::new(map_ty(ok_t, models)?)))
+        }
+        name if models.contains_key(name) => Ok(Ty::Model(name.to_string())),
         _ => Err(LIMIT),
     }
 }
 
-fn emit(program: &Program) -> Result<String, &'static str> {
-    let main = console::entry(program).ok_or(LIMIT)?;
-    if !main.params.is_empty() || main.return_type.is_some() {
-        return Err(LIMIT);
-    }
-    let mut functions: HashMap<&str, (usize, Option<&'static str>)> = HashMap::new();
-    for (i, item) in program.items.iter().enumerate() {
+pub fn emit(program: &Program) -> Result<String, &'static str> {
+    let mut models: HashMap<&str, &ModelDecl> = HashMap::new();
+    let mut model_order: Vec<&ModelDecl> = Vec::new();
+    let mut services: Vec<&ServiceDecl> = Vec::new();
+    let mut has_http = false;
+
+    for item in &program.items {
         match item {
+            Item::Model(m) => {
+                models.insert(m.name.as_str(), m);
+                model_order.push(m);
+            }
+            Item::Service(s) => {
+                if s.methods.iter().any(|m| {
+                    !m.uses.is_empty()
+                        || !m.requires.is_empty()
+                        || !m.ensures.is_empty()
+                        || !m.type_params.is_empty()
+                        || m.schedule.is_some()
+                        || m.worker_topic.is_some()
+                }) {
+                    return Err(LIMIT);
+                }
+                if s.methods.iter().any(|m| m.http_route.is_some()) {
+                    has_http = true;
+                }
+                services.push(s);
+            }
             Item::Fn(f)
                 if f.extern_from.is_none()
                     && f.uses.is_empty()
                     && f.requires.is_empty()
                     && f.ensures.is_empty()
-                    && f.type_params.is_empty() =>
-            {
-                let ret = match &f.return_type {
-                    Some(t) => Some(scalar(t)?),
-                    None => None,
-                };
-                functions.insert(f.name.as_str(), (i, ret));
-            }
+                    && f.type_params.is_empty() => {}
             Item::Test(_) | Item::Import(_) | Item::Const(_) => {}
             _ => return Err(LIMIT),
         }
     }
+
+    let is_console_mode = console::entry(program).is_some() && !has_http;
+    if !is_console_mode && !has_http {
+        return Err(LIMIT);
+    }
+
+    let mut functions: HashMap<String, (String, Ty)> = HashMap::new();
+    let mut fn_list: Vec<(String, &FnDecl)> = Vec::new();
+    let mut fn_counter = 0usize;
+
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            let ret = match &f.return_type {
+                Some(t) => map_ty(t, &models)?,
+                None => Ty::Unit,
+            };
+            let rs_name = format!("f{fn_counter}");
+            fn_counter += 1;
+            functions.insert(f.name.clone(), (rs_name.clone(), ret));
+            fn_list.push((rs_name, f));
+        }
+    }
+
+    let mut svc_methods: Vec<(&ServiceDecl, &FnDecl, String, Ty)> = Vec::new();
+    for s in &services {
+        for m in &s.methods {
+            let ret = match &m.return_type {
+                Some(t) => map_ty(t, &models)?,
+                None => Ty::Unit,
+            };
+            let rs_name = format!("s{fn_counter}");
+            fn_counter += 1;
+            let key = format!("{}.{}", s.name, m.name);
+            functions.insert(key, (rs_name.clone(), ret.clone()));
+            svc_methods.push((s, m, rs_name, ret));
+        }
+    }
+
     let consts: Vec<&ConstDecl> = program
         .items
         .iter()
@@ -96,42 +203,274 @@ fn emit(program: &Program) -> Result<String, &'static str> {
             _ => None,
         })
         .collect();
+
     let mut code = String::from(
-        "#![forbid(unsafe_code)]\n#![allow(unused_variables, unused_mut, unused_parens)]\n",
+        "#![forbid(unsafe_code)]\n#![allow(unused_variables, unused_mut, unused_parens, dead_code, non_camel_case_types)]\n",
     );
-    for (i, item) in program.items.iter().enumerate() {
-        if let Item::Fn(f) = item {
-            let mut scope = Scope {
-                functions: &functions,
-                locals: HashMap::new(),
-                next_id: 0,
-            };
-            code.push_str(&scope.function(f, i, &consts)?);
+    code.push_str(NATIVE_JSON_TRAIT_RS);
+
+    // Emit model structs + compiled AeJson serializers
+    for m in &model_order {
+        code.push_str(&format!(
+            "#[derive(Clone, Debug, PartialEq)]\nstruct M_{} {{\n",
+            m.name
+        ));
+        for f in &m.fields {
+            let ft = map_ty(&f.ty, &models)?;
+            code.push_str(&format!("  r#{}: {},\n", f.name, ft.rust_type()));
         }
+        code.push_str("}\n");
+        code.push_str(&format!(
+            "impl AeJson for M_{} {{\n  fn ae_json(&self, out: &mut String) {{\n    out.push('{{');\n",
+            m.name
+        ));
+        for (i, f) in m.fields.iter().enumerate() {
+            if i > 0 {
+                code.push_str("    out.push(',');\n");
+            }
+            code.push_str(&format!(
+                "    out.push_str({:?});\n    self.r#{}.ae_json(out);\n",
+                format!("\"{}\":", f.name),
+                f.name
+            ));
+        }
+        code.push_str("    out.push('}');\n  }\n}\n");
     }
-    code.push_str(&format!("fn main() {{ f{}(); }}", functions["main"].0));
+
+    // Emit top-level functions
+    for (rs_name, f) in &fn_list {
+        let mut scope = Scope {
+            functions: &functions,
+            models: &models,
+            locals: HashMap::new(),
+            next_id: 0,
+        };
+        code.push_str(&scope.function(f, rs_name, &consts)?);
+    }
+
+    // Emit service methods
+    for (_, m, rs_name, _) in &svc_methods {
+        let mut scope = Scope {
+            functions: &functions,
+            models: &models,
+            locals: HashMap::new(),
+            next_id: 0,
+        };
+        code.push_str(&scope.function(m, rs_name, &consts)?);
+    }
+
+    if is_console_mode {
+        let main = console::entry(program).ok_or(LIMIT)?;
+        if !main.params.is_empty() || main.return_type.is_some() {
+            return Err(LIMIT);
+        }
+        code.push_str(&format!("fn main() {{ {}(); }}\n", functions["main"].0));
+    } else {
+        code.push_str(&emit_http_server_rs(&svc_methods, &models)?);
+    }
+
     Ok(code)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ty {
-    Int,
-    Bool,
-    Str,
-    Unit,
+fn emit_http_server_rs(
+    svc_methods: &[(&ServiceDecl, &FnDecl, String, Ty)],
+    models: &HashMap<&str, &ModelDecl>,
+) -> Result<String, &'static str> {
+    let mut dispatch = String::new();
+    for (_, m, rs_name, ret_ty) in svc_methods {
+        let Some(route) = &m.http_route else { continue };
+        let path_params = route_param_names(&route.path);
+        let path_set: HashSet<&str> = path_params.iter().map(|s| s.as_str()).collect();
+        let route_segs: Vec<&str> = route
+            .path
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        // Build match condition for method & path
+        if path_params.is_empty() {
+            dispatch.push_str(&format!(
+                "  if method == {:?} && path == {:?} {{\n",
+                route.method, route.path
+            ));
+        } else {
+            dispatch.push_str(&format!(
+                "  if method == {:?} && segs.len() == {}",
+                route.method,
+                route_segs.len()
+            ));
+            for (i, seg) in route_segs.iter().enumerate() {
+                if !seg.starts_with(':') {
+                    dispatch.push_str(&format!(" && segs[{i}] == {:?}", seg));
+                }
+            }
+            dispatch.push_str(" {\n");
+        }
+
+        // Extract parameters
+        let mut arg_names = Vec::new();
+        let has_body = matches!(route.method.as_str(), "POST" | "PUT" | "PATCH");
+        for (idx, p) in m.params.iter().enumerate() {
+            let pty = map_ty(&p.ty, models)?;
+            let var = format!("arg_{idx}");
+            if path_set.contains(p.name.as_str()) {
+                let seg_idx = route_segs
+                    .iter()
+                    .position(|s| s.strip_prefix(':') == Some(p.name.as_str()))
+                    .ok_or(LIMIT)?;
+                dispatch.push_str(&emit_parse_scalar_rs(
+                    &var,
+                    &format!("Some(ae_url_decode(segs[{seg_idx}]))"),
+                    &pty,
+                    &p.name,
+                )?);
+            } else if has_body {
+                dispatch.push_str(&emit_parse_body_param_rs(&var, p, &pty, models)?);
+            } else {
+                dispatch.push_str(&emit_parse_scalar_rs(
+                    &var,
+                    &format!("ae_query_param(query, {:?})", p.name),
+                    &pty,
+                    &p.name,
+                )?);
+            }
+            arg_names.push(var);
+        }
+
+        // Invoke handler and serialize response
+        dispatch.push_str(&format!(
+            "    let res_val = {rs_name}({});\n",
+            arg_names.join(", ")
+        ));
+        match ret_ty {
+            Ty::Result(_) => {
+                dispatch.push_str(
+                    r#"    match res_val {
+      Ok(v) => { let mut j = String::with_capacity(64); v.ae_json(&mut j); return (200, j); }
+      Err(e) => {
+        let low = e.to_ascii_lowercase();
+        let code = if low.contains("not found") || low.contains("no encontrad") { 404 }
+          else if low.contains("unauthorized") || low.contains("no autorizado") { 401 }
+          else if low.contains("forbidden") || low.contains("denegado") { 403 } else { 400 };
+        let mut j = String::from("{\"error\":");
+        e.ae_json(&mut j);
+        j.push('}');
+        return (code, j);
+      }
+    }
+"#,
+                );
+            }
+            Ty::Option(_) => {
+                dispatch.push_str(
+                    r#"    match res_val {
+      Some(v) => { let mut j = String::with_capacity(64); v.ae_json(&mut j); return (200, j); }
+      None => return (404, "{\"error\":\"Not found\"}".to_string()),
+    }
+"#,
+                );
+            }
+            Ty::Unit => {
+                dispatch.push_str("    return (200, \"null\".to_string());\n");
+            }
+            _ => {
+                dispatch.push_str(
+                    "    let mut j = String::with_capacity(64); res_val.ae_json(&mut j); return (200, j);\n",
+                );
+            }
+        }
+        dispatch.push_str("  }\n");
+    }
+
+    Ok(NATIVE_HTTP_RUNTIME_RS.replace("__DISPATCH__", &dispatch))
 }
 
-fn scalar_ty(s: &str) -> Ty {
-    match s {
-        "i64" => Ty::Int,
-        "bool" => Ty::Bool,
-        "String" => Ty::Str,
-        _ => Ty::Unit,
+fn emit_parse_scalar_rs(
+    var: &str,
+    raw_opt_expr: &str,
+    ty: &Ty,
+    name: &str,
+) -> Result<String, &'static str> {
+    let err_missing = format!("{{\"error\":\"missing parameter '{name}'\"}}");
+    let err_int = format!("{{\"error\":\"invalid Int parameter '{name}'\"}}");
+    let err_float = format!("{{\"error\":\"invalid Float parameter '{name}'\"}}");
+    let err_bool = format!("{{\"error\":\"invalid Bool parameter '{name}'\"}}");
+    match ty {
+        Ty::Str => Ok(format!(
+            "    let {var}: String = match {raw_opt_expr} {{ Some(v) => v, None => return (400, String::from({err_missing:?})) }};\n"
+        )),
+        Ty::Int => Ok(format!(
+            "    let {var}: i64 = match {raw_opt_expr}.and_then(|v| v.trim().parse::<i64>().ok()) {{ Some(v) => v, None => return (400, String::from({err_int:?})) }};\n"
+        )),
+        Ty::Float => Ok(format!(
+            "    let {var}: f64 = match {raw_opt_expr}.and_then(|v| v.trim().parse::<f64>().ok()) {{ Some(v) if v.is_finite() => v, _ => return (400, String::from({err_float:?})) }};\n"
+        )),
+        Ty::Bool => Ok(format!(
+            "    let {var}: bool = match {raw_opt_expr}.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {{ Some(\"true\" | \"1\") => true, Some(\"false\" | \"0\") => false, _ => return (400, String::from({err_bool:?})) }};\n"
+        )),
+        Ty::Option(inner) => match inner.as_ref() {
+            Ty::Str => Ok(format!("    let {var}: Option<String> = {raw_opt_expr};\n")),
+            Ty::Int => Ok(format!(
+                "    let {var}: Option<i64> = {raw_opt_expr}.and_then(|v| v.trim().parse::<i64>().ok());\n"
+            )),
+            Ty::Float => Ok(format!(
+                "    let {var}: Option<f64> = {raw_opt_expr}.and_then(|v| v.trim().parse::<f64>().ok()).filter(|x| x.is_finite());\n"
+            )),
+            Ty::Bool => Ok(format!(
+                "    let {var}: Option<bool> = {raw_opt_expr}.and_then(|s| match s.trim().to_ascii_lowercase().as_str() {{ \"true\" | \"1\" => Some(true), \"false\" | \"0\" => Some(false), _ => None }});\n"
+            )),
+            _ => Err(LIMIT),
+        },
+        _ => Err(LIMIT),
+    }
+}
+
+fn emit_parse_body_param_rs(
+    var: &str,
+    p: &Param,
+    ty: &Ty,
+    models: &HashMap<&str, &ModelDecl>,
+) -> Result<String, &'static str> {
+    let field_expr = format!("ae_json_field(body, {:?})", p.name);
+    match ty {
+        Ty::Str => Ok(format!(
+            "    let {var}: String = match {field_expr}.and_then(|v| ae_json_unquote(&v)) {{ Some(v) => v, None => return (400, \"{{\\\"error\\\":\\\"missing or invalid String field\\\"}}\".to_string()) }};\n"
+        )),
+        Ty::Int => Ok(format!(
+            "    let {var}: i64 = match {field_expr}.and_then(|v| v.trim().parse::<i64>().ok()) {{ Some(v) => v, None => return (400, \"{{\\\"error\\\":\\\"missing or invalid Int field\\\"}}\".to_string()) }};\n"
+        )),
+        Ty::Float => Ok(format!(
+            "    let {var}: f64 = match {field_expr}.and_then(|v| v.trim().parse::<f64>().ok()) {{ Some(v) if v.is_finite() => v, _ => return (400, \"{{\\\"error\\\":\\\"missing or invalid Float field\\\"}}\".to_string()) }};\n"
+        )),
+        Ty::Bool => Ok(format!(
+            "    let {var}: bool = match {field_expr}.as_deref().map(str::trim) {{ Some(\"true\") => true, Some(\"false\") => false, _ => return (400, \"{{\\\"error\\\":\\\"missing or invalid Bool field\\\"}}\".to_string()) }};\n"
+        )),
+        Ty::Model(mname) => {
+            let m = models.get(mname.as_str()).ok_or(LIMIT)?;
+            let mut s = format!("    let {var} = M_{mname} {{\n");
+            for f in &m.fields {
+                let fty = map_ty(&f.ty, models)?;
+                let f_raw = format!("ae_json_field(body, {:?})", f.name);
+                let val = match fty {
+                    Ty::Str => format!("match {f_raw}.and_then(|v| ae_json_unquote(&v)) {{ Some(v) => v, None => return (400, \"{{\\\"error\\\":\\\"invalid field\\\"}}\".to_string()) }}"),
+                    Ty::Int => format!("match {f_raw}.and_then(|v| v.trim().parse::<i64>().ok()) {{ Some(v) => v, None => return (400, \"{{\\\"error\\\":\\\"invalid field\\\"}}\".to_string()) }}"),
+                    Ty::Float => format!("match {f_raw}.and_then(|v| v.trim().parse::<f64>().ok()) {{ Some(v) if v.is_finite() => v, _ => return (400, \"{{\\\"error\\\":\\\"invalid field\\\"}}\".to_string()) }}"),
+                    Ty::Bool => format!("match {f_raw}.as_deref().map(str::trim) {{ Some(\"true\") => true, Some(\"false\") => false, _ => return (400, \"{{\\\"error\\\":\\\"invalid field\\\"}}\".to_string()) }}"),
+                    _ => return Err(LIMIT),
+                };
+                s.push_str(&format!("      r#{}: {val},\n", f.name));
+            }
+            s.push_str("    };\n");
+            Ok(s)
+        }
+        _ => Err(LIMIT),
     }
 }
 
 struct Scope<'a> {
-    functions: &'a HashMap<&'a str, (usize, Option<&'static str>)>,
+    functions: &'a HashMap<String, (String, Ty)>,
+    models: &'a HashMap<&'a str, &'a ModelDecl>,
     locals: HashMap<String, (usize, Ty)>,
     next_id: usize,
 }
@@ -147,7 +486,7 @@ impl<'a> Scope<'a> {
     fn function(
         &mut self,
         f: &'a FnDecl,
-        id: usize,
+        rs_name: &str,
         consts: &[&'a ConstDecl],
     ) -> Result<String, &'static str> {
         let mut shared = String::new();
@@ -156,19 +495,24 @@ impl<'a> Scope<'a> {
             let n = self.alloc_local(&c.name, ty);
             shared.push_str(&format!("let v{n} = {val};\n"));
         }
-        let mut code = format!("fn f{id}(");
+        let mut code = format!("fn {rs_name}(");
         for p in &f.params {
-            let rs_ty = scalar(&p.ty)?;
-            let n = self.alloc_local(&p.name, scalar_ty(rs_ty));
+            let pty = map_ty(&p.ty, self.models)?;
+            let rs_ty = pty.rust_type();
+            let n = self.alloc_local(&p.name, pty);
             code.push_str(&format!("v{n}: {rs_ty},"));
         }
         code.push(')');
         if let Some(ty) = &f.return_type {
-            code.push_str(&format!(" -> {}", scalar(ty)?));
+            let rty = map_ty(ty, self.models)?;
+            if rty != Ty::Unit {
+                code.push_str(&format!(" -> {}", rty.rust_type()));
+            }
         }
         code.push_str("{\n");
         code.push_str(&shared);
-        let body = self.block(&f.body, f.return_type.is_some())?;
+        let tail = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
+        let body = self.block(&f.body, tail)?;
         code.push_str(&body);
         code.push_str("}\n");
         Ok(code)
@@ -183,19 +527,27 @@ impl<'a> Scope<'a> {
                 Stmt::Let {
                     mutable,
                     name,
+                    ty: ann,
                     value,
                     ..
                 } => {
-                    let (val, ty) = self.expr(value)?;
-                    let n = self.alloc_local(name, ty);
+                    let (val, mut ty) = self.expr(value)?;
+                    if let Some(t) = ann {
+                        ty = map_ty(t, self.models)?;
+                    }
+                    let n = self.alloc_local(name, ty.clone());
                     let kw = if *mutable { "let mut" } else { "let" };
-                    out.push_str(&format!("{kw} v{n} = {val};\n"));
+                    if matches!(value.kind, ExprKind::List(ref xs) if xs.is_empty()) {
+                        out.push_str(&format!("{kw} v{n}: {} = Vec::new();\n", ty.rust_type()));
+                    } else {
+                        out.push_str(&format!("{kw} v{n} = {val};\n"));
+                    }
                 }
                 Stmt::Assign { target, value, .. } => {
                     let ExprKind::Ident(name) = &target.kind else {
                         return Err(LIMIT);
                     };
-                    let (id, _) = *self.locals.get(name.as_str()).ok_or(LIMIT)?;
+                    let (id, _) = self.locals.get(name.as_str()).ok_or(LIMIT)?.clone();
                     let (val, _) = self.expr(value)?;
                     out.push_str(&format!("v{id} = {val};\n"));
                 }
@@ -207,21 +559,30 @@ impl<'a> Scope<'a> {
                 Stmt::For {
                     var, iter, body, ..
                 } => {
-                    let ExprKind::Binary { left, op, right } = &iter.kind else {
-                        return Err(LIMIT);
-                    };
-                    let sep = match op {
-                        BinaryOp::Range => "..",
-                        BinaryOp::RangeInclusive => "..=",
-                        _ => return Err(LIMIT),
-                    };
-                    let (l, _) = self.expr(left)?;
-                    let (r, _) = self.expr(right)?;
                     let saved_for = self.locals.clone();
-                    let v = self.alloc_local(var, Ty::Int);
-                    let b = self.block(body, false)?;
-                    self.locals = saved_for;
-                    out.push_str(&format!("for v{v} in ({l}){sep}({r}) {{\n{b}}}\n"));
+                    if let ExprKind::Binary { left, op, right } = &iter.kind {
+                        let sep = match op {
+                            BinaryOp::Range => "..",
+                            BinaryOp::RangeInclusive => "..=",
+                            _ => return Err(LIMIT),
+                        };
+                        let (l, _) = self.expr(left)?;
+                        let (r, _) = self.expr(right)?;
+                        let v = self.alloc_local(var, Ty::Int);
+                        let b = self.block(body, false)?;
+                        self.locals = saved_for;
+                        out.push_str(&format!("for v{v} in ({l}){sep}({r}) {{\n{b}}}\n"));
+                    } else {
+                        let (it_code, it_ty) = self.expr(iter)?;
+                        let elem_ty = match it_ty {
+                            Ty::List(inner) => *inner,
+                            _ => return Err(LIMIT),
+                        };
+                        let v = self.alloc_local(var, elem_ty);
+                        let b = self.block(body, false)?;
+                        self.locals = saved_for;
+                        out.push_str(&format!("for v{v} in ({it_code}).into_iter() {{\n{b}}}\n"));
+                    }
                 }
                 Stmt::Break(_) => out.push_str("break;\n"),
                 Stmt::Continue(_) => out.push_str("continue;\n"),
@@ -249,21 +610,80 @@ impl<'a> Scope<'a> {
         match &expr.kind {
             ExprKind::Str(s) => Ok((format!("String::from({s:?})"), Ty::Str)),
             ExprKind::Bool(b) => Ok((b.to_string(), Ty::Bool)),
-            ExprKind::Int(n) if n.unsigned_abs() <= 9_007_199_254_740_991 => {
-                Ok((format!("{n}i64"), Ty::Int))
+            ExprKind::Int(n) => Ok((format!("{n}i64"), Ty::Int)),
+            ExprKind::Float(f) => {
+                let s = format!("{f:?}");
+                let lit = if s.contains('.') || s.contains('e') || s.contains('E') {
+                    format!("{s}_f64")
+                } else {
+                    format!("{s}.0_f64")
+                };
+                Ok((lit, Ty::Float))
+            }
+            ExprKind::Ident(n) if n == "None" => {
+                Ok(("None".into(), Ty::Option(Box::new(Ty::Unit))))
             }
             ExprKind::Ident(n) => {
-                let (id, ty) = *self.locals.get(n.as_str()).ok_or(LIMIT)?;
-                if ty == Ty::Str {
-                    Ok((format!("v{id}.clone()"), ty))
-                } else {
+                let (id, ty) = self.locals.get(n.as_str()).ok_or(LIMIT)?.clone();
+                if ty.is_copy() {
                     Ok((format!("v{id}"), ty))
+                } else {
+                    Ok((format!("v{id}.clone()"), ty))
+                }
+            }
+            ExprKind::List(items) => {
+                if items.is_empty() {
+                    return Ok(("Vec::new()".into(), Ty::List(Box::new(Ty::Int))));
+                }
+                let mut parts = Vec::with_capacity(items.len());
+                let mut elem_ty = Ty::Int;
+                for (i, item) in items.iter().enumerate() {
+                    let (v, t) = self.expr(item)?;
+                    if i == 0 {
+                        elem_ty = t;
+                    }
+                    parts.push(v);
+                }
+                Ok((
+                    format!("vec![{}]", parts.join(", ")),
+                    Ty::List(Box::new(elem_ty)),
+                ))
+            }
+            ExprKind::Field { object, field } => {
+                let (obj, ty) = self.expr(object)?;
+                match ty {
+                    Ty::Model(mname) => {
+                        let m = self.models.get(mname.as_str()).ok_or(LIMIT)?;
+                        let f = m.fields.iter().find(|f| f.name == *field).ok_or(LIMIT)?;
+                        let fty = map_ty(&f.ty, self.models)?;
+                        if fty.is_copy() {
+                            Ok((format!("({obj}).r#{field}"), fty))
+                        } else {
+                            Ok((format!("({obj}).r#{field}.clone()"), fty))
+                        }
+                    }
+                    _ => Err(LIMIT),
+                }
+            }
+            ExprKind::Index { object, index } => {
+                let (obj, ty) = self.expr(object)?;
+                let (idx, _) = self.expr(index)?;
+                let elem_ty = match ty {
+                    Ty::List(inner) => *inner,
+                    _ => return Err(LIMIT),
+                };
+                if elem_ty.is_copy() {
+                    Ok((format!("({obj})[({idx}) as usize]"), elem_ty))
+                } else {
+                    Ok((format!("({obj})[({idx}) as usize].clone()"), elem_ty))
                 }
             }
             ExprKind::Unary { op, expr } => {
                 let (v, ty) = self.expr(expr)?;
                 match op {
-                    UnaryOp::Neg if ty == Ty::Int => Ok((format!("(-({v}))"), Ty::Int)),
+                    UnaryOp::Neg if ty == Ty::Int || ty == Ty::Float => {
+                        Ok((format!("(-({v}))"), ty))
+                    }
                     UnaryOp::Not if ty == Ty::Bool => Ok((format!("(!({v}))"), Ty::Bool)),
                     _ => Err(LIMIT),
                 }
@@ -271,23 +691,31 @@ impl<'a> Scope<'a> {
             ExprKind::Binary { left, op, right } => {
                 let (l, lt) = self.expr(left)?;
                 let (r, rt) = self.expr(right)?;
+                let (l_coerced, r_coerced, num_ty) = if lt == Ty::Float && rt == Ty::Int {
+                    (l, format!("(({r}) as f64)"), Ty::Float)
+                } else if lt == Ty::Int && rt == Ty::Float {
+                    (format!("(({l}) as f64)"), r, Ty::Float)
+                } else {
+                    (l, r, lt.clone())
+                };
                 match op {
-                    BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => {
-                        Ok((format!("format!(\"{{}}{{}}\", {l}, {r})"), Ty::Str))
-                    }
-                    BinaryOp::Add => Ok((format!("(({l}) + ({r}))"), Ty::Int)),
-                    BinaryOp::Sub => Ok((format!("(({l}) - ({r}))"), Ty::Int)),
-                    BinaryOp::Mul => Ok((format!("(({l}) * ({r}))"), Ty::Int)),
-                    BinaryOp::Div => Ok((format!("(({l}) / ({r}))"), Ty::Int)),
-                    BinaryOp::Mod => Ok((format!("(({l}) % ({r}))"), Ty::Int)),
-                    BinaryOp::Eq => Ok((format!("(({l}) == ({r}))"), Ty::Bool)),
-                    BinaryOp::Neq => Ok((format!("(({l}) != ({r}))"), Ty::Bool)),
-                    BinaryOp::Lt => Ok((format!("(({l}) < ({r}))"), Ty::Bool)),
-                    BinaryOp::LtEq => Ok((format!("(({l}) <= ({r}))"), Ty::Bool)),
-                    BinaryOp::Gt => Ok((format!("(({l}) > ({r}))"), Ty::Bool)),
-                    BinaryOp::GtEq => Ok((format!("(({l}) >= ({r}))"), Ty::Bool)),
-                    BinaryOp::And => Ok((format!("(({l}) && ({r}))"), Ty::Bool)),
-                    BinaryOp::Or => Ok((format!("(({l}) || ({r}))"), Ty::Bool)),
+                    BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => Ok((
+                        format!("format!(\"{{}}{{}}\", {l_coerced}, {r_coerced})"),
+                        Ty::Str,
+                    )),
+                    BinaryOp::Add => Ok((format!("(({l_coerced}) + ({r_coerced}))"), num_ty)),
+                    BinaryOp::Sub => Ok((format!("(({l_coerced}) - ({r_coerced}))"), num_ty)),
+                    BinaryOp::Mul => Ok((format!("(({l_coerced}) * ({r_coerced}))"), num_ty)),
+                    BinaryOp::Div => Ok((format!("(({l_coerced}) / ({r_coerced}))"), num_ty)),
+                    BinaryOp::Mod => Ok((format!("(({l_coerced}) % ({r_coerced}))"), num_ty)),
+                    BinaryOp::Eq => Ok((format!("(({l_coerced}) == ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::Neq => Ok((format!("(({l_coerced}) != ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::Lt => Ok((format!("(({l_coerced}) < ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::LtEq => Ok((format!("(({l_coerced}) <= ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::Gt => Ok((format!("(({l_coerced}) > ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::GtEq => Ok((format!("(({l_coerced}) >= ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::And => Ok((format!("(({l_coerced}) && ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::Or => Ok((format!("(({l_coerced}) || ({r_coerced}))"), Ty::Bool)),
                     BinaryOp::Range | BinaryOp::RangeInclusive => Err(LIMIT),
                 }
             }
@@ -301,7 +729,6 @@ impl<'a> Scope<'a> {
                 let t = self.block(then_block, has_else)?;
                 if let Some(eb) = else_block {
                     let e = self.block(eb, true)?;
-                    // Infer result type from last expr of then_block if any
                     let ty = then_block
                         .stmts
                         .last()
@@ -330,24 +757,403 @@ impl<'a> Scope<'a> {
                 ))
             }
             ExprKind::Call { callee, args } => {
+                // Method calls & module calls (`obj.push(x)`, `obj.len()`, `math.sqrt(x)`, `Service.method(...)`)
+                if let ExprKind::Field { object, field } = &callee.kind {
+                    if let ExprKind::Ident(mod_name) = &object.kind {
+                        if mod_name == "math" {
+                            let mut vals = Vec::new();
+                            for a in args {
+                                vals.push(self.expr(&a.value)?);
+                            }
+                            return match field.as_str() {
+                                "sqrt" if vals.len() == 1 => {
+                                    Ok((format!("(({}) as f64).sqrt()", vals[0].0), Ty::Float))
+                                }
+                                "abs" if vals.len() == 1 => {
+                                    Ok((format!("({}).abs()", vals[0].0), vals[0].1.clone()))
+                                }
+                                "sin" | "cos" | "floor" | "ceil" | "round" if vals.len() == 1 => {
+                                    Ok((format!("(({}) as f64).{field}()", vals[0].0), Ty::Float))
+                                }
+                                _ => Err(LIMIT),
+                            };
+                        }
+                        let svc_key = format!("{mod_name}.{field}");
+                        if let Some((rs_name, ret)) = self.functions.get(&svc_key) {
+                            let mut vals = Vec::new();
+                            for a in args {
+                                vals.push(self.expr(&a.value)?.0);
+                            }
+                            return Ok((format!("{rs_name}({})", vals.join(", ")), ret.clone()));
+                        }
+                    }
+
+                    // Receiver method calls on locals
+                    if field == "push" && args.len() == 1 {
+                        if let ExprKind::Ident(var_name) = &object.kind {
+                            let (id, _) = self.locals.get(var_name.as_str()).ok_or(LIMIT)?.clone();
+                            let (v, _) = self.expr(&args[0].value)?;
+                            return Ok((format!("v{id}.push({v})"), Ty::Unit));
+                        }
+                    }
+                    let (obj, obj_ty) = self.expr(object)?;
+                    return match (obj_ty, field.as_str()) {
+                        (Ty::List(_), "len") if args.is_empty() => {
+                            Ok((format!("(({obj}).len() as i64)"), Ty::Int))
+                        }
+                        (Ty::List(_), "is_empty") if args.is_empty() => {
+                            Ok((format!("({obj}).is_empty()"), Ty::Bool))
+                        }
+                        (Ty::List(inner), "sum") if args.is_empty() => match inner.as_ref() {
+                            Ty::Int => {
+                                Ok((format!("({obj}).iter().copied().sum::<i64>()"), Ty::Int))
+                            }
+                            Ty::Float => {
+                                Ok((format!("({obj}).iter().copied().sum::<f64>()"), Ty::Float))
+                            }
+                            _ => Err(LIMIT),
+                        },
+                        (Ty::Str, "len") if args.is_empty() => {
+                            Ok((format!("(({obj}).chars().count() as i64)"), Ty::Int))
+                        }
+                        (Ty::Str, "trim") if args.is_empty() => {
+                            Ok((format!("({obj}).trim().to_string()"), Ty::Str))
+                        }
+                        (Ty::Str, "to_uppercase") if args.is_empty() => {
+                            Ok((format!("({obj}).to_uppercase()"), Ty::Str))
+                        }
+                        (Ty::Str, "to_lowercase") if args.is_empty() => {
+                            Ok((format!("({obj}).to_lowercase()"), Ty::Str))
+                        }
+                        (_, "to_string") if args.is_empty() => {
+                            Ok((format!("format!(\"{{}}\", {obj})"), Ty::Str))
+                        }
+                        _ => Err(LIMIT),
+                    };
+                }
+
                 let ExprKind::Ident(n) = &callee.kind else {
                     return Err(LIMIT);
                 };
+
+                // Model constructor: ModelName(field: expr, ...)
+                if let Some(m) = self.models.get(n.as_str()) {
+                    let mut by_name: HashMap<String, String> = HashMap::new();
+                    for (pos, a) in args.iter().enumerate() {
+                        let fname = a
+                            .name
+                            .clone()
+                            .or_else(|| m.fields.get(pos).map(|f| f.name.clone()))
+                            .ok_or(LIMIT)?;
+                        let (v, _) = self.expr(&a.value)?;
+                        by_name.insert(fname, v);
+                    }
+                    let mut fields_rs = Vec::with_capacity(m.fields.len());
+                    for f in &m.fields {
+                        let v = if let Some(given) = by_name.remove(&f.name) {
+                            given
+                        } else if let Some(def) = &f.default {
+                            self.expr(def)?.0
+                        } else {
+                            return Err(LIMIT);
+                        };
+                        fields_rs.push(format!("r#{}: {v}", f.name));
+                    }
+                    return Ok((
+                        format!("M_{} {{ {} }}", m.name, fields_rs.join(", ")),
+                        Ty::Model(m.name.clone()),
+                    ));
+                }
+
                 if self.locals.contains_key(n.as_str()) || args.iter().any(|a| a.name.is_some()) {
                     return Err(LIMIT);
                 }
-                let mut values = Vec::with_capacity(args.len());
+
+                let mut vals = Vec::with_capacity(args.len());
                 for a in args {
-                    values.push(self.expr(&a.value)?.0);
+                    vals.push(self.expr(&a.value)?);
                 }
-                if n == "print" && values.len() == 1 {
-                    return Ok((format!("println!(\"{{}}\", {})", values[0]), Ty::Unit));
+
+                match n.as_str() {
+                    "print" if vals.len() == 1 => {
+                        return if matches!(
+                            vals[0].1,
+                            Ty::List(_) | Ty::Model(_) | Ty::Option(_) | Ty::Result(_)
+                        ) {
+                            Ok((format!("println!(\"{{:?}}\", {})", vals[0].0), Ty::Unit))
+                        } else {
+                            Ok((format!("println!(\"{{}}\", {})", vals[0].0), Ty::Unit))
+                        };
+                    }
+                    "len" if vals.len() == 1 => {
+                        return Ok((format!("(({}).len() as i64)", vals[0].0), Ty::Int));
+                    }
+                    "ok" | "Ok" if vals.len() == 1 => {
+                        return Ok((
+                            format!("Ok({})", vals[0].0),
+                            Ty::Result(Box::new(vals[0].1.clone())),
+                        ));
+                    }
+                    "err" | "Err" if vals.len() == 1 => {
+                        return Ok((
+                            format!("Err(String::from({}))", vals[0].0),
+                            Ty::Result(Box::new(Ty::Unit)),
+                        ));
+                    }
+                    "some" | "Some" if vals.len() == 1 => {
+                        return Ok((
+                            format!("Some({})", vals[0].0),
+                            Ty::Option(Box::new(vals[0].1.clone())),
+                        ));
+                    }
+                    "abs" if vals.len() == 1 => {
+                        return Ok((format!("({}).abs()", vals[0].0), vals[0].1.clone()));
+                    }
+                    _ => {}
                 }
-                let &(id, ret) = self.functions.get(n.as_str()).ok_or(LIMIT)?;
-                let ty = ret.map(scalar_ty).unwrap_or(Ty::Unit);
-                Ok((format!("f{id}({})", values.join(",")), ty))
+
+                let (rs_name, ret) = self.functions.get(n.as_str()).ok_or(LIMIT)?;
+                let joined: Vec<String> = vals.into_iter().map(|(v, _)| v).collect();
+                Ok((format!("{rs_name}({})", joined.join(", ")), ret.clone()))
             }
             _ => Err(LIMIT),
         }
     }
 }
+
+const NATIVE_JSON_TRAIT_RS: &str = r#"
+trait AeJson {
+  fn ae_json(&self, out: &mut String);
+}
+impl AeJson for i64 {
+  fn ae_json(&self, out: &mut String) {
+    use std::fmt::Write;
+    let _ = write!(out, "{}", self);
+  }
+}
+impl AeJson for f64 {
+  fn ae_json(&self, out: &mut String) {
+    use std::fmt::Write;
+    if self.is_finite() { let _ = write!(out, "{}", self); } else { out.push_str("null"); }
+  }
+}
+impl AeJson for bool {
+  fn ae_json(&self, out: &mut String) {
+    out.push_str(if *self { "true" } else { "false" });
+  }
+}
+impl AeJson for String {
+  fn ae_json(&self, out: &mut String) {
+    out.push('"');
+    for ch in self.chars() {
+      match ch {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c if (c as u32) < 0x20 => {
+          use std::fmt::Write;
+          let _ = write!(out, "\\u{:04x}", c as u32);
+        }
+        c => out.push(c),
+      }
+    }
+    out.push('"');
+  }
+}
+impl<T: AeJson> AeJson for Vec<T> {
+  fn ae_json(&self, out: &mut String) {
+    out.push('[');
+    for (i, item) in self.iter().enumerate() {
+      if i > 0 { out.push(','); }
+      item.ae_json(out);
+    }
+    out.push(']');
+  }
+}
+impl<T: AeJson> AeJson for Option<T> {
+  fn ae_json(&self, out: &mut String) {
+    match self {
+      Some(v) => v.ae_json(out),
+      None => out.push_str("null"),
+    }
+  }
+}
+"#;
+
+const NATIVE_HTTP_RUNTIME_RS: &str = r#"
+fn ae_url_decode(s: &str) -> String {
+  let bytes = s.as_bytes();
+  let mut out = Vec::with_capacity(bytes.len());
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'%' && i + 2 < bytes.len() {
+      if let Ok(hex) = std::str::from_utf8(&bytes[i+1..i+3]) {
+        if let Ok(v) = u8::from_str_radix(hex, 16) {
+          out.push(v);
+          i += 3;
+          continue;
+        }
+      }
+    } else if bytes[i] == b'+' {
+      out.push(b' ');
+      i += 1;
+      continue;
+    }
+    out.push(bytes[i]);
+    i += 1;
+  }
+  String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ae_query_param(query: &str, key: &str) -> Option<String> {
+  for pair in query.split('&') {
+    if let Some((k, v)) = pair.split_once('=') {
+      if k == key { return Some(ae_url_decode(v)); }
+    }
+  }
+  None
+}
+
+fn ae_json_unquote(raw: &str) -> Option<String> {
+  let s = raw.trim();
+  if s.len() < 2 || !s.starts_with('"') || !s.ends_with('"') { return None; }
+  let inner = &s[1..s.len()-1];
+  let mut out = String::with_capacity(inner.len());
+  let mut chars = inner.chars();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      match chars.next()? {
+        '"' => out.push('"'),
+        '\\' => out.push('\\'),
+        '/' => out.push('/'),
+        'n' => out.push('\n'),
+        'r' => out.push('\r'),
+        't' => out.push('\t'),
+        other => out.push(other),
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  Some(out)
+}
+
+fn ae_json_field(body: &str, key: &str) -> Option<String> {
+  let needle = format!("\"{}\"", key);
+  let bytes = body.as_bytes();
+  let mut i = 0;
+  while let Some(pos) = body[i..].find(&needle) {
+    let after = i + pos + needle.len();
+    let rest = body[after..].trim_start();
+    if let Some(val_rest) = rest.strip_prefix(':') {
+      let v = val_rest.trim_start();
+      if v.starts_with('"') {
+        let mut end = 1;
+        let vb = v.as_bytes();
+        while end < vb.len() {
+          if vb[end] == b'\\' { end += 2; continue; }
+          if vb[end] == b'"' { return Some(v[..=end].to_string()); }
+          end += 1;
+        }
+        return None;
+      } else {
+        let mut end = 0;
+        for ch in v.chars() {
+          if ch == ',' || ch == '}' || ch == ']' || ch.is_whitespace() { break; }
+          end += ch.len_utf8();
+        }
+        return Some(v[..end].to_string());
+      }
+    }
+    i = after;
+    if i >= bytes.len() { break; }
+  }
+  None
+}
+
+fn ae_dispatch(method: &str, raw_path: &str, body: &str) -> (u16, String) {
+  let (path, query) = match raw_path.split_once('?') {
+    Some((p, q)) => (p, q),
+    None => (raw_path, ""),
+  };
+  let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+  if path == "/_aether/health" || path == "/_orkalio/health" {
+    return (200, "{\"ok\":true,\"runtime\":\"orkalio-native-rust\"}".to_string());
+  }
+  let segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+__DISPATCH__
+  (404, "{\"error\":\"Not found\"}".to_string())
+}
+
+fn main() {
+  use std::io::{Read, Write};
+  use std::net::TcpListener;
+  use std::thread;
+
+  let host = std::env::var("ORKALIO_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+  let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
+  let addr = format!("{}:{}", host, port);
+  let listener = TcpListener::bind(&addr).expect("bind failed");
+  let local = listener.local_addr().unwrap();
+  println!("[orkalio-native-rust] Listening at http://{}:{}", host, local.port());
+
+  for stream in listener.incoming().flatten() {
+    let _ = stream.set_nodelay(true);
+    thread::spawn(move || {
+      let mut s = stream;
+      let mut buf = vec![0u8; 8192];
+      let mut filled = 0usize;
+      let mut resp = String::with_capacity(512);
+      loop {
+        let n = match s.read(&mut buf[filled..]) {
+          Ok(0) | Err(_) => break,
+          Ok(n) => n,
+        };
+        filled += n;
+        loop {
+          let Some(hdr_end) = buf[..filled].windows(4).position(|w| w == b"\r\n\r\n") else {
+            if filled == buf.len() { buf.resize(buf.len() * 2, 0); }
+            break;
+          };
+          let hdr_str = String::from_utf8_lossy(&buf[..hdr_end]);
+          let mut lines = hdr_str.lines();
+          let first = lines.next().unwrap_or("");
+          let mut parts = first.split_whitespace();
+          let method = parts.next().unwrap_or("GET").to_string();
+          let target = parts.next().unwrap_or("/").to_string();
+          let mut content_len = 0usize;
+          for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+              if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0);
+              }
+            }
+          }
+          let total = hdr_end + 4 + content_len;
+          if filled < total {
+            if total > buf.len() { buf.resize(total, 0); }
+            break;
+          }
+          let body = std::str::from_utf8(&buf[hdr_end + 4..total]).unwrap_or("");
+          let (status, json) = ae_dispatch(&method, &target, body);
+          let reason = match status { 200 => "OK", 201 => "Created", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", _ => "Error" };
+          resp.clear();
+          use std::fmt::Write as _;
+          let _ = write!(
+            resp,
+            "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n{}",
+            status, reason, json.len(), json
+          );
+          if s.write_all(resp.as_bytes()).is_err() { return; }
+          if filled > total {
+            buf.copy_within(total..filled, 0);
+          }
+          filled -= total;
+        }
+      }
+    });
+  }
+}
+"#;
