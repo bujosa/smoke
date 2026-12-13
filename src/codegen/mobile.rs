@@ -6,7 +6,7 @@ use crate::json::escape_str;
 
 // Keep the shared JavaScript runtime in its own Metro module. Import and export
 // the same bindings so generated TSX sees exactly the helpers the runtime defines.
-const RUNTIME_BINDINGS: &str = r#"ok, err, some, None, none, Ok, Err, Some,
+const RUNTIME_BINDINGS: &str = r#"ok, err, some, None, none, Ok, Err, Some, __ae_to_string,
   __ae_routeTable, __ae_matchRoute, __ae_is_ok, __ae_is_err, __ae_is_some, __ae_is_none, __ae_unwrap, __ae_unwrap_or,
   __ae_is_empty, __ae_first, __ae_last, __ae_map_get, __ae_map_has, __ae_try, __ae_ok_or,
   __ae_eq, __ae_assert_eq, __ae_includes, __ae_len, len, uid, now, print, floor, ceil, round, min, max, abs,
@@ -18,7 +18,9 @@ const RUNTIME_BINDINGS: &str = r#"ok, err, some, None, none, Ok, Err, Some,
 
 pub fn emit_mobile_runtime() -> String {
     let routes = include_str!("routes.js");
-    format!("{CORE_RUNTIME_JS}\n{routes}\nexport {{ {RUNTIME_BINDINGS} }};\n")
+    format!(
+        "{CORE_BASE_JS}\n{NET_RUNTIME_JS}\n{CLIENT_AI_STUB_JS}\nfunction __ae_ai_env() {{ return \"\"; }}\n{CRYPTO_RUNTIME_JS}\n{routes}\nexport {{ {RUNTIME_BINDINGS} }};\n"
+    )
 }
 
 pub fn emit_mobile(program: &Program) -> String {

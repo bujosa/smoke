@@ -56,7 +56,7 @@ pub(super) fn emit_module(program: &Program, local: bool) -> String {
     out.push_str("import crypto from \"node:crypto\";\n");
     out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
     out.push_str(super::ENV_ALIAS_JS);
-    out.push_str(CORE_RUNTIME_JS);
+    out.push_str(&emit_full_core_runtime());
     out.push_str(DB_RUNTIME_JS);
     out.push_str(&emit_enums_js(program));
     out.push_str(&emit_models_js(program, &ctx));

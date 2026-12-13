@@ -5,8 +5,8 @@ use crate::json::escape_str;
 use crate::openapi::build_openapi_compact_json;
 
 macro_rules! db_runtime {
-    ($driver:expr, $queue:expr) => {
-        concat!(include_str!("tasks.js"), include_str!("channels.js"), r#"
+    ($tasks:expr, $driver:expr, $queue:expr) => {
+        concat!($tasks, r#"
 function __ae_db_plain(v) {
   if (v && typeof v === "object" && v._tag === "Some") return v.value;
   if (v === undefined || (v && typeof v === "object" && v._tag === "None")) return null;
@@ -302,6 +302,7 @@ const realtime = {
 }
 
 pub const DB_RUNTIME_JS: &str = db_runtime!(
+    concat!(include_str!("tasks.js"), include_str!("channels.js")),
     r#"
 function createJsonDb(filePath = null) {
   let tables = new Map();
@@ -1307,9 +1308,57 @@ const db = await createAetherDb();
     concat!(include_str!("queue_sqlite.js"), include_str!("queue.js"))
 );
 const POSTGRES_RUNTIME_JS: &str = db_runtime!(
+    "",
     include_str!("postgres.js"),
     include_str!("postgres_queue.js")
 );
+
+const NO_QUEUE_STUB_JS: &str = r#"
+function __ae_queue_register() {}
+async function __ae_queue_stats() { return { storage: "none", pending: 0, dead_letters: 0, completed: 0, topics: [] }; }
+"#;
+
+const MINIMAL_NO_DB_RUNTIME_JS: &str = db_runtime!(
+    "",
+    r#"
+const db = {
+  driver: "none",
+  async __init() {},
+  __onChange() { return () => {}; },
+  reset() {},
+  close() {},
+};
+"#,
+    r#"
+function __ae_queue_register() {}
+async function __ae_queue_stats() { return { storage: "none", pending: 0, dead_letters: 0, completed: 0, topics: [] }; }
+"#
+);
+
+fn program_uses_tasks(program: &Program, ctx: &EmitCtx) -> bool {
+    !ctx.task_ops.is_empty()
+        || !ctx.task_calls.is_empty()
+        || program_uses_ident(program, "server.tasks")
+        || program_uses_ident(program, "parallel")
+        || program_uses_ident(program, "channel")
+}
+
+fn program_uses_queue(program: &Program) -> bool {
+    program_uses_ident(program, "queue")
+        || program.items.iter().any(|it| match it {
+            Item::Service(s) => s.methods.iter().any(|m| m.worker_topic.is_some()),
+            _ => false,
+        })
+}
+
+fn program_uses_db(program: &Program) -> bool {
+    program_uses_queue(program)
+        || program_uses_ident(program, "db")
+        || program
+            .items
+            .iter()
+            .any(|it| matches!(it, Item::Model(m) if m.has_db_id()))
+}
 
 /// SQLite storage class for a model field.
 fn field_storage(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> (&'static str, bool) {
@@ -1723,12 +1772,34 @@ fn emit_server_with(program: &Program, ctx: EmitCtx) -> String {
     out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
     out.push_str("import { fileURLToPath } from \"node:url\";\n");
     out.push_str(super::ENV_ALIAS_JS);
-    out.push_str(CORE_RUNTIME_JS);
-    out.push_str(if ctx.postgres {
-        POSTGRES_RUNTIME_JS
+    out.push_str(&emit_core_runtime_for(program, true));
+    let needs_tasks = program_uses_tasks(program, &ctx);
+    let needs_db = ctx.postgres || program_uses_db(program);
+    if ctx.postgres {
+        if needs_tasks {
+            out.push_str(include_str!("tasks.js"));
+            out.push_str(include_str!("channels.js"));
+        }
+        out.push_str(POSTGRES_RUNTIME_JS);
+    } else if !needs_db {
+        if needs_tasks {
+            out.push_str(include_str!("tasks.js"));
+            out.push_str(include_str!("channels.js"));
+        }
+        out.push_str(MINIMAL_NO_DB_RUNTIME_JS);
     } else {
-        DB_RUNTIME_JS
-    });
+        const TASKS_PREFIX_LEN: usize =
+            include_str!("tasks.js").len() + include_str!("channels.js").len();
+        const QUEUE_SUFFIX_LEN: usize =
+            include_str!("queue_sqlite.js").len() + include_str!("queue.js").len();
+        let start = if needs_tasks { 0 } else { TASKS_PREFIX_LEN };
+        if program_uses_queue(program) {
+            out.push_str(&DB_RUNTIME_JS[start..]);
+        } else {
+            out.push_str(&DB_RUNTIME_JS[start..DB_RUNTIME_JS.len() - QUEUE_SUFFIX_LEN]);
+            out.push_str(NO_QUEUE_STUB_JS);
+        }
+    }
     out.push_str(&emit_enums_js(program));
     out.push_str(&emit_models_js(program, &ctx));
     out.push_str(&emit_server_fns_js(program, &ctx));
@@ -2292,7 +2363,11 @@ function extractBearerUser(req) {
   const token = header.slice(7).trim();
   return token ? __aeVerifyToken(token) : null;
 }
-
+"#,
+    );
+    if needs_db {
+        out.push_str(
+            r#"
 // ---- Zero-Dep Turso / LibSQL HTTP v2 Pipeline Cloud Sync (AETHER_DB_URL) ----
 const __aeCloudSync = (() => {
   const rawUrl = String(process.env.AETHER_DB_URL || process.env.TURSO_DATABASE_URL || "").trim();
@@ -2391,7 +2466,15 @@ const __aeCloudSync = (() => {
     async flush() { await queue; },
   };
 })();
-
+"#,
+        );
+    } else {
+        out.push_str(
+            "\nconst __aeCloudSync = { enabled: false, mode: \"none\", pushed: 0, errors: 0, ready: null, hydrate: async () => {}, enqueue() {}, flush: async () => {} };\n",
+        );
+    }
+    out.push_str(
+        r#"
 const __aeLiveClients = new Set();
 let __aeLiveSeq = 0;
 if (db && typeof db.__onChange === "function") {

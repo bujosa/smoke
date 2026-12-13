@@ -232,17 +232,68 @@ pub(super) fn standalone_document(bundle: WebBundle) -> String {
         )
 }
 
+fn uses_page_theme(program: &Program, theme_name: &str) -> bool {
+    program.items.iter().any(|item| {
+        let Item::View(view) = item else {
+            return false;
+        };
+        let mut found = false;
+        super::visit_ui_tags(&view.render, false, &mut |tag, props| {
+            if tag == "Page"
+                && get_prop(props, "theme")
+                    .is_some_and(|v| !matches!(&v.kind, ExprKind::Str(name) if name != theme_name))
+            {
+                found = true;
+            }
+        });
+        found
+    })
+}
+
+fn program_uses_view_channels(program: &Program) -> bool {
+    program
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::View(v) if !v.on_channel.is_empty()))
+}
+
+fn program_uses_view_live(program: &Program) -> bool {
+    program
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::View(v) if !v.on_live.is_empty()))
+}
+
 pub(crate) fn emit_styles(program: &Program, minify: bool) -> String {
     let mut css = WEB_STYLES_CSS.to_string();
+    if super::uses_ui(program, &["Splash"]) {
+        css.push_str(SPLASH_CSS);
+    }
+    if super::uses_ui(program, &["Modal"]) {
+        css.push_str(MODAL_CSS);
+    }
+    if super::uses_ui(program, &["CodeBlock"]) {
+        css.push_str(CODEBLOCK_CSS);
+    }
+    if uses_page_theme(program, "docs") {
+        css.push_str(DOCS_THEME_CSS);
+    }
+    if super::uses_ui(program, &["FileUpload"]) {
+        css.push_str(FILEUPLOAD_CSS);
+    }
+    if super::uses_ui(program, &["Chart"]) {
+        css.push_str(CHART_CSS);
+    }
+    if super::uses_ui(program, &["Accordion"]) {
+        css.push_str(ACCORDION_CSS);
+    }
     if super::uses_ui(program, &["Motion"]) {
         css.push_str(include_str!("motion.css"));
     }
     if super::uses_ui(program, &["Scene", "Shape"]) {
         css.push_str(include_str!("scene.css"));
     }
-    if program.items.iter().any(|item| matches!(item, Item::View(v) if v.render.iter().any(|node|
-        matches!(node, UiNode::Element { tag, props, .. } if tag == "Page" && get_prop(props, "theme").is_some_and(|v| !matches!(&v.kind, ExprKind::Str(name) if name != "ocean")))
-    ))) {
+    if uses_page_theme(program, "ocean") {
         css.push_str(include_str!("ocean.css"));
     }
     for theme in &program.themes {
@@ -279,9 +330,33 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
 
     let mut out = String::new();
     out.push_str("// Generated web application\n");
-    out.push_str(CORE_RUNTIME_JS);
+    out.push_str(&emit_core_runtime_for(program, false));
     out.push_str(&super::themes::web_registry(&program.themes));
-    out.push_str(WEB_RUNTIME_JS);
+    out.push_str(WEB_RUNTIME_HEAD_JS);
+    if program_uses_view_channels(program) || program_uses_ident(program, "realtime") {
+        out.push_str(WEB_CHANNEL_JS);
+    }
+    if program_uses_view_live(program) {
+        out.push_str(WEB_LIVE_JS);
+    }
+    if program
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::Service(_)))
+    {
+        out.push_str(WEB_RPC_JS);
+    }
+    out.push_str(WEB_UI_STORAGE_JS);
+    if program_uses_ident(program, "device") {
+        out.push_str(WEB_DEVICE_JS);
+    }
+    out.push_str(WEB_VDOM_JS);
+    if super::uses_ui(program, &["CodeBlock"]) {
+        out.push_str(WEB_CODEBLOCK_HL_JS);
+    }
+    if super::uses_ui(program, &["Chart"]) {
+        out.push_str(CHART_WEB_JS);
+    }
     if super::uses_ui(program, &["Motion"]) {
         out.push_str(include_str!("motion.js"));
         out.push_str(include_str!("motion_web.js"));
@@ -1747,7 +1822,7 @@ fn indent_block(s: &str, prefix: &str) -> String {
         + "\n"
 }
 
-const WEB_RUNTIME_JS: &str = r##"
+const WEB_RUNTIME_HEAD_JS: &str = r##"
 const __AE_NET_ERR = "No se pudo conectar. Inténtalo de nuevo.";
 let __aeAuthToken = (() => {
   try {
@@ -1756,7 +1831,9 @@ let __aeAuthToken = (() => {
   return "";
 })();
 let __ae_onRouteChange = null;
+"##;
 
+const WEB_CHANNEL_JS: &str = r##"
 function __ae_subscribeChannel(channel, handler) {
   if (typeof WebSocket === "undefined" || typeof location === "undefined") {
     return () => {};
@@ -1825,7 +1902,9 @@ const realtime = {
     }
   },
 };
+"##;
 
+const WEB_LIVE_JS: &str = r##"
 function __ae_subscribeLive(models, handler) {
   if (typeof EventSource === "undefined" || !Array.isArray(models) || models.length === 0) {
     return () => {};
@@ -1882,7 +1961,9 @@ function __ae_subscribeLive(models, handler) {
     if (es) { try { es.close(); } catch (_) {} es = null; }
   };
 }
+"##;
 
+const WEB_RPC_JS: &str = r##"
 async function __ae_rpc(service, method, args, expectResult = false) {
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
@@ -1922,7 +2003,9 @@ async function __ae_rpc(service, method, args, expectResult = false) {
     if (timer) clearTimeout(timer);
   }
 }
+"##;
 
+const WEB_UI_STORAGE_JS: &str = r##"
 let __aePendingFocus = null;
 function __ae_flushFocus() {
   if (!__aePendingFocus || typeof document === "undefined") return;
@@ -2125,7 +2208,9 @@ const storage = {
     } catch (_) {}
   },
 };
+"##;
 
+const WEB_DEVICE_JS: &str = r##"
 const device = {
   haptics: {
     impact(style = "medium") {
@@ -2174,7 +2259,9 @@ const device = {
     },
   },
 };
+"##;
 
+const WEB_VDOM_JS: &str = r##"
 let __aeModalClose = null;
 if (typeof document !== "undefined") {
   document.addEventListener("pointermove", (e) => {
@@ -2235,62 +2322,6 @@ function __ae_tabKey(event) {
 }
 
 const __aeSvgTags = new Set(["svg", "g", "defs", "linearGradient", "stop", "path", "rect", "polyline", "polygon", "circle", "line", "text", "title"]);
-function __ae_renderChart(kind, title, labels, values, tone, height, key = null, cssClass) {
-  const ls = Array.isArray(labels) ? labels.map(String) : [];
-  const vs = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
-  const n = Math.max(ls.length, vs.length);
-  const h = Math.max(110, Number(height) || 180);
-  const w = 480;
-  const padL = 28, padR = 16, padT = 18, padB = 30;
-  const cw = w - padL - padR;
-  const ch = h - padT - padB;
-  const maxVal = Math.max(1, ...vs.map((v) => Math.abs(v)));
-  const colors = { accent: "#6366f1", success: "#10b981", warning: "#f59e0b", danger: "#ef4444", neutral: "#64748b" };
-  const stroke = colors[String(tone || "accent")] || colors.accent;
-  const svgKids = [
-    __ae_h("line", { x1: padL, y1: padT + ch, x2: w - padR, y2: padT + ch, stroke: "rgba(148,163,184,0.28)", "stroke-width": "1" }, []),
-    __ae_h("line", { x1: padL, y1: padT + ch / 2, x2: w - padR, y2: padT + ch / 2, stroke: "rgba(148,163,184,0.14)", "stroke-dasharray": "3 3", "stroke-width": "1" }, []),
-  ];
-  const k = String(kind || "bar").toLowerCase();
-  if (n > 0) {
-    if (k === "line" || k === "area") {
-      const pts = [];
-      for (let i = 0; i < n; i++) {
-        const val = vs[i] || 0;
-        const x = padL + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
-        const y = padT + ch - (Math.max(0, val) / maxVal) * ch;
-        pts.push([x, y, val, ls[i] || String(i + 1)]);
-      }
-      const ptStr = pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
-      if (k === "area") {
-        const poly = `${padL},${padT + ch} ${ptStr} ${pts[pts.length - 1][0].toFixed(1)},${padT + ch}`;
-        svgKids.push(__ae_h("polygon", { points: poly, fill: stroke, "fill-opacity": "0.18" }, []));
-      }
-      svgKids.push(__ae_h("polyline", { points: ptStr, fill: "none", stroke, "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }, []));
-      for (const [x, y, val, lbl] of pts) {
-        svgKids.push(__ae_h("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: "4", fill: stroke }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
-        svgKids.push(__ae_h("text", { x: x.toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
-      }
-    } else {
-      const slot = cw / n;
-      const bw = Math.max(10, Math.min(44, slot * 0.62));
-      for (let i = 0; i < n; i++) {
-        const val = vs[i] || 0;
-        const lbl = ls[i] || String(i + 1);
-        const bh = Math.max(2, (Math.max(0, val) / maxVal) * ch);
-        const x = padL + i * slot + (slot - bw) / 2;
-        const y = padT + ch - bh;
-        svgKids.push(__ae_h("rect", { x: x.toFixed(1), y: y.toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), rx: "5", fill: stroke, opacity: "0.9" }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
-        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: Math.max(11, y - 5).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.78", "font-size": "10" }, [String(val)]));
-        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
-      }
-    }
-  }
-  const kids = [];
-  if (title) kids.push(__ae_h("div", { className: "ae-chart-title" }, [String(title)]));
-  kids.push(__ae_h("svg", { className: "ae-chart-svg", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet" }, svgKids));
-  return __ae_h("div", { className: "ae-chart" }, kids, key, cssClass);
-}
 
 function __ae_applyProps(el, prevProps, nextProps) {
   el.__aeHandlers = el.__aeHandlers || {};
@@ -2459,6 +2490,12 @@ function __ae_patchNode(parent, oldVNode, newVNode, index) {
   return newVNode;
 }
 
+function __ae_patch(root, oldVNode, newVNode) {
+  return __ae_patchNode(root, oldVNode, newVNode, 0);
+}
+"##;
+
+const WEB_CODEBLOCK_HL_JS: &str = r##"
 function __ae_hlCode(code, lang) {
   const src = String(code ?? "");
   const l = String(lang || "ae").toLowerCase();
@@ -2478,10 +2515,6 @@ function __ae_hlCode(code, lang) {
   }
   if (last < src.length) out.push(src.slice(last));
   return out;
-}
-
-function __ae_patch(root, oldVNode, newVNode) {
-  return __ae_patchNode(root, oldVNode, newVNode, 0);
 }
 "##;
 
@@ -3140,243 +3173,7 @@ body {
   text-align: right;
 }
 
-@keyframes ae-splash-bar {
-  0%   { transform: translateX(-100%); }
-  55%  { transform: translateX(0%); }
-  100% { transform: translateX(100%); }
-}
-@keyframes ae-splash-pulse {
-  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.35), 0 12px 40px rgba(20, 99, 76, 0.45); }
-  50%      { transform: scale(1.06); box-shadow: 0 0 0 16px rgba(52, 211, 153, 0), 0 16px 46px rgba(20, 99, 76, 0.65); }
-}
-
-.ae-splash {
-  position: fixed;
-  inset: 0;
-  z-index: 9500;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: #0D1915;
-  background-image:
-    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-  background-size: 28px 28px;
-  color: #F5F6F1;
-  overflow: hidden;
-  opacity: 1;
-  transform: scale(1);
-  visibility: visible;
-  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
-              transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
-              visibility 520ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.ae-splash[data-visible="false"] {
-  opacity: 0;
-  transform: scale(1.04);
-  visibility: hidden;
-  pointer-events: none;
-}
-.ae-splash-orb {
-  position: absolute;
-  border-radius: 999px;
-  filter: blur(72px);
-  pointer-events: none;
-  animation: ae-aurora 7s ease-in-out infinite;
-}
-.ae-splash-orb-a {
-  width: 440px;
-  height: 440px;
-  top: -120px;
-  left: -80px;
-  background: rgba(20, 99, 76, 0.55);
-}
-.ae-splash-orb-b {
-  width: 380px;
-  height: 380px;
-  bottom: -110px;
-  right: -70px;
-  background: rgba(217, 119, 6, 0.28);
-  animation-delay: -3.2s;
-}
-.ae-splash-inner {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  max-width: 520px;
-  gap: 14px;
-  animation: ae-fade-up 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.ae-splash-mark {
-  width: 68px;
-  height: 68px;
-  border-radius: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 32px;
-  color: #6EE7B7;
-  background: linear-gradient(145deg, rgba(20, 99, 76, 0.65), rgba(13, 25, 21, 0.9));
-  border: 1px solid rgba(110, 231, 183, 0.32);
-  animation: ae-splash-pulse 2.2s ease-in-out infinite;
-}
-.ae-splash-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 5px 12px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #A7F3D0;
-  background: rgba(20, 99, 76, 0.34);
-  border: 1px solid rgba(110, 231, 183, 0.25);
-}
-.ae-splash-title {
-  margin: 0;
-  font-size: clamp(32px, 5vw, 46px);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.08;
-  color: #F8FAF7;
-}
-.ae-splash-sub {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.5;
-  color: rgba(245, 246, 241, 0.72);
-  max-width: 440px;
-}
-.ae-splash-bar {
-  width: 220px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-  margin-top: 6px;
-}
-.ae-splash-bar-fill {
-  width: 65%;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #10B981, #6EE7B7, #FBBF24);
-  animation: ae-splash-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-.ae-splash-actions {
-  margin-top: 10px;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  justify-content: center;
-}
-.ae-splash-actions .ae-btn-secondary {
-  background: rgba(255, 255, 255, 0.10);
-  border-color: rgba(255, 255, 255, 0.22);
-  color: #F5F6F1;
-}
-.ae-splash-actions .ae-btn-secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.18);
-}
-
-@keyframes ae-modal-backdrop-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-@keyframes ae-modal-dialog-in {
-  from { opacity: 0; transform: translateY(18px) scale(0.96); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.ae-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 9000;
-  background: rgba(13, 25, 21, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  animation: ae-modal-backdrop-in 180ms ease both;
-}
-.ae-modal-dialog {
-  width: 100%;
-  max-width: 720px;
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--surface-border);
-  border-radius: 18px;
-  box-shadow: 0 24px 64px rgba(13, 25, 21, 0.32), 0 4px 14px rgba(13, 25, 21, 0.12);
-  overflow: hidden;
-  animation: ae-modal-dialog-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.ae-modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 18px 22px 14px;
-  border-bottom: 1px solid var(--surface-border);
-  background: var(--surface);
-}
-.ae-modal-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.ae-modal-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-.ae-modal-sub {
-  margin: 0;
-  font-size: 13px;
-  color: var(--muted);
-}
-.ae-modal-close {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  border-radius: var(--control-radius, 10px);
-  border: 1px solid var(--surface-border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color 150ms ease, transform 150ms ease;
-}
-.ae-modal-close:hover {
-  background: var(--surface-border);
-  transform: scale(1.05);
-}
-.ae-modal-body {
-  padding: 20px 22px 24px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
 @media (max-width: 639px) {
-  .ae-modal-backdrop { padding: 10px; align-items: flex-end; }
-  .ae-modal-dialog { max-height: 92vh; border-radius: 18px 18px 12px 12px; }
-  .ae-modal-header { padding: 14px 16px; }
-  .ae-modal-body { padding: 16px; }
   .ae-hide-mobile { display: none !important; }
 }
 @media (min-width: 640px) {
@@ -3557,8 +3354,253 @@ body {
   color: var(--muted);
   padding: 24px 14px;
 }
+"##;
 
-/* ---- v0.9.1 CodeBlock Primitive & Docs Theme ---- */
+const SPLASH_CSS: &str = r##"
+@keyframes ae-splash-bar {
+  0%   { transform: translateX(-100%); }
+  55%  { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+@keyframes ae-splash-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.35), 0 12px 40px rgba(20, 99, 76, 0.45); }
+  50%      { transform: scale(1.06); box-shadow: 0 0 0 16px rgba(52, 211, 153, 0), 0 16px 46px rgba(20, 99, 76, 0.65); }
+}
+
+.ae-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #0D1915;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: #F5F6F1;
+  overflow: hidden;
+  opacity: 1;
+  transform: scale(1);
+  visibility: visible;
+  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ae-splash[data-visible="false"] {
+  opacity: 0;
+  transform: scale(1.04);
+  visibility: hidden;
+  pointer-events: none;
+}
+.ae-splash-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(72px);
+  pointer-events: none;
+  animation: ae-aurora 7s ease-in-out infinite;
+}
+.ae-splash-orb-a {
+  width: 440px;
+  height: 440px;
+  top: -120px;
+  left: -80px;
+  background: rgba(20, 99, 76, 0.55);
+}
+.ae-splash-orb-b {
+  width: 380px;
+  height: 380px;
+  bottom: -110px;
+  right: -70px;
+  background: rgba(217, 119, 6, 0.28);
+  animation-delay: -3.2s;
+}
+.ae-splash-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 520px;
+  gap: 14px;
+  animation: ae-fade-up 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ae-splash-mark {
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  color: #6EE7B7;
+  background: linear-gradient(145deg, rgba(20, 99, 76, 0.65), rgba(13, 25, 21, 0.9));
+  border: 1px solid rgba(110, 231, 183, 0.32);
+  animation: ae-splash-pulse 2.2s ease-in-out infinite;
+}
+.ae-splash-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #A7F3D0;
+  background: rgba(20, 99, 76, 0.34);
+  border: 1px solid rgba(110, 231, 183, 0.25);
+}
+.ae-splash-title {
+  margin: 0;
+  font-size: clamp(32px, 5vw, 46px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  color: #F8FAF7;
+}
+.ae-splash-sub {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  color: rgba(245, 246, 241, 0.72);
+  max-width: 440px;
+}
+.ae-splash-bar {
+  width: 220px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.ae-splash-bar-fill {
+  width: 65%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10B981, #6EE7B7, #FBBF24);
+  animation: ae-splash-bar 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.ae-splash-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+}
+.ae-splash-actions .ae-btn-secondary {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #F5F6F1;
+}
+.ae-splash-actions .ae-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+"##;
+
+const MODAL_CSS: &str = r##"
+@keyframes ae-modal-backdrop-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ae-modal-dialog-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.ae-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(13, 25, 21, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: ae-modal-backdrop-in 180ms ease both;
+}
+.ae-modal-dialog {
+  width: 100%;
+  max-width: 720px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--surface-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(13, 25, 21, 0.32), 0 4px 14px rgba(13, 25, 21, 0.12);
+  overflow: hidden;
+  animation: ae-modal-dialog-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ae-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface);
+}
+.ae-modal-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ae-modal-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.ae-modal-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ae-modal-close {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: var(--control-radius, 10px);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.ae-modal-close:hover {
+  background: var(--surface-border);
+  transform: scale(1.05);
+}
+.ae-modal-body {
+  padding: 20px 22px 24px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+@media (max-width: 639px) {
+  .ae-modal-backdrop { padding: 10px; align-items: flex-end; }
+  .ae-modal-dialog { max-height: 92vh; border-radius: 18px 18px 12px 12px; }
+  .ae-modal-header { padding: 14px 16px; }
+  .ae-modal-body { padding: 16px; }
+}
+"##;
+
+const CODEBLOCK_CSS: &str = r##"
+/* ---- v0.9.1 CodeBlock Primitive ---- */
 .ae-codeblock {
   width: 100%;
   border-radius: 12px;
@@ -3614,7 +3656,9 @@ body {
 .ae-tok-str { color: #fde68a; }
 .ae-tok-num { color: #fb923c; }
 .ae-tok-cm { color: #64748b; font-style: italic; }
+"##;
 
+const DOCS_THEME_CSS: &str = r##"
 :root[data-ae-theme="docs"] {
   color-scheme: dark;
   --bg: #070910;
@@ -3721,6 +3765,9 @@ body {
   .ae-page-docs .ae-split { grid-template-columns: minmax(0, 1fr); }
   .ae-page-docs .ae-split > :first-child { position: static; max-height: none; }
 }
+"##;
+
+const FILEUPLOAD_CSS: &str = r##"
 .ae-fileupload {
   display: inline-flex;
   align-items: center;
@@ -3741,6 +3788,9 @@ body {
 }
 .ae-fileupload.is-disabled { opacity: 0.5; pointer-events: none; }
 .ae-fileupload-input { display: none; }
+"##;
+
+const CHART_CSS: &str = r##"
 .ae-chart {
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.2);
@@ -3754,6 +3804,9 @@ body {
   opacity: 0.88;
 }
 .ae-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+"##;
+
+const ACCORDION_CSS: &str = r##"
 .ae-accordion {
   border-radius: var(--control-radius, 10px);
   border: 1px solid rgba(148, 163, 184, 0.22);
@@ -3772,4 +3825,63 @@ body {
 .ae-accordion-head::after { content: "▾"; opacity: 0.65; transition: transform 140ms ease; }
 .ae-accordion[open] > .ae-accordion-head::after { transform: rotate(180deg); }
 .ae-accordion-body { padding: 0 15px 14px; display: flex; flex-direction: column; gap: 10px; }
+"##;
+
+const CHART_WEB_JS: &str = r##"
+function __ae_renderChart(kind, title, labels, values, tone, height, key = null, cssClass) {
+  const ls = Array.isArray(labels) ? labels.map(String) : [];
+  const vs = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
+  const n = Math.max(ls.length, vs.length);
+  const h = Math.max(110, Number(height) || 180);
+  const w = 480;
+  const padL = 28, padR = 16, padT = 18, padB = 30;
+  const cw = w - padL - padR;
+  const ch = h - padT - padB;
+  const maxVal = Math.max(1, ...vs.map((v) => Math.abs(v)));
+  const colors = { accent: "#6366f1", info: "#0284c7", success: "#10b981", warning: "#f59e0b", danger: "#ef4444", neutral: "#64748b" };
+  const stroke = colors[String(tone || "accent")] || colors.accent;
+  const svgKids = [
+    __ae_h("line", { x1: padL, y1: padT + ch, x2: w - padR, y2: padT + ch, stroke: "rgba(148,163,184,0.28)", "stroke-width": "1" }, []),
+    __ae_h("line", { x1: padL, y1: padT + ch / 2, x2: w - padR, y2: padT + ch / 2, stroke: "rgba(148,163,184,0.14)", "stroke-dasharray": "3 3", "stroke-width": "1" }, []),
+  ];
+  const k = String(kind || "bar").toLowerCase();
+  if (n > 0) {
+    if (k === "line" || k === "area") {
+      const pts = [];
+      for (let i = 0; i < n; i++) {
+        const val = vs[i] || 0;
+        const x = padL + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
+        const y = padT + ch - (Math.max(0, val) / maxVal) * ch;
+        pts.push([x, y, val, ls[i] || String(i + 1)]);
+      }
+      const ptStr = pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+      if (k === "area") {
+        const poly = `${padL},${padT + ch} ${ptStr} ${pts[pts.length - 1][0].toFixed(1)},${padT + ch}`;
+        svgKids.push(__ae_h("polygon", { points: poly, fill: stroke, "fill-opacity": "0.18" }, []));
+      }
+      svgKids.push(__ae_h("polyline", { points: ptStr, fill: "none", stroke, "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }, []));
+      for (const [x, y, val, lbl] of pts) {
+        svgKids.push(__ae_h("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: "4", fill: stroke }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
+        svgKids.push(__ae_h("text", { x: x.toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
+      }
+    } else {
+      const slot = cw / n;
+      const bw = Math.max(10, Math.min(44, slot * 0.62));
+      for (let i = 0; i < n; i++) {
+        const val = vs[i] || 0;
+        const lbl = ls[i] || String(i + 1);
+        const bh = Math.max(2, (Math.max(0, val) / maxVal) * ch);
+        const x = padL + i * slot + (slot - bw) / 2;
+        const y = padT + ch - bh;
+        svgKids.push(__ae_h("rect", { x: x.toFixed(1), y: y.toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), rx: "5", fill: stroke, opacity: "0.9" }, [__ae_h("title", {}, [`${lbl}: ${val}`])]));
+        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: Math.max(11, y - 5).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.78", "font-size": "10" }, [String(val)]));
+        svgKids.push(__ae_h("text", { x: (x + bw / 2).toFixed(1), y: (h - 8).toFixed(1), "text-anchor": "middle", fill: "currentColor", opacity: "0.68", "font-size": "10.5" }, [lbl.slice(0, 10)]));
+      }
+    }
+  }
+  const kids = [];
+  if (title) kids.push(__ae_h("div", { className: "ae-chart-title" }, [String(title)]));
+  kids.push(__ae_h("svg", { className: "ae-chart-svg", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet" }, svgKids));
+  return __ae_h("div", { className: "ae-chart" }, kids, key, cssClass);
+}
 "##;

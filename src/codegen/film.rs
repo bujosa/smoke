@@ -80,7 +80,7 @@ fn video_script(program: &Program) -> Result<String, String> {
         return Err("Video requires a local root view with initial state, pure functions and no services, externs or lifecycle hooks.".into());
     }
     let mut ctx = EmitCtx::from_program(program);
-    let mut script = String::from(CORE_RUNTIME_JS);
+    let mut script = emit_core_runtime_for(program, false);
     script.push_str(&emit_enums_js(program));
     script.push_str(&emit_models_js(program, &ctx));
     script.push_str(&emit_client_fns_js(program, &ctx));

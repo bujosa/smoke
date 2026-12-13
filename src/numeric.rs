@@ -1,7 +1,7 @@
 //! Signatures of the pure numeric namespaces `math` and `physics`.
 //!
 //! Every parameter accepts Int or Float. The functions need no capability and
-//! run the same way on every target. `CORE_RUNTIME_JS` holds their bodies.
+//! run the same way on every target. `CORE_BASE_JS` holds their bodies.
 //!
 //! `physics` has no fixed unit of length. Positions share one unit, such as
 //! pixels. Velocity is that unit per second, acceleration is that unit per

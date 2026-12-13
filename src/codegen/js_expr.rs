@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::json::escape_str;
 
-pub const CORE_RUNTIME_JS: &str = r#"
+pub const CORE_BASE_JS: &str = r#"
 function ok(value) { return { _tag: "Ok", value }; }
 function err(error) { return { _tag: "Err", error }; }
 function some(value) { return { _tag: "Some", value }; }
@@ -12,6 +12,9 @@ function none() { return None; }
 function Ok(value) { return ok(value); }
 function Err(error) { return err(error); }
 function Some(value) { return some(value); }
+function __ae_to_string(v) {
+  return v != null && typeof v === "object" && typeof v._tag === "string" ? v._tag : String(v);
+}
 
 function __ae_is_ok(v) { return Boolean(v && v._tag === "Ok"); }
 function __ae_is_err(v) { return Boolean(v && v._tag === "Err"); }
@@ -409,12 +412,6 @@ function __ae_extern_value(kind, raw, label, d1, d2) {
   return d1(raw, label);
 }
 
-// ---- net: outbound HTTP (uses [net]) ----
-let __aeNetMocks = null; // null = real network; array = test mode (unmocked calls return Err)
-function __ae_net_glob(pattern, target) {
-  const parts = String(pattern).split("*").map((s) => s.replace(/[.+?^${}()|[\]\\\/-]/g, "\\$&"));
-  return new RegExp("^" + parts.join(".*") + "$").test(target);
-}
 // A request deadline is recoverable by its caller. Cancellation of the entire
 // task unwinds it instead, even if a transport resolves after its signal fires.
 function __ae$requestScope(timeoutMs) {
@@ -429,6 +426,15 @@ function __ae$requestScope(timeoutMs) {
     group?.removeEventListener("abort", stop);
     if (group?.aborted) throw new Error("Task cancelled");
   } };
+}
+"#;
+
+pub const NET_RUNTIME_JS: &str = r#"
+// ---- net: outbound HTTP (uses [net]) ----
+let __aeNetMocks = null; // null = real network; array = test mode (unmocked calls return Err)
+function __ae_net_glob(pattern, target) {
+  const parts = String(pattern).split("*").map((s) => s.replace(/[.+?^${}()|[\]\\\/-]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".*") + "$").test(target);
 }
 async function __ae_net_request(method, url, body, opts) {
   const o = opts || {};
@@ -490,7 +496,9 @@ const net = {
   },
 };
 function __ae_net_test_mode() { __aeNetMocks = []; }
+"#;
 
+pub const AI_EMAIL_RUNTIME_JS: &str = r#"
 // ---- ai: zero-dependency native LLM completion, structured model extraction & embeddings (uses [ai]) ----
 let __aeAiMocks = null; // null = live provider; array = test mode (unmocked calls return Err)
 function __ae_ai_test_mode() { __aeAiMocks = []; }
@@ -877,7 +885,9 @@ const email = {
 return {ai, email};
 }
 const {ai, email} = __ae_bindProviders(__ae_ai_env);
+"#;
 
+pub const CRYPTO_RUNTIME_JS: &str = r#"
 // ---- crypto: universal pure SHA-256, Base64, UUID + server AES-256-GCM (uses [secrets]) ----
 function __ae_pure_sha256_bytes(bytes) {
   const K = [
@@ -989,6 +999,205 @@ const __ae_crypto = {
   },
 };
 "#;
+
+pub const CLIENT_AI_STUB_JS: &str = r#"
+const ai = {
+  cosine(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) return 0;
+    let dot = 0, na = 0, nb = 0;
+    for (let i = 0; i < a.length; i++) { const x = Number(a[i]) || 0, y = Number(b[i]) || 0; dot += x * y; na += x * x; nb += y * y; }
+    const d = Math.sqrt(na) * Math.sqrt(nb);
+    return d === 0 ? 0 : dot / d;
+  },
+};
+const email = {};
+"#;
+
+fn expr_uses_ident(expr: &Expr, target: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(n) => n == target,
+        ExprKind::Field { object, .. } => expr_uses_ident(object, target),
+        ExprKind::Index { object, index } => {
+            expr_uses_ident(object, target) || expr_uses_ident(index, target)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_uses_ident(callee, target)
+                || args.iter().any(|a| expr_uses_ident(&a.value, target))
+        }
+        ExprKind::Unary { expr: e, .. } | ExprKind::Try(e) => expr_uses_ident(e, target),
+        ExprKind::Binary { left, right, .. } => {
+            expr_uses_ident(left, target) || expr_uses_ident(right, target)
+        }
+        ExprKind::List(xs) => xs.iter().any(|x| expr_uses_ident(x, target)),
+        ExprKind::Map(ps) => ps
+            .iter()
+            .any(|(k, v)| expr_uses_ident(k, target) || expr_uses_ident(v, target)),
+        ExprKind::Template(parts) => parts.iter().any(|p| match p {
+            TemplatePart::Expr(e) => expr_uses_ident(e, target),
+            TemplatePart::Literal(_) => false,
+        }),
+        ExprKind::Lambda { body, .. } => expr_uses_ident(body, target),
+        ExprKind::Block(b) | ExprKind::Optimistic(b) => block_uses_ident(b, target),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            expr_uses_ident(cond, target)
+                || block_uses_ident(then_block, target)
+                || else_block
+                    .as_ref()
+                    .is_some_and(|b| block_uses_ident(b, target))
+        }
+        ExprKind::Match { subject, arms } => {
+            expr_uses_ident(subject, target)
+                || arms.iter().any(|a| expr_uses_ident(&a.body, target))
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_ident(block: &Block, target: &str) -> bool {
+    block.stmts.iter().any(|s| stmt_uses_ident(s, target))
+}
+
+fn stmt_uses_ident(stmt: &Stmt, target: &str) -> bool {
+    match stmt {
+        Stmt::Let { value, .. } => expr_uses_ident(value, target),
+        Stmt::Assign {
+            target: t, value, ..
+        } => expr_uses_ident(t, target) || expr_uses_ident(value, target),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(|e| expr_uses_ident(e, target)),
+        Stmt::Expr(e) => expr_uses_ident(e, target),
+        Stmt::Assert { cond, message, .. } => {
+            expr_uses_ident(cond, target)
+                || message.as_ref().is_some_and(|m| expr_uses_ident(m, target))
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_uses_ident(iter, target) || block_uses_ident(body, target)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_uses_ident(cond, target) || block_uses_ident(body, target)
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => false,
+    }
+}
+
+fn ui_nodes_use_ident(nodes: &[UiNode], target: &str) -> bool {
+    nodes.iter().any(|n| match n {
+        UiNode::Element {
+            props, children, ..
+        } => {
+            props.iter().any(|p| expr_uses_ident(&p.value, target))
+                || ui_nodes_use_ident(children, target)
+        }
+        UiNode::If {
+            cond,
+            then_nodes,
+            else_nodes,
+            ..
+        } => {
+            expr_uses_ident(cond, target)
+                || ui_nodes_use_ident(then_nodes, target)
+                || ui_nodes_use_ident(else_nodes, target)
+        }
+        UiNode::IfLet {
+            expr,
+            then_nodes,
+            else_nodes,
+            ..
+        } => {
+            expr_uses_ident(expr, target)
+                || ui_nodes_use_ident(then_nodes, target)
+                || ui_nodes_use_ident(else_nodes, target)
+        }
+        UiNode::For { iter, body, .. } => {
+            expr_uses_ident(iter, target) || ui_nodes_use_ident(body, target)
+        }
+        UiNode::Match { subject, arms, .. } => {
+            expr_uses_ident(subject, target)
+                || arms.iter().any(|a| ui_nodes_use_ident(&a.body, target))
+        }
+    })
+}
+
+pub fn program_uses_ident(program: &Program, target: &str) -> bool {
+    program.items.iter().any(|item| match item {
+        Item::Fn(f) => {
+            f.uses.iter().any(|u| u.name == target)
+                || block_uses_ident(&f.body, target)
+                || f.requires.iter().any(|e| expr_uses_ident(e, target))
+                || f.ensures.iter().any(|e| expr_uses_ident(e, target))
+        }
+        Item::Service(s) => s.methods.iter().any(|m| {
+            m.uses.iter().any(|u| u.name == target)
+                || block_uses_ident(&m.body, target)
+                || m.requires.iter().any(|e| expr_uses_ident(e, target))
+                || m.ensures.iter().any(|e| expr_uses_ident(e, target))
+        }),
+        Item::View(v) => {
+            v.uses.iter().any(|u| u.name == target)
+                || v.states.iter().any(|st| expr_uses_ident(&st.init, target))
+                || v.deriveds.iter().any(|d| expr_uses_ident(&d.expr, target))
+                || v.on_mount
+                    .as_ref()
+                    .is_some_and(|b| block_uses_ident(b, target))
+                || v.on_live
+                    .iter()
+                    .any(|hook| block_uses_ident(&hook.body, target))
+                || v.on_channel
+                    .iter()
+                    .any(|ch| block_uses_ident(&ch.body, target))
+                || v.methods.iter().any(|m| {
+                    m.uses.iter().any(|u| u.name == target) || block_uses_ident(&m.body, target)
+                })
+                || ui_nodes_use_ident(&v.render, target)
+        }
+        Item::Model(m) => m.fields.iter().any(|f| {
+            f.default
+                .as_ref()
+                .is_some_and(|e| expr_uses_ident(e, target))
+                || f.constraint
+                    .as_ref()
+                    .is_some_and(|e| expr_uses_ident(e, target))
+        }),
+        Item::Const(c) => expr_uses_ident(&c.value, target),
+        Item::Test(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) => false,
+    })
+}
+
+/// Tree-shaken core JS runtime: omits ~3.3 KB of net HTTP client, ~18 KB of AI/Email providers,
+/// and ~5.3 KB of Crypto whenever the program does not reference them (and never emits server-only AI/Email into browsers).
+pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) -> String {
+    let mut out = String::with_capacity(CORE_BASE_JS.len() + 256);
+    out.push_str(CORE_BASE_JS);
+    if program_uses_ident(program, "net") {
+        out.push_str(NET_RUNTIME_JS);
+    }
+    let needs_ai = program_uses_ident(program, "ai");
+    let needs_email = program_uses_ident(program, "email");
+    let needs_crypto = program_uses_ident(program, "crypto");
+    if allow_server_providers {
+        if needs_ai || needs_email {
+            out.push_str(AI_EMAIL_RUNTIME_JS);
+        } else {
+            out.push_str("\nconst __aeMailbox = [];\nfunction __ae_bindProviders() { return { ai: {}, email: {} }; }\n");
+            if needs_crypto {
+                out.push_str("function __ae_ai_env(k) { return (typeof process !== \"undefined\" && process.env && process.env[k]) ? String(process.env[k]) : \"\"; }\n");
+            }
+        }
+    } else if needs_ai {
+        out.push_str(CLIENT_AI_STUB_JS);
+    }
+    if needs_crypto {
+        out.push_str(CRYPTO_RUNTIME_JS);
+    }
+    out
+}
+
+pub fn emit_full_core_runtime() -> String {
+    format!("{CORE_BASE_JS}{NET_RUNTIME_JS}{AI_EMAIL_RUNTIME_JS}{CRYPTO_RUNTIME_JS}")
+}
 
 #[derive(Clone, Default)]
 pub struct EmitCtx {
@@ -2867,10 +3076,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             return format!("String({}).toUpperCase()", obj_js);
                         }
                         "to_string" if args.is_empty() => {
-                            return format!(
-                                "((__v) => (__v && typeof __v === \"object\" && typeof __v._tag === \"string\") ? __v._tag : String(__v))({})",
-                                obj_js
-                            );
+                            return format!("__ae_to_string({})", obj_js);
                         }
                         "replace" if args.len() == 2 => {
                             return format!(

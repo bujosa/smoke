@@ -2,10 +2,13 @@ use std::fs;
 use std::io::Cursor;
 
 use aether::analyze_file;
-use aether::codegen::{build_program, build_program_with_files, test_runner, BuildTarget};
+use aether::codegen::{
+    build_program, build_program_with_files, build_program_with_options, test_runner, BuildOptions,
+    BuildTarget,
+};
 use aether::dev::{
-    build_server_env, ensure_dev_secret, parse_dotenv, server_fingerprint, write_dev_hook,
-    write_hmr_state,
+    build_dev_targets, build_server_env, ensure_dev_secret, parse_dotenv, server_fingerprint,
+    write_dev_hook, write_hmr_state, write_hmr_state_with_kind,
 };
 use aether::json_parse::{parse_json, JsonVal};
 use aether::lsp::{
@@ -423,6 +426,157 @@ fn dev_server_env_precedence_and_extern_fingerprint() {
         fp1, fp2,
         "server_fingerprint must detect server-realm extern edits"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_targets_are_ultralight_without_mobile_bloat() {
+    let dir = std::env::temp_dir().join(format!("aether_dev_ultralight_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let out_dir = dir.join(".aether-dev");
+    fs::create_dir_all(out_dir.join("mobile")).unwrap();
+    fs::write(out_dir.join("mobile/App.tsx"), "// stale").unwrap();
+
+    // 1. API-only app: emits ONLY server/server.mjs, removes stale mobile/ and web/
+    let api_path = dir.join("api.oki");
+    fs::write(
+        &api_path,
+        "service Ping {\n  @get \"/ping\"\n  fn ping() -> String { return \"ok\" }\n}\n",
+    )
+    .unwrap();
+    let api_res = analyze_file(&api_path).unwrap();
+    assert!(!api_res.has_errors(), "{:#?}", api_res.diagnostics);
+    let has_web = build_dev_targets(&api_res.program, &api_res.files, &out_dir).unwrap();
+    assert!(!has_web, "API-only app should not build web target");
+    assert!(out_dir.join("server/server.mjs").is_file());
+    assert!(!out_dir.join("web").exists());
+    assert!(!out_dir.join("mobile").exists());
+
+    // 2. Fullstack app: emits ONLY server/ + web/, never mobile/
+    let fs_path = dir.join("full.oki");
+    fs::write(
+        &fs_path,
+        "service Ping {\n  @get \"/ping\"\n  fn ping() -> String { return \"ok\" }\n}\nview Home() uses [ui] {\n  render { Page(title: \"Hi\") { Heading(\"Hi\") } }\n}\nroute \"/\" -> Home\n",
+    )
+    .unwrap();
+    let fs_res = analyze_file(&fs_path).unwrap();
+    assert!(!fs_res.has_errors(), "{:#?}", fs_res.diagnostics);
+    let has_web = build_dev_targets(&fs_res.program, &fs_res.files, &out_dir).unwrap();
+    assert!(has_web, "Fullstack app should build web target");
+    assert!(out_dir.join("server/server.mjs").is_file());
+    assert!(out_dir.join("web/index.html").is_file());
+    assert!(out_dir.join("web/app.js").is_file());
+    assert!(out_dir.join("web/styles.css").is_file());
+    assert!(!out_dir.join("mobile").exists());
+
+    // 3. HMR state supports zero-reload CSS kind + dev hook uses fs.watch & swapCss
+    write_hmr_state_with_kind(&out_dir, 9, true, "css", None, &[]).unwrap();
+    let hmr_raw = fs::read_to_string(out_dir.join("hmr.json")).unwrap();
+    assert!(hmr_raw.contains("\"build_id\": 9"));
+    assert!(hmr_raw.contains("\"kind\": \"css\""));
+    let hook_path = write_dev_hook(&out_dir).unwrap();
+    let hook_src = fs::read_to_string(hook_path).unwrap();
+    assert!(hook_src.contains("fs.watch"));
+    assert!(hook_src.contains("swapCss"));
+    assert!(hook_src.contains("Orkalio Compile Error"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
+    let dir = std::env::temp_dir().join(format!("aether_treeshake_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.oki");
+    let res = analyze_file(&hello).unwrap();
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let out = dir.join("hello");
+    build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::All,
+        &out,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+
+    let server_js = fs::read_to_string(out.join("server/server.mjs")).unwrap();
+    let web_js = fs::read_to_string(out.join("web/app.js")).unwrap();
+    let web_css = fs::read_to_string(out.join("web/styles.css")).unwrap();
+    let mobile_rt = fs::read_to_string(out.join("mobile/aether-runtime.js")).unwrap();
+
+    // Server omits unused tasks/channels, SQLite/JSON DB, AI/email, net, crypto, Turso sync
+    for forbidden in [
+        "__ae_ai_provider",
+        "__ae$select",
+        "createSqliteDb",
+        "__ae_net_request",
+        "libsql-http",
+        "__ae_pure_sha256_bytes",
+    ] {
+        assert!(
+            !server_js.contains(forbidden),
+            "hello.oki server.mjs should tree-shake {forbidden}"
+        );
+    }
+
+    // Web JS omits server providers, chart, codeblock highlighter, ws/live, device, net, crypto
+    for forbidden in [
+        "__ae_ai_provider",
+        "__ae_renderChart",
+        "__ae_hlCode",
+        "__ae_subscribeChannel",
+        "__ae_subscribeLive",
+        "__ae_net_request",
+        "__ae_pure_sha256_bytes",
+        "device.camera.capture",
+    ] {
+        assert!(
+            !web_js.contains(forbidden),
+            "hello.oki web/app.js should tree-shake {forbidden}"
+        );
+    }
+
+    // Web CSS omits unused Splash, Modal, CodeBlock, Docs theme, Chart, Accordion styles
+    for forbidden in [
+        ".ae-splash",
+        ".ae-modal-backdrop",
+        ".ae-codeblock",
+        ".ae-page-docs",
+        ".ae-chart-svg",
+        ".ae-accordion",
+    ] {
+        assert!(
+            !web_css.contains(forbidden),
+            "hello.oki web/styles.css should tree-shake {forbidden}"
+        );
+    }
+
+    // Mobile runtime never embeds server-only LLM API providers
+    assert!(!mobile_rt.contains("api.openai.com"));
+    assert!(!mobile_rt.contains("api.anthropic.com"));
+
+    // Verify all emitted JS parses cleanly in Node
+    for js_file in [
+        out.join("server/server.mjs"),
+        out.join("web/app.js"),
+        out.join("mobile/aether-runtime.js"),
+    ] {
+        let chk = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&js_file)
+            .output()
+            .unwrap();
+        assert!(
+            chk.status.success(),
+            "{} failed node --check: {}",
+            js_file.display(),
+            String::from_utf8_lossy(&chk.stderr)
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

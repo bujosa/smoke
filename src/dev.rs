@@ -3,7 +3,7 @@
 //! Features (zero external crates):
 //! - Loads `.env` next to the entry file (or cwd) and reloads on edit
 //! - Persists `.aether-dev/secret` so HMAC auth sessions survive restarts
-//! - Polls mtimes of source files, CSS imports, externs and `.env` every 200ms
+//! - Polls mtimes of source files, CSS imports, externs and `.env` every 50ms
 //! - Writes `.aether-dev/hmr.json` atomically and serves SSE `/_aether/hmr` via `AETHER_DEV_HOOK`
 //! - Injects auto-reload + compile-error overlay into HTML only in dev mode
 //! - Restarts backend child ONLY when `server.mjs` or `.env` changes; closes child cleanly on stdin EOF
@@ -122,6 +122,24 @@ pub fn write_hmr_state(
     files: Option<&FileMap>,
     diagnostics: &[Diagnostic],
 ) -> Result<(), String> {
+    write_hmr_state_with_kind(
+        out_dir,
+        build_id,
+        ok,
+        if ok { "full" } else { "error" },
+        files,
+        diagnostics,
+    )
+}
+
+pub fn write_hmr_state_with_kind(
+    out_dir: &Path,
+    build_id: u64,
+    ok: bool,
+    kind: &str,
+    files: Option<&FileMap>,
+    diagnostics: &[Diagnostic],
+) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let diags_json: Vec<Json> = diagnostics
         .iter()
@@ -153,6 +171,7 @@ pub fn write_hmr_state(
     let payload = Json::obj(vec![
         ("build_id", Json::Num(build_id as i64)),
         ("ok", Json::Bool(ok)),
+        ("kind", Json::s(kind)),
         ("diagnostics", Json::Arr(diags_json)),
     ])
     .to_pretty();
@@ -310,15 +329,55 @@ fn stop_child(child: &mut Option<Child>) {
     if let Some(mut c) = child.take() {
         // Closing stdin signals the dev-hook to shut down gracefully
         drop(c.stdin.take());
-        let deadline = Instant::now() + Duration::from_millis(800);
+        let deadline = Instant::now() + Duration::from_millis(400);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = c.try_wait() {
                 return;
             }
-            thread::sleep(Duration::from_millis(40));
+            thread::sleep(Duration::from_millis(10));
         }
         let _ = c.kill();
         let _ = c.wait();
+    }
+}
+
+/// Build only the targets actually served in dev mode (`server` + `web` when views exist).
+/// Never emits Expo/mobile files during `dev`, keeping `.aether-dev/` ultralight and fast.
+pub fn build_dev_targets(
+    program: &Program,
+    files: &FileMap,
+    out_dir: &Path,
+) -> Result<bool, String> {
+    build_program_with_files(program, files, BuildTarget::Server, out_dir)?;
+    let has_web = crate::codegen::find_root_view(program).is_some();
+    if has_web {
+        build_program_with_files(program, files, BuildTarget::Web, out_dir)?;
+    } else {
+        let web_dir = out_dir.join("web");
+        if web_dir.exists() {
+            let _ = fs::remove_dir_all(&web_dir);
+        }
+    }
+    let mobile_dir = out_dir.join("mobile");
+    if mobile_dir.exists() {
+        let _ = fs::remove_dir_all(&mobile_dir);
+    }
+    Ok(has_web)
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct WebSnapshot {
+    html: String,
+    js: String,
+    css: String,
+}
+
+fn read_web_snapshot(out_dir: &Path) -> WebSnapshot {
+    let web_dir = out_dir.join("web");
+    WebSnapshot {
+        html: fs::read_to_string(web_dir.join("index.html")).unwrap_or_default(),
+        js: fs::read_to_string(web_dir.join("app.js")).unwrap_or_default(),
+        css: fs::read_to_string(web_dir.join("styles.css")).unwrap_or_default(),
     }
 }
 
@@ -410,18 +469,28 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         eprintln!("Console program detected. Use '{bin} run' instead.");
         return 1;
     }
-    if let Err(e) =
-        build_program_with_files(&initial.program, &initial.files, BuildTarget::All, &out_dir)
-    {
-        eprintln!("Build failed: {}", e);
-        return 1;
+    let stale_mobile = out_dir.join("mobile");
+    if stale_mobile.exists() {
+        let _ = fs::remove_dir_all(&stale_mobile);
     }
+    let has_web = match build_dev_targets(&initial.program, &initial.files, &out_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("Build failed: {}", e);
+            return 1;
+        }
+    };
 
     let mut build_id: u64 = 1;
-    let _ = write_hmr_state(&out_dir, build_id, true, Some(&initial.files), &[]);
+    let _ = write_hmr_state_with_kind(&out_dir, build_id, true, "full", Some(&initial.files), &[]);
 
     let server_path = out_dir.join("server").join("server.mjs");
     let mut last_server_fp = server_fingerprint(&initial.program, &server_path);
+    let mut last_web = if has_web {
+        read_web_snapshot(&out_dir)
+    } else {
+        WebSnapshot::default()
+    };
     let mut pending_env_restart = false;
     let (mut dotenv_path, mut dotenv_vars) = load_dotenv_for(&entry_path);
     let mut watched_paths = collect_watch_paths(
@@ -433,17 +502,18 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     let mut last_mtimes = snapshot_mtimes(&watched_paths);
 
     let runtime = detect_runtime();
+    let mode_label = if has_web {
+        "server + web"
+    } else {
+        "server only"
+    };
     println!(
-        "[{bin}] Compiled '{}' ({} file(s)) in {}ms",
+        "[{bin}] Ready '{}' ({} file(s), {mode_label}) in {}ms",
         file_path,
-        initial.files.entries.len(),
+        initial.files.entries.len() + initial.program.stylesheets.len(),
         start.elapsed().as_millis()
     );
-    let preview = if crate::codegen::find_root_view(&initial.program).is_none() {
-        "/_orkalio/docs"
-    } else {
-        ""
-    };
+    let preview = if !has_web { "/_orkalio/docs" } else { "" };
     println!(
         "[{bin}] Watching for changes — live dev server ({runtime}) at http://localhost:{port}{preview}"
     );
@@ -471,7 +541,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     };
 
     loop {
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(50));
 
         // Check if child exited unexpectedly
         if let Some(c) = child.as_mut() {
@@ -516,10 +586,11 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                     for d in &res.diagnostics {
                         eprint!("{}", d.render_human_with_map(&res.files));
                     }
-                    let _ = write_hmr_state(
+                    let _ = write_hmr_state_with_kind(
                         &out_dir,
                         build_id,
                         false,
+                        "error",
                         Some(&res.files),
                         &res.diagnostics,
                     );
@@ -530,25 +601,49 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                     eprintln!("[{bin}] The entry is a console program. Use '{bin} run'.");
                     continue;
                 }
-                if let Err(e) =
-                    build_program_with_files(&res.program, &res.files, BuildTarget::All, &out_dir)
-                {
-                    eprintln!("[{bin}] Build failed: {}", e);
-                    continue;
-                }
+                let rebuilt_web = match build_dev_targets(&res.program, &res.files, &out_dir) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("[{bin}] Build failed: {}", e);
+                        continue;
+                    }
+                };
 
                 let new_server_fp = server_fingerprint(&res.program, &server_path);
                 let server_changed =
                     new_server_fp != last_server_fp || pending_env_restart || child.is_none();
                 last_server_fp = new_server_fp;
 
-                let _ = write_hmr_state(&out_dir, build_id, true, Some(&res.files), &[]);
+                let new_web = if rebuilt_web {
+                    read_web_snapshot(&out_dir)
+                } else {
+                    WebSnapshot::default()
+                };
+                let css_only = !server_changed
+                    && rebuilt_web
+                    && new_web.css != last_web.css
+                    && new_web.js == last_web.js
+                    && new_web.html == last_web.html;
+                last_web = new_web;
+
+                let hmr_kind = if server_changed {
+                    "full"
+                } else if css_only {
+                    "css"
+                } else {
+                    "web"
+                };
+
+                let _ = write_hmr_state_with_kind(
+                    &out_dir,
+                    build_id,
+                    true,
+                    hmr_kind,
+                    Some(&res.files),
+                    &[],
+                );
 
                 if server_changed {
-                    println!(
-                        "[{bin}] Rebuilt in {}ms — restarting backend & reloading browser...",
-                        rebuild_start.elapsed().as_millis()
-                    );
                     stop_child(&mut child);
                     match spawn_server(
                         runtime,
@@ -562,12 +657,21 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
                         Ok(c) => {
                             child = Some(c);
                             pending_env_restart = false;
+                            println!(
+                                "[{bin}] Backend restarted in {}ms — reloading browser...",
+                                rebuild_start.elapsed().as_millis()
+                            );
                         }
                         Err(e) => eprintln!("{}", e),
                     }
+                } else if css_only {
+                    println!(
+                        "[{bin}] CSS hot-swapped in {}ms (zero reload)",
+                        rebuild_start.elapsed().as_millis()
+                    );
                 } else {
                     println!(
-                        "[{bin}] Rebuilt UI in {}ms — hot-reloading browser...",
+                        "[{bin}] UI hot-reloaded in {}ms (no server restart)",
                         rebuild_start.elapsed().as_millis()
                     );
                 }
@@ -579,8 +683,9 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     }
 }
 
-const DEV_HOOK_MJS: &str = r##"// Aether v0.5 Dev HMR Hook (only loaded by `aether dev`, never in production builds)
+const DEV_HOOK_MJS: &str = r##"// Orkalio Ultralight Dev HMR Hook (only loaded by `orkalio dev`, never in production builds)
 import fs from "node:fs";
+import path from "node:path";
 
 const HMR_PATH = process.env.AETHER_HMR_PATH || "";
 const clients = new Set();
@@ -588,16 +693,16 @@ let lastRaw = "";
 
 function readHmrRaw() {
   if (!HMR_PATH || !fs.existsSync(HMR_PATH)) {
-    return JSON.stringify({ build_id: 0, ok: true, diagnostics: [] });
+    return JSON.stringify({ build_id: 0, ok: true, kind: "full", diagnostics: [] });
   }
   try {
     return fs.readFileSync(HMR_PATH, "utf8");
   } catch (_) {
-    return lastRaw || JSON.stringify({ build_id: 0, ok: true, diagnostics: [] });
+    return lastRaw || JSON.stringify({ build_id: 0, ok: true, kind: "full", diagnostics: [] });
   }
 }
 
-setInterval(() => {
+function broadcastIfChanged() {
   const raw = readHmrRaw();
   if (raw && raw !== lastRaw) {
     lastRaw = raw;
@@ -606,7 +711,19 @@ setInterval(() => {
       try { res.write(msg); } catch (_) { clients.delete(res); }
     }
   }
-}, 150).unref();
+}
+
+if (HMR_PATH) {
+  try {
+    const dir = path.dirname(HMR_PATH);
+    const watcher = fs.watch(dir, { persistent: false }, (_ev, name) => {
+      const f = name ? String(name) : "";
+      if (!f || f === path.basename(HMR_PATH) || f.startsWith(".hmr.")) broadcastIfChanged();
+    });
+    if (typeof watcher.unref === "function") watcher.unref();
+  } catch (_) {}
+}
+setInterval(broadcastIfChanged, 1000).unref();
 
 const CLIENT_SNIPPET = `
 <script>
@@ -617,7 +734,7 @@ const CLIENT_SNIPPET = `
     if (!overlay) {
       overlay = document.createElement("div");
       overlay.id = "__ae_hmr_overlay";
-      overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.92);color:#f8fafc;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px;overflow:auto;";
+      overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.92);backdrop-filter:blur(6px);color:#f8fafc;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px;overflow:auto;";
       document.body.appendChild(overlay);
     }
     const items = (diags || []).map((d) =>
@@ -627,9 +744,20 @@ const CLIENT_SNIPPET = `
       (d.hint ? '<div style="color:#93c5fd;margin-top:6px;font-size:13px;">Hint: ' + String(d.hint).replace(/</g, "&lt;") + '</div>' : '') +
       '</div>'
     ).join("");
-    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Aether Compile Error</h2>' + items + '</div>';
+    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Orkalio Compile Error</h2>' + items + '</div>';
   }
   function clearOverlay() { if (overlay) { overlay.remove(); overlay = null; } }
+  function swapCss(buildId) {
+    let swapped = false;
+    for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+      const href = link.getAttribute("href") || "";
+      if (!href || href.startsWith("http://") || href.startsWith("https://")) continue;
+      const clean = href.split("?")[0];
+      link.setAttribute("href", clean + "?t=" + buildId);
+      swapped = true;
+    }
+    return swapped;
+  }
   function connect() {
     const es = new EventSource("/_aether/hmr");
     es.onmessage = (ev) => {
@@ -643,13 +771,15 @@ const CLIENT_SNIPPET = `
         if (baseBuildId === null) {
           baseBuildId = data.build_id;
         } else if (data.build_id !== baseBuildId) {
+          baseBuildId = data.build_id;
+          if (data.kind === "css" && swapCss(data.build_id)) return;
           window.location.reload();
         }
       } catch (_) {}
     };
     es.onerror = () => {
       es.close();
-      setTimeout(connect, 450);
+      setTimeout(connect, 100);
     };
   }
   connect();

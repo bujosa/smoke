@@ -179,6 +179,15 @@ pub fn build_program_with_options(
     build_program_inner(program, files, target, out_dir, options)
 }
 
+fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == contents {
+            return Ok(());
+        }
+    }
+    fs::write(path, contents).map_err(|e| e.to_string())
+}
+
 fn build_program_inner(
     program: &Program,
     files: Option<&FileMap>,
@@ -313,7 +322,7 @@ fn build_program_inner(
         if options.minify {
             code = minify::minify_js(&code);
         }
-        fs::write(&server_path, code).map_err(|e| e.to_string())?;
+        write_if_changed(&server_path, &code)?;
         artifacts.push(BuildArtifact {
             target: "server".to_string(),
             path: server_path,
@@ -328,9 +337,9 @@ fn build_program_inner(
         let html_path = web_dir.join("index.html");
         let js_path = web_dir.join("app.js");
         let css_path = web_dir.join("styles.css");
-        fs::write(&html_path, bundle.html).map_err(|e| e.to_string())?;
-        fs::write(&js_path, bundle.js).map_err(|e| e.to_string())?;
-        fs::write(&css_path, bundle.css).map_err(|e| e.to_string())?;
+        write_if_changed(&html_path, &bundle.html)?;
+        write_if_changed(&js_path, &bundle.js)?;
+        write_if_changed(&css_path, &bundle.css)?;
         artifacts.push(BuildArtifact {
             target: "web".to_string(),
             path: html_path,

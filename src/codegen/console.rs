@@ -114,7 +114,7 @@ pub fn emit(program: &Program, local: bool) -> Result<String, String> {
             extern_file_urls: local,
             ..EmitCtx::from_program(program)
         };
-        let mut source = String::from(CORE_RUNTIME_JS);
+        let mut source = emit_core_runtime_for(program, true);
         source.push_str(&emit_enums_js(program));
         source.push_str(&emit_models_js(program, &ctx));
         source.push_str(&emit_shared_fns_js(program, &ctx));

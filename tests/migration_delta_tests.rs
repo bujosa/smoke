@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 use aether::ast::Program;
 use aether::codegen::backend::{emit_db_schema_js, DB_RUNTIME_JS};
-use aether::codegen::js_expr::{EmitCtx, CORE_RUNTIME_JS};
+use aether::codegen::js_expr::{emit_full_core_runtime, EmitCtx};
 use aether::json::escape_str;
 use aether::json_parse::parse_json;
 use aether::mcp::McpServer;
@@ -110,7 +110,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const Database = typeof Bun === "undefined" ? (await import("node:sqlite")).DatabaseSync : (await import("bun:sqlite")).Database;
 "#,
     );
-    js.push_str(CORE_RUNTIME_JS);
+    js.push_str(&emit_full_core_runtime());
     js.push_str(DB_RUNTIME_JS);
     js.push_str(&emit_db_schema_js(&after, &EmitCtx::from_program(&after)));
     js.push_str(&format!(
