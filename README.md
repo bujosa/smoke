@@ -184,7 +184,7 @@ orkalio migrate examples/migrations/after.ae --from examples/migrations/before.a
 - Tras compilar en modo release, `node scripts/check-mcp.mjs` comprueba las 23 herramientas del servidor MCP en una carpeta temporal.
 - Ejecuta `node scripts/check-examples.mjs` para comprobar en carpetas temporales los diecisiete proyectos de referencia del kit. Necesita el compilador en modo release o la ruta absoluta en `ORKALIO_BIN`.
 - Los ejemplos completos están en [apps](apps). [src](src) contiene el compilador y [templates](templates) las plantillas integradas.
-- El portal vive en un repositorio aparte. Si su copia de desarrollo está en `repos/aether-docs`, ejecuta `bash scripts/build-docs.sh` para validar las referencias, probar los ejemplos y generar el portal.
+- El portal vive en un repositorio aparte. Si su copia de desarrollo está en `repos/orkalio-docs`, ejecuta `bash scripts/build-docs.sh` para validar las referencias, probar los ejemplos y generar el portal.
 - `bash scripts/pack-orkalio.sh` prepara los ejecutables locales, el VSIX y diez ejemplos en `target/`. Incluye el portal cuando está disponible.
 
 Los proyectos con `.toco` o `.ae` siguen abriendo sin migración. Se conservan el nombre interno del paquete Rust, las variables `AETHER_*` y las rutas `/_aether/` para los clientes existentes.

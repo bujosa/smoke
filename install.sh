@@ -7,8 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
   TMP_SRC="$(mktemp -d)"
   trap 'rm -rf "$TMP_SRC"' EXIT
-  git clone --depth 1 https://github.com/bujosa/aether.git "$TMP_SRC/aether"
-  SCRIPT_DIR="$TMP_SRC/aether"
+  git clone --depth 1 https://github.com/bujosa/orkalio.git "$TMP_SRC/orkalio"
+  SCRIPT_DIR="$TMP_SRC/orkalio"
 fi
 
 echo "Building Orkalio, Toco and Aether…"

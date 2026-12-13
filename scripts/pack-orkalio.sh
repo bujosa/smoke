@@ -60,10 +60,10 @@ node "$kit/scripts/eval-agents.mjs" --reference
 node "$kit/scripts/check-mcp.mjs" "$kit/bin/orkalio"
 node "$kit/scripts/check-examples.mjs"
 (cd "$kit" && unset ORKALIO_BIN && node --test tests/{checkout,tiendas,registro,task_groups}.mjs)
-if [ -f repos/aether-docs/docs.oki ]; then
+if [ -f repos/orkalio-docs/docs.oki ]; then
   ORKALIO_BIN="$kit/bin/orkalio" bash scripts/build-docs.sh
   (
-    cd repos/aether-docs
+    cd repos/orkalio-docs
     mkdir -p "$kit/portal/docs" "$kit/portal/scripts" "$kit/portal/guides"
     cp README.md LICENSE docs.oki orkalio.json llms.txt leer.html "$kit/portal/"
     cp docs/*.oki docs/*.svg docs/playground.mjs "$kit/portal/docs/"
