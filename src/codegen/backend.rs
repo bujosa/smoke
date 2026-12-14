@@ -4,9 +4,9 @@ use crate::codegen::js_expr::*;
 use crate::json::escape_str;
 use crate::openapi::build_openapi_compact_json;
 
-macro_rules! db_runtime {
-    ($tasks:expr, $driver:expr, $queue:expr) => {
-        concat!($tasks, r#"
+macro_rules! server_db_helpers_js {
+    () => {
+        r#"
 function __ae_db_plain(v) {
   if (v && typeof v === "object" && v._tag === "Some") return v.value;
   if (v === undefined || (v && typeof v === "object" && v._tag === "None")) return null;
@@ -15,18 +15,16 @@ function __ae_db_plain(v) {
 function __ae_db_is_thenable(v) {
   return Boolean(v && typeof v === "object" && typeof v.then === "function");
 }
+"#
+    };
+}
 
-"#, $driver, r#"
+macro_rules! server_auth_core_js {
+    () => {
+        r#"
 const __aeAuthStore = new AsyncLocalStorage();
 const __aeAuthSecret = (typeof process !== "undefined" && process.env.AETHER_AUTH_SECRET)
   || crypto.randomBytes(32).toString("hex");
-let __aeTestAuthUser = null;
-
-function __aeSignPayload(payload) {
-  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", __aeAuthSecret).update(body).digest("base64url");
-  return `${body}.${sig}`;
-}
 
 function __aeVerifyToken(token) {
   if (typeof token !== "string") return null;
@@ -46,6 +44,20 @@ function __aeVerifyToken(token) {
   } catch (_) {
     return null;
   }
+}
+"#
+    };
+}
+
+macro_rules! server_auth_api_js {
+    () => {
+        r#"
+let __aeTestAuthUser = null;
+
+function __aeSignPayload(payload) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", __aeAuthSecret).update(body).digest("base64url");
+  return `${body}.${sig}`;
 }
 
 const auth = {
@@ -100,7 +112,13 @@ const auth = {
     __aeTestAuthUser = null;
   },
 };
+"#
+    };
+}
 
+macro_rules! server_fs_js {
+    () => {
+        r#"
 // ---- fs: sandboxed server file storage (uses [fs.read] / [fs.write]) ----
 const __aeMemFs = new Map();
 function __aeFsSafeRel(rel) {
@@ -181,7 +199,13 @@ const fs = {
   },
 };
 function __ae_fs_reset() { __aeMemFs.clear(); }
+"#
+    };
+}
 
+macro_rules! server_http_ctx_js {
+    () => {
+        r#"
 // ---- http: per-request server metadata (headers, method, path, ip) ----
 const __aeTestHttpHeaders = new Map();
 const http = {
@@ -230,7 +254,13 @@ const http = {
   },
 };
 function __ae_http_reset() { __aeTestHttpHeaders.clear(); }
+"#
+    };
+}
 
+macro_rules! server_env_js {
+    () => {
+        r#"
 // ---- env: server-only configuration (uses [env]); env.set is test-only ----
 const __aeEnvOverrides = new Map();
 const env = {
@@ -249,7 +279,13 @@ const env = {
   },
 };
 function __ae_env_reset() { __aeEnvOverrides.clear(); }
+"#
+    };
+}
 
+macro_rules! server_realtime_js {
+    () => {
+        r#"
 // ---- realtime: bidirectional WebSocket pub/sub & presence rooms (uses [net]) ----
 const __aeWsRooms = new Map();
 function __aeWsJoin(channel, client) {
@@ -296,14 +332,13 @@ const realtime = {
     return set ? set.size : 0;
   },
 };
-
-"#, $queue)
+"#
     };
 }
 
-pub const DB_RUNTIME_JS: &str = db_runtime!(
-    concat!(include_str!("tasks.js"), include_str!("channels.js")),
-    r#"
+macro_rules! sqlite_driver_js {
+    () => {
+        r#"
 function createJsonDb(filePath = null) {
   let tables = new Map();
   let schema = {};
@@ -1534,27 +1569,26 @@ async function createAetherDb() {
 
 const db = await createAetherDb();
 
-"#,
-    concat!(include_str!("queue_sqlite.js"), include_str!("queue.js"))
-);
-const POSTGRES_RUNTIME_JS: &str = db_runtime!(
-    "",
-    include_str!("postgres.js"),
-    include_str!("postgres_queue.js")
-);
-const MYSQL_RUNTIME_JS: &str =
-    db_runtime!("", include_str!("mysql.js"), include_str!("mysql_queue.js"));
-const MONGO_RUNTIME_JS: &str =
-    db_runtime!("", include_str!("mongo.js"), include_str!("mongo_queue.js"));
+"#
+    };
+}
 
-const NO_QUEUE_STUB_JS: &str = r#"
-function __ae_queue_register() {}
-async function __ae_queue_stats() { return { storage: "none", pending: 0, dead_letters: 0, completed: 0, topics: [] }; }
-"#;
+pub const DB_RUNTIME_JS: &str = concat!(
+    include_str!("tasks.js"),
+    include_str!("channels.js"),
+    server_db_helpers_js!(),
+    sqlite_driver_js!(),
+    server_auth_core_js!(),
+    server_auth_api_js!(),
+    server_fs_js!(),
+    server_http_ctx_js!(),
+    server_env_js!(),
+    server_realtime_js!(),
+    include_str!("queue_sqlite.js"),
+    include_str!("queue.js")
+);
 
-const MINIMAL_NO_DB_RUNTIME_JS: &str = db_runtime!(
-    "",
-    r#"
+const NO_DB_STUB_JS: &str = r#"
 const db = {
   driver: "none",
   async __init() {},
@@ -1562,12 +1596,12 @@ const db = {
   reset() {},
   close() {},
 };
-"#,
-    r#"
+"#;
+
+const NO_QUEUE_STUB_JS: &str = r#"
 function __ae_queue_register() {}
 async function __ae_queue_stats() { return { storage: "none", pending: 0, dead_letters: 0, completed: 0, topics: [] }; }
-"#
-);
+"#;
 
 fn program_uses_tasks(program: &Program, ctx: &EmitCtx) -> bool {
     !ctx.task_ops.is_empty()
@@ -1793,16 +1827,18 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
                 ));
                 if needs_user {
                     if returns_result {
-                        out.push_str("    if (!auth.user) return err(\"No autorizado: inicia sesión primero\");\n");
+                        out.push_str(
+                            "    if (!auth.user) return err(\"Unauthorized: sign in first\");\n",
+                        );
                     } else {
-                        out.push_str("    if (!auth.user) throw Object.assign(new Error(\"No autorizado: inicia sesión primero\"), { statusCode: 401 });\n");
+                        out.push_str("    if (!auth.user) throw Object.assign(new Error(\"Unauthorized: sign in first\"), { statusCode: 401 });\n");
                     }
                 }
                 if needs_admin {
                     if returns_result {
-                        out.push_str("    if (!auth.admin) return err(\"Acceso denegado: se requiere rol admin\");\n");
+                        out.push_str("    if (!auth.admin) return err(\"Forbidden: admin role required\");\n");
                     } else {
-                        out.push_str("    if (!auth.admin) throw Object.assign(new Error(\"Acceso denegado: se requiere rol admin\"), { statusCode: 403 });\n");
+                        out.push_str("    if (!auth.admin) throw Object.assign(new Error(\"Forbidden: admin role required\"), { statusCode: 403 });\n");
                     }
                 }
                 out.push_str(&emit_fn_body(m, ctx, "    ", Some(&s.name)));
@@ -2229,78 +2265,27 @@ pub fn emit_mongo_server(program: &Program) -> String {
 }
 
 fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> String {
-    let mut out = String::new();
-
     let brand = crate::brand::Brand::for_program(program).title();
-    out.push_str(&format!("// Generated by {brand} for Node.js and Bun\n"));
-    out.push_str("import __aeNodeHttp from \"node:http\";\n");
-    out.push_str("import { EventEmitter as __AeEventEmitter } from \"node:events\";\n");
-    out.push_str("import __aeNodeFs from \"node:fs\";\n");
-    out.push_str("import __aeNodeZlib from \"node:zlib\";\n");
-    out.push_str("import path from \"node:path\";\n");
-    out.push_str("import crypto from \"node:crypto\";\n");
-    out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
-    out.push_str("import { fileURLToPath } from \"node:url\";\n");
-    out.push_str(super::ENV_ALIAS_JS);
-    out.push_str(&emit_core_runtime_for(program, true));
-    let needs_tasks = program_uses_tasks(program, &ctx);
-    let needs_db = driver != ServerDbDriver::Sqlite || program_uses_db(program);
-    if driver != ServerDbDriver::Sqlite {
-        if needs_tasks {
-            out.push_str(include_str!("tasks.js"));
-            out.push_str(include_str!("channels.js"));
-        }
-        match driver {
-            ServerDbDriver::Postgres => out.push_str(POSTGRES_RUNTIME_JS),
-            ServerDbDriver::Mysql => out.push_str(MYSQL_RUNTIME_JS),
-            ServerDbDriver::Mongo => out.push_str(MONGO_RUNTIME_JS),
-            ServerDbDriver::Sqlite => unreachable!(),
-        }
-    } else if !needs_db {
-        if needs_tasks {
-            out.push_str(include_str!("tasks.js"));
-            out.push_str(include_str!("channels.js"));
-        }
-        out.push_str(MINIMAL_NO_DB_RUNTIME_JS);
-    } else {
-        const TASKS_PREFIX_LEN: usize =
-            include_str!("tasks.js").len() + include_str!("channels.js").len();
-        const QUEUE_SUFFIX_LEN: usize =
-            include_str!("queue_sqlite.js").len() + include_str!("queue.js").len();
-        let start = if needs_tasks { 0 } else { TASKS_PREFIX_LEN };
-        if program_uses_queue(program) {
-            out.push_str(&DB_RUNTIME_JS[start..]);
-        } else {
-            out.push_str(&DB_RUNTIME_JS[start..DB_RUNTIME_JS.len() - QUEUE_SUFFIX_LEN]);
-            out.push_str(NO_QUEUE_STUB_JS);
-        }
-    }
-    out.push_str(&emit_enums_js(program));
-    out.push_str(&emit_models_js(program, &ctx));
-    out.push_str(&emit_server_fns_js(program, &ctx));
-    out.push_str(&emit_services_js(program, &ctx));
-    out.push_str(&emit_db_schema_js(program, &ctx));
-    out.push_str(
-        r#"try {
-  await db.__init(__aetherSchema);
-} catch (e) {
-  console.error("[aether] " + (e && e.message ? e.message : e));
-  process.exit(1);
-}
-
-"#,
-    );
-    out.push_str(&emit_rpc_decoders_js(program, &ctx));
-    out.push_str(HTTP_RUNTIME_JS);
-    out.push_str(&emit_http_and_jobs_js(program, &ctx));
 
     // Service dispatch table and auth requirement metadata
     let mut svc_names = Vec::new();
     let mut auth_entries = Vec::new();
+    let mut uses_rate_limit = false;
+    let mut uses_cache = false;
+    let mut uses_jobs = false;
     for item in &program.items {
         if let Item::Service(s) = item {
             svc_names.push(s.name.clone());
             for m in &s.methods {
+                if m.rate_limit_rpm.is_some() {
+                    uses_rate_limit = true;
+                }
+                if m.cache_ttl_secs.is_some() {
+                    uses_cache = true;
+                }
+                if m.schedule.is_some() || m.worker_topic.is_some() {
+                    uses_jobs = true;
+                }
                 let req = if m.uses.iter().any(|u| u.name == "auth.admin") {
                     Some("admin")
                 } else if m.uses.iter().any(|u| u.name == "auth.user") {
@@ -2318,24 +2303,100 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
             }
         }
     }
-    out.push_str(&format!(
+
+    let needs_tasks = program_uses_tasks(program, &ctx);
+    let needs_db = driver != ServerDbDriver::Sqlite || program_uses_db(program);
+    let uses_queue = program_uses_queue(program);
+    let uses_auth_api = program_uses_ident(program, "auth") || !auth_entries.is_empty();
+    let uses_fs = program_uses_ident(program, "fs");
+    let uses_http_ctx = program_uses_ident(program, "http");
+    let uses_env = program_uses_ident(program, "env");
+
+    let mut body = String::new();
+    if needs_tasks {
+        body.push_str(include_str!("tasks.js"));
+        body.push_str(include_str!("channels.js"));
+    }
+    if needs_db {
+        body.push_str(server_db_helpers_js!());
+    }
+    match driver {
+        ServerDbDriver::Postgres => body.push_str(include_str!("postgres.js")),
+        ServerDbDriver::Mysql => body.push_str(include_str!("mysql.js")),
+        ServerDbDriver::Mongo => body.push_str(include_str!("mongo.js")),
+        ServerDbDriver::Sqlite => {
+            if needs_db {
+                body.push_str(sqlite_driver_js!());
+            } else {
+                body.push_str(NO_DB_STUB_JS);
+            }
+        }
+    }
+    body.push_str(server_auth_core_js!());
+    if uses_auth_api {
+        body.push_str(server_auth_api_js!());
+    }
+    if uses_fs {
+        body.push_str(server_fs_js!());
+    }
+    if uses_http_ctx {
+        body.push_str(server_http_ctx_js!());
+    }
+    if uses_env {
+        body.push_str(server_env_js!());
+    }
+    body.push_str(server_realtime_js!());
+    match driver {
+        ServerDbDriver::Postgres => body.push_str(include_str!("postgres_queue.js")),
+        ServerDbDriver::Mysql => body.push_str(include_str!("mysql_queue.js")),
+        ServerDbDriver::Mongo => body.push_str(include_str!("mongo_queue.js")),
+        ServerDbDriver::Sqlite => {
+            if needs_db && uses_queue {
+                body.push_str(include_str!("queue_sqlite.js"));
+                body.push_str(include_str!("queue.js"));
+            } else {
+                body.push_str(NO_QUEUE_STUB_JS);
+            }
+        }
+    }
+    body.push_str(&emit_enums_js(program));
+    body.push_str(&emit_models_js(program, &ctx));
+    body.push_str(&emit_server_fns_js(program, &ctx));
+    body.push_str(&emit_services_js(program, &ctx));
+    body.push_str(&emit_db_schema_js(program, &ctx));
+    if needs_db {
+        body.push_str(
+            r#"try {
+  await db.__init(__aetherSchema);
+} catch (e) {
+  console.error("[aether] " + (e && e.message ? e.message : e));
+  process.exit(1);
+}
+
+"#,
+        );
+    }
+    body.push_str(&emit_rpc_decoders_js(program, &ctx));
+    body.push_str(HTTP_RUNTIME_JS);
+    body.push_str(&emit_http_and_jobs_js(program, &ctx));
+
+    body.push_str(&format!(
         "const __aetherServices = {{ {} }};\n",
         svc_names.join(", ")
     ));
     if auth_entries.is_empty() {
-        out.push_str("const __aetherAuthMeta = {};\n\n");
+        body.push_str("const __aetherAuthMeta = {};\n\n");
     } else {
-        out.push_str(&format!(
+        body.push_str(&format!(
             "const __aetherAuthMeta = {{\n{}\n}};\n\n",
             auth_entries.join(",\n")
         ));
     }
 
-    let needs_req_store = program_uses_ident(program, "auth")
-        || program_uses_ident(program, "http")
-        || !auth_entries.is_empty();
-    out.push_str(&format!("const __aeNeedsReqStore = {needs_req_store};\n"));
-    out.push_str(&format!("const __aeCompilerName = \"{brand}\";\n"));
+    let needs_req_store = uses_auth_api || uses_http_ctx;
+    body.push_str(&format!("const __aeNeedsReqStore = {needs_req_store};\n"));
+    body.push_str(&format!("const __aeCompilerName = \"{brand}\";\n"));
+    let out = &mut body;
     out.push_str(
         r#"const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, "../web");
@@ -2577,8 +2638,11 @@ function __ae_getStaticAsset(filePath) {
   if (__aeStaticCache.size < 256) __aeStaticCache.set(filePath, cached);
   return cached;
 }
-
-// ---- Sliding-window per-IP @rate_limit + DB-write-invalidated @cache ----
+"#,
+    );
+    if uses_rate_limit {
+        out.push_str(
+            r#"
 const __aeRateBuckets = new Map();
 function __ae_checkRateLimit(key, rpm) {
   if (!rpm || rpm <= 0) return { ok: true, headers: null };
@@ -2611,9 +2675,13 @@ function __ae_checkRateLimit(key, rpm) {
     },
   };
 }
-
-const __aeCache = new Map();
-let __aeDbWriteGen = 0;
+"#,
+        );
+    }
+    out.push_str("\nlet __aeDbWriteGen = 0;\n");
+    if uses_cache {
+        out.push_str(
+            r#"const __aeCache = new Map();
 function __ae_cacheGet(key) {
   const entry = __aeCache.get(key);
   if (!entry) return null;
@@ -2631,104 +2699,14 @@ function __ae_cacheSet(key, status, payload, ttlSecs, gen) {
   }
   __aeCache.set(key, { status, payload, gen, expiresAt: Date.now() + ttlSecs * 1000 });
 }
-
-const __AETHER_DOCS_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${__aeCompilerName} API Explorer</title>
-<style>
-  :root{--bg:#0b0f19;--surface:#131a2a;--border:#23304d;--text:#eef2ff;--muted:#94a3b8;--accent:#6366f1;--ok:#10b981;--warn:#f59e0b;--err:#f43f5e}
-  *{box-sizing:border-box} body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
-  header{padding:20px 28px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;background:var(--surface)}
-  .title{font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px}
-  .pill{font-size:11px;padding:3px 9px;border-radius:999px;background:rgba(99,102,241,.2);color:#a5b4fc;font-weight:700}
-  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  input,textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:13px ui-monospace,SFMono-Regular,monospace}
-  a.btn,button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 13px;font-weight:600;font-size:13px;cursor:pointer;text-decoration:none}
-  button.sec{background:var(--surface);border:1px solid var(--border);color:var(--text)}
-  main{max-width:1040px;margin:24px auto;padding:0 20px 60px;display:flex;flex-direction:column;gap:14px}
-  .op{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden}
-  .op-head{padding:12px 16px;display:flex;align-items:center;gap:10px;cursor:pointer;flex-wrap:wrap}
-  .m{font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;text-transform:uppercase;min-width:58px;text-align:center}
-  .m-get{background:rgba(16,185,129,.2);color:#6ee7b7}.m-post{background:rgba(99,102,241,.25);color:#a5b4fc}.m-put,.m-patch{background:rgba(245,158,11,.2);color:#fcd34d}.m-delete{background:rgba(244,63,94,.2);color:#fda4af}
-  .path{font:14px ui-monospace,SFMono-Regular,monospace;font-weight:600}
-  .meta{margin-left:auto;display:flex;gap:6px;font-size:11px;color:var(--muted)}
-  .tag{padding:2px 7px;border-radius:999px;border:1px solid var(--border)}
-  .op-body{display:none;padding:14px 16px;border-top:1px solid var(--border);gap:10px;flex-direction:column}
-  .op.open .op-body{display:flex}
-  pre{margin:0;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:320px}
-</style>
-</head>
-<body>
-<header>
-  <div class="title"><span>✦</span><span id="api-title">${__aeCompilerName} API Explorer</span><span class="pill">OpenAPI 3.1</span></div>
-  <div class="bar">
-    <input id="bearer" placeholder="Bearer token (optional)" size="28" />
-    <a class="btn" href="/_aether/openapi.json" target="_blank">openapi.json</a>
-  </div>
-</header>
-<main id="ops">Loading OpenAPI schema...</main>
-<script>
-(async () => {
-  const spec = await (await fetch("/_aether/openapi.json")).json();
-  document.getElementById("api-title").textContent = (spec.info && spec.info.title) || "${__aeCompilerName} API Explorer";
-  const root = document.getElementById("ops");
-  root.innerHTML = "";
-  const entries = Object.entries(spec.paths || {});
-  entries.sort(([a], [b]) => (a.startsWith("/_aether/") === b.startsWith("/_aether/") ? a.localeCompare(b) : a.startsWith("/_aether/") ? 1 : -1));
-  for (const [path, methods] of entries) {
-    for (const [method, op] of Object.entries(methods)) {
-      const card = document.createElement("div");
-      card.className = "op";
-      const badges = [];
-      if (op.security) badges.push('<span class="tag">Bearer Auth</span>');
-      if (op["x-aether-rate-limit-rpm"]) badges.push('<span class="tag">' + op["x-aether-rate-limit-rpm"] + ' rpm</span>');
-      if (op["x-aether-cache-ttl"]) badges.push('<span class="tag">cache ' + op["x-aether-cache-ttl"] + 's</span>');
-      card.innerHTML = '<div class="op-head"><span class="m m-' + method + '">' + method + '</span><span class="path">' + path + '</span><div class="meta">' + badges.join("") + '</div></div>';
-      const body = document.createElement("div");
-      body.className = "op-body";
-      const urlInput = document.createElement("input");
-      urlInput.value = path;
-      body.appendChild(urlInput);
-      let reqArea = null;
-      if (["post","put","patch"].includes(method)) {
-        reqArea = document.createElement("textarea");
-        reqArea.rows = 3;
-        reqArea.value = path.startsWith("/_aether/rpc/") ? '{"args": []}' : '{}';
-        body.appendChild(reqArea);
-      }
-      const btn = document.createElement("button");
-      btn.textContent = "Send " + method.toUpperCase();
-      const out = document.createElement("pre");
-      out.textContent = "// Response will appear here";
-      btn.onclick = async () => {
-        const headers = {};
-        const tok = document.getElementById("bearer").value.trim();
-        if (tok) headers["Authorization"] = "Bearer " + tok;
-        const init = { method: method.toUpperCase(), headers };
-        if (reqArea) { headers["Content-Type"] = "application/json"; init.body = reqArea.value; }
-        const t0 = performance.now();
-        const r = await fetch(urlInput.value, init);
-        const txt = await r.text();
-        const ms = Math.round(performance.now() - t0);
-        let fmt = txt;
-        try { fmt = JSON.stringify(JSON.parse(txt), null, 2); } catch (_) {}
-        const cacheHdr = r.headers.get("x-aether-cache");
-        out.textContent = "HTTP " + r.status + " (" + ms + "ms)" + (cacheHdr ? " [cache: " + cacheHdr + "]" : "") + "\n\n" + fmt;
-      };
-      body.appendChild(btn);
-      body.appendChild(out);
-      card.querySelector(".op-head").onclick = () => card.classList.toggle("open");
-      card.appendChild(body);
-      root.appendChild(card);
+"#,
+        );
+    } else {
+        out.push_str("const __aeCache = { clear() {} };\n");
     }
-  }
-})();
-</script>
-</body>
-</html>`;
+    out.push_str(
+        r#"
+const __AETHER_DOCS_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${__aeCompilerName} API Explorer</title><style>:root{--bg:#0b0f19;--surface:#131a2a;--border:#23304d;--text:#eef2ff;--muted:#94a3b8;--accent:#6366f1}*{box-sizing:border-box}body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}header{padding:20px 28px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;background:var(--surface)}.title{font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px}.pill{font-size:11px;padding:3px 9px;border-radius:999px;background:rgba(99,102,241,.2);color:#a5b4fc;font-weight:700}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}input,textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:13px ui-monospace,SFMono-Regular,monospace}a.btn,button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 13px;font-weight:600;font-size:13px;cursor:pointer;text-decoration:none}main{max-width:1040px;margin:24px auto;padding:0 20px 60px;display:flex;flex-direction:column;gap:14px}.op{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden}.op-head{padding:12px 16px;display:flex;align-items:center;gap:10px;cursor:pointer;flex-wrap:wrap}.m{font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;text-transform:uppercase;min-width:58px;text-align:center}.m-get{background:rgba(16,185,129,.2);color:#6ee7b7}.m-post{background:rgba(99,102,241,.25);color:#a5b4fc}.m-put,.m-patch{background:rgba(245,158,11,.2);color:#fcd34d}.m-delete{background:rgba(244,63,94,.2);color:#fda4af}.path{font:14px ui-monospace,SFMono-Regular,monospace;font-weight:600}.meta{margin-left:auto;display:flex;gap:6px;font-size:11px;color:var(--muted)}.tag{padding:2px 7px;border-radius:999px;border:1px solid var(--border)}.op-body{display:none;padding:14px 16px;border-top:1px solid var(--border);gap:10px;flex-direction:column}.op.open .op-body{display:flex}pre{margin:0;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:320px}</style></head><body><header><div class="title"><span>✦</span><span id="api-title">${__aeCompilerName} API Explorer</span><span class="pill">OpenAPI 3.1</span></div><div class="bar"><input id="bearer" placeholder="Bearer token (optional)" size="28"/><a class="btn" href="/_aether/openapi.json" target="_blank">openapi.json</a></div></header><main id="ops">Loading OpenAPI schema...</main><script>(async()=>{const s=await(await fetch("/_aether/openapi.json")).json();document.getElementById("api-title").textContent=(s.info&&s.info.title)||"${__aeCompilerName} API Explorer";const r=document.getElementById("ops");r.innerHTML="";const es=Object.entries(s.paths||{}).sort(([a],[b])=>a.startsWith("/_aether/")===b.startsWith("/_aether/")?a.localeCompare(b):a.startsWith("/_aether/")?1:-1);for(const[p,ms]of es)for(const[m,op]of Object.entries(ms)){const c=document.createElement("div");c.className="op";const b=[];if(op.security)b.push('<span class="tag">Bearer Auth</span>');if(op["x-aether-rate-limit-rpm"])b.push('<span class="tag">'+op["x-aether-rate-limit-rpm"]+' rpm</span>');if(op["x-aether-cache-ttl"])b.push('<span class="tag">cache '+op["x-aether-cache-ttl"]+'s</span>');c.innerHTML='<div class="op-head"><span class="m m-'+m+'">'+m+'</span><span class="path">'+p+'</span><div class="meta">'+b.join("")+'</div></div>';const bd=document.createElement("div");bd.className="op-body";const ui=document.createElement("input");ui.value=p;bd.appendChild(ui);let ra=null;if(["post","put","patch"].includes(m)){ra=document.createElement("textarea");ra.rows=3;ra.value=p.startsWith("/_aether/rpc/")?'{"args": []}':'{}';bd.appendChild(ra)}const bt=document.createElement("button");bt.textContent="Send "+m.toUpperCase();const o=document.createElement("pre");o.textContent="// Response will appear here";bt.onclick=async()=>{const h={},t=document.getElementById("bearer").value.trim();if(t)h.Authorization="Bearer "+t;const i={method:m.toUpperCase(),headers:h};if(ra){h["Content-Type"]="application/json";i.body=ra.value}const t0=performance.now(),res=await fetch(ui.value,i),tx=await res.text(),ms=Math.round(performance.now()-t0);let f=tx;try{f=JSON.stringify(JSON.parse(tx),null,2)}catch(_){}const ch=res.headers.get("x-aether-cache");o.textContent="HTTP "+res.status+" ("+ms+"ms)"+(ch?" [cache: "+ch+"]":"")+"\n\n"+f};bd.append(bt,o);c.querySelector(".op-head").onclick=()=>c.classList.toggle("open");c.appendChild(bd);r.appendChild(c)}})()</script></body></html>`;
 "#,
     );
     if program_uses_cron(program) {
@@ -3292,7 +3270,7 @@ const __aeHandleHttp = async (req, res) => {
       const parsed = raw ? JSON.parse(raw) : {};
       const ch = String(parsed.channel || "default");
       const payload = String(parsed.payload ?? "");
-      const recipients = __aeWsBroadcast(ch, payload);
+      const recipients = typeof __aeWsBroadcast === "function" ? __aeWsBroadcast(ch, payload) : 0;
       sendJson(res, 200, { ok: true, channel: ch, recipients });
     } catch (e) {
       sendJson(res, 400, { error: String(e && e.message ? e.message : "Invalid JSON") });
@@ -3382,11 +3360,11 @@ const __aeHandleHttp = async (req, res) => {
     const requiredAuth = __aetherAuthMeta[`${svcName}.${methodName}`];
     if (requiredAuth === "user" || requiredAuth === "admin") {
       if (!reqUser) {
-        sendJson(res, 401, { error: "No autorizado: token ausente o inválido" });
+        sendJson(res, 401, { error: "Unauthorized: missing or invalid token" });
         return;
       }
       if (requiredAuth === "admin" && reqUser.role !== "admin") {
-        sendJson(res, 403, { error: "Acceso denegado: se requiere rol admin" });
+        sendJson(res, 403, { error: "Forbidden: admin role required" });
         return;
       }
     }
@@ -3481,11 +3459,11 @@ const __aeHandleHttp = async (req, res) => {
       const reqUser = (__aeNeedsReqStore || r.auth) ? extractBearerUser(req) : null;
       if (r.auth === "user" || r.auth === "admin") {
         if (!reqUser) {
-          sendJson(res, 401, { error: "No autorizado: token ausente o inválido" });
+          sendJson(res, 401, { error: "Unauthorized: missing or invalid token" });
           return;
         }
         if (r.auth === "admin" && reqUser.role !== "admin") {
-          sendJson(res, 403, { error: "Acceso denegado: se requiere rol admin" });
+          sendJson(res, 403, { error: "Forbidden: admin role required" });
           return;
         }
       }
@@ -3866,8 +3844,8 @@ if (__useBunNative) {
             }
           }
           if (r.auth === "user" || r.auth === "admin") {
-            if (!reqUser) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 401, { error: "No autorizado: token ausente o inválido" }, null);
-            if (r.auth === "admin" && reqUser.role !== "admin") return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 403, { error: "Acceso denegado: se requiere rol admin" }, null);
+            if (!reqUser) return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 401, { error: "Unauthorized: missing or invalid token" }, null);
+            if (r.auth === "admin" && reqUser.role !== "admin") return __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, 403, { error: "Forbidden: admin role required" }, null);
           }
           let reqCtx = null;
           if (r.rateLimit > 0 || __aeNeedsReqStore) {
@@ -4106,8 +4084,8 @@ if (__useBunNative) {
             const reqId = __aeNextReqId(req.headers["x-request-id"]);
             const reqUser = (__aeNeedsReqStore || r.auth) ? extractBearerUser(req) : null;
             if (r.auth === "user" || r.auth === "admin") {
-              if (!reqUser) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 401, '{"error":"No autorizado: token ausente o inválido"}', null); return; }
-              if (r.auth === "admin" && reqUser.role !== "admin") { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 403, '{"error":"Acceso denegado: se requiere rol admin"}', null); return; }
+              if (!reqUser) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 401, '{"error":"Unauthorized: missing or invalid token"}', null); return; }
+              if (r.auth === "admin" && reqUser.role !== "admin") { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 403, '{"error":"Forbidden: admin role required"}', null); return; }
             }
             const reqCtx = (r.rateLimit > 0 || __aeNeedsReqStore) ? __ae_reqCtx(req, pathname) : null;
             let extraHdrs = null;
@@ -4177,7 +4155,11 @@ if (__aeDevHook && typeof __aeDevHook.attachServer === "function") {
 }
 
 const __aeJobTimers = [];
-if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherWorkers.length > 0) {
+"#,
+    );
+    if uses_jobs {
+        out.push_str(
+            r#"if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherWorkers.length > 0) {
   let reportedQueueFailure = false;
   const qt = setInterval(() => {
     queue.drain().then(() => { reportedQueueFailure = false; }, () => {
@@ -4224,7 +4206,11 @@ if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherJobs.length > 0) {
     }
   }
 }
-
+"#,
+        );
+    }
+    out.push_str(
+        r#"
 const __aeShutdown = async () => {
   for (const t of __aeJobTimers) { try { clearInterval(t); } catch (_) {} }
   try { await __aeCloudSync.flush(); } catch (_) {}
@@ -4244,5 +4230,19 @@ Promise.resolve(__aeCloudSync.hydrate()).finally(() => {
 "#,
     );
 
-    out
+    let core = emit_core_runtime_pruned(program, true, &body);
+    let mut final_out = String::with_capacity(core.len() + body.len() + 512);
+    final_out.push_str(&format!("// Generated by {brand} for Node.js and Bun\n"));
+    final_out.push_str("import __aeNodeHttp from \"node:http\";\n");
+    final_out.push_str("import { EventEmitter as __AeEventEmitter } from \"node:events\";\n");
+    final_out.push_str("import __aeNodeFs from \"node:fs\";\n");
+    final_out.push_str("import __aeNodeZlib from \"node:zlib\";\n");
+    final_out.push_str("import path from \"node:path\";\n");
+    final_out.push_str("import crypto from \"node:crypto\";\n");
+    final_out.push_str("import { AsyncLocalStorage } from \"node:async_hooks\";\n");
+    final_out.push_str("import { fileURLToPath } from \"node:url\";\n");
+    final_out.push_str(super::ENV_ALIAS_JS);
+    final_out.push_str(&core);
+    final_out.push_str(&body);
+    final_out
 }

@@ -1302,7 +1302,7 @@ fn emit_c_http_server(
       meta->content_type = "application/javascript; charset=utf-8";
       meta->etag = ae_web_js_etag;
       meta->cache_control = "public, max-age=60";
-      if (meta->if_none_match && strcmp(meta->if_none_match, ae_web_js_etag) == 0) return 304;
+      if (ae_etag_eq(meta->if_none_match, meta->if_none_match_len, ae_web_js_etag)) return 304;
       ae_serve_gz(&ae_web_js_asset, meta);
       return 200;
     }
@@ -1310,7 +1310,7 @@ fn emit_c_http_server(
       meta->content_type = "text/css; charset=utf-8";
       meta->etag = ae_web_css_etag;
       meta->cache_control = "public, max-age=60";
-      if (meta->if_none_match && strcmp(meta->if_none_match, ae_web_css_etag) == 0) return 304;
+      if (ae_etag_eq(meta->if_none_match, meta->if_none_match_len, ae_web_css_etag)) return 304;
       ae_serve_gz(&ae_web_css_asset, meta);
       return 200;
     }
@@ -1318,7 +1318,7 @@ fn emit_c_http_server(
       meta->content_type = "text/html; charset=utf-8";
       meta->etag = ae_web_html_etag;
       meta->cache_control = "no-cache";
-      if (meta->if_none_match && strcmp(meta->if_none_match, ae_web_html_etag) == 0) return 304;
+      if (ae_etag_eq(meta->if_none_match, meta->if_none_match_len, ae_web_html_etag)) return 304;
       meta->static_body = (const char*)ae_web_html;
       meta->static_len = ae_web_html_len;
       return 200;
@@ -1328,6 +1328,19 @@ fn emit_c_http_server(
         );
     }
 
+    let uses_auth = super::js_expr::program_uses_ident(program, "auth")
+        || svc_methods.iter().any(|(_, m, _, _)| {
+            m.uses
+                .iter()
+                .any(|u| u.name == "auth" || u.name.starts_with("auth."))
+        });
+    let uses_rate_limit = svc_methods
+        .iter()
+        .any(|(_, m, _, _)| m.rate_limit_rpm.is_some());
+    let uses_cache = svc_methods
+        .iter()
+        .any(|(_, m, _, _)| m.cache_ttl_secs.is_some());
+
     let db_init = if uses_db {
         "  if (!ae_db_open()) { fprintf(stderr, \"[orkalio-native-c11] Failed to open database (SQLite / libpq)\\n\"); return 1; }\n  ae_db_init_all();\n"
     } else {
@@ -1335,13 +1348,19 @@ fn emit_c_http_server(
     };
     let has_db_flag = if uses_db { "1" } else { "0" };
     let has_views_flag = if has_views { "1" } else { "0" };
+    let has_auth_flag = if uses_auth { "1" } else { "0" };
+    let has_rl_flag = if uses_rate_limit { "1" } else { "0" };
+    let has_cache_flag = if uses_cache { "1" } else { "0" };
 
     Ok(C_HTTP_SERVER
         .replace("__C_STATIC_BLOBS__", &static_blobs)
         .replace("__C_DISPATCH__", &dispatch)
         .replace("__C_DB_INIT__", db_init)
         .replace("__C_HAS_DB__", has_db_flag)
-        .replace("__C_HAS_VIEWS__", has_views_flag))
+        .replace("__C_HAS_VIEWS__", has_views_flag)
+        .replace("__C_HAS_AUTH__", has_auth_flag)
+        .replace("__C_HAS_RATE_LIMIT__", has_rl_flag)
+        .replace("__C_HAS_CACHE__", has_cache_flag))
 }
 
 fn emit_c_parse_value(var: &str, expr: &str, ty: &CTy) -> Result<String, &'static str> {
@@ -3307,6 +3326,9 @@ const C_HTTP_SERVER: &str = r#"
 
 #define AE_HAS_DB __C_HAS_DB__
 #define AE_HAS_VIEWS __C_HAS_VIEWS__
+#define AE_HAS_AUTH __C_HAS_AUTH__
+#define AE_HAS_RATE_LIMIT __C_HAS_RATE_LIMIT__
+#define AE_HAS_CACHE __C_HAS_CACHE__
 
 typedef struct {
   const unsigned char *gz;
@@ -3379,6 +3401,33 @@ static size_t ae_max_req_bytes = 4u * 1024u * 1024u;
 static int64_t ae_idle_timeout_ms = 30000LL;
 static uint64_t ae_req_seq = 0;
 static bool ae_log_json = false;
+static char ae_pid_prefix[32];
+static size_t ae_pid_prefix_len = 0;
+
+static inline size_t ae_fmt_req_id(char *dst, uint64_t seq) {
+  memcpy(dst, ae_pid_prefix, ae_pid_prefix_len);
+  char tmp[16];
+  int n = 0;
+  do { tmp[n++] = "0123456789abcdef"[seq & 15u]; seq >>= 4; } while (seq);
+  size_t pos = ae_pid_prefix_len;
+  while (n > 0) dst[pos++] = tmp[--n];
+  dst[pos] = '\0';
+  return pos;
+}
+
+static inline void ae_sb_dur_ms(AeStrBuf *b, uint64_t dur_ns) {
+  uint64_t cs = (dur_ns + 5000u) / 10000u;
+  ae_sb_u64(b, cs / 100u);
+  uint64_t frac = cs % 100u;
+  char fbuf[3] = { '.', (char)('0' + (frac / 10u)), (char)('0' + (frac % 10u)) };
+  ae_sb_puts(b, fbuf, 3);
+}
+
+static inline bool ae_etag_eq(const char *val, size_t vlen, const char *etag) {
+  if (!val) return false;
+  size_t elen = strlen(etag);
+  return vlen == elen && memcmp(val, etag, elen) == 0;
+}
 
 static inline const char *ae_url_decode(AeArena *a, const char *s) {
   if (!strchr(s, '%') && !strchr(s, '+')) return s;
@@ -3416,32 +3465,107 @@ static const char *ae_query_param(AeArena *a, const char *query, const char *key
   return NULL;
 }
 
-static bool ae_strncaseeq(const char *a, const char *b, size_t n) {
+static inline bool ae_strncaseeq(const char *a, const char *b, size_t n) {
   for (size_t i = 0; i < n; ++i) {
-    if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    unsigned char ca = (unsigned char)a[i];
+    unsigned char cb = (unsigned char)b[i];
+    if (ca >= 'A' && ca <= 'Z') ca += 32;
+    if (cb >= 'A' && cb <= 'Z') cb += 32;
+    if (ca != cb) return false;
   }
   return true;
 }
 
-/* Case-insensitive HTTP header lookup over NUL-terminated header block starting at line 2 */
-static const char *ae_find_header(const char *hdrs, const char *name, size_t *out_len) {
-  size_t nlen = strlen(name);
+typedef struct {
+  size_t content_len;
+  bool bad_content_len;
+  bool has_conn_close;
+  bool has_conn_keep_alive;
+  bool accept_gzip;
+  const char *auth_tok;
+  size_t auth_tok_len;
+  const char *inm;
+  size_t inm_len;
+  const char *req_id;
+  size_t req_id_len;
+} AeParsedHeaders;
+
+/* Single-pass zero-copy HTTP header parser over NUL-terminated header block */
+static inline void ae_parse_headers(const char *hdrs, AeParsedHeaders *out) {
+  memset(out, 0, sizeof(*out));
   const char *p = hdrs;
   while (p && *p) {
-    const char *eol = strstr(p, "\r\n");
+    const char *eol = strchr(p, '\r');
     size_t llen = eol ? (size_t)(eol - p) : strlen(p);
-    if (llen > nlen && p[nlen] == ':' && ae_strncaseeq(p, name, nlen)) {
-      const char *v = p + nlen + 1;
+    const char *colon = (const char*)memchr(p, ':', llen);
+    if (colon && colon > p) {
+      size_t nlen = (size_t)(colon - p);
+      const char *v = colon + 1;
       const char *vend = p + llen;
       while (v < vend && (*v == ' ' || *v == '\t')) ++v;
       while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) --vend;
-      if (out_len) *out_len = (size_t)(vend - v);
-      return v;
+      size_t vlen = (size_t)(vend - v);
+      unsigned char c0 = (unsigned char)p[0];
+      if (c0 >= 'A' && c0 <= 'Z') c0 += 32;
+      if (c0 == 'c') {
+        if (nlen == 14 && ae_strncaseeq(p, "content-length", 14)) {
+          if (vlen == 0) {
+            out->bad_content_len = true;
+          } else {
+            size_t acc = 0;
+            bool ok = true;
+            for (size_t i = 0; i < vlen; ++i) {
+              unsigned char d = (unsigned char)v[i];
+              if (d < '0' || d > '9') { ok = false; break; }
+              if (acc > (SIZE_MAX - 9u) / 10u) { ok = false; break; }
+              acc = acc * 10u + (size_t)(d - '0');
+            }
+            if (ok) out->content_len = acc;
+            else out->bad_content_len = true;
+          }
+        } else if (nlen == 10 && ae_strncaseeq(p, "connection", 10)) {
+          if (vlen >= 5 && ae_strncaseeq(v, "close", 5)) out->has_conn_close = true;
+          else if (vlen >= 10 && ae_strncaseeq(v, "keep-alive", 10)) out->has_conn_keep_alive = true;
+        }
+      } else if (c0 == 'a') {
+        if (nlen == 15 && ae_strncaseeq(p, "accept-encoding", 15)) {
+          if (vlen >= 4) {
+            for (size_t gi = 0; gi + 4 <= vlen; ++gi) {
+              if (ae_strncaseeq(v + gi, "gzip", 4)) { out->accept_gzip = true; break; }
+            }
+          }
+        }
+#if AE_HAS_AUTH
+        else if (nlen == 13 && ae_strncaseeq(p, "authorization", 13)) {
+          if (vlen > 7 && ae_strncaseeq(v, "bearer ", 7)) {
+            const char *tp = v + 7;
+            while (tp < vend && *tp == ' ') ++tp;
+            const char *te = tp;
+            while (te < vend && *te != ' ') ++te;
+            out->auth_tok = tp;
+            out->auth_tok_len = (size_t)(te - tp);
+          }
+        }
+#endif
+      } else if (c0 == 'i') {
+        if (nlen == 13 && ae_strncaseeq(p, "if-none-match", 13) && vlen > 0) {
+          out->inm = v;
+          out->inm_len = vlen;
+        }
+      } else if (c0 == 'x') {
+        if (nlen == 12 && ae_strncaseeq(p, "x-request-id", 12) && vlen > 0 && vlen < 64) {
+          bool valid = true;
+          for (size_t ri = 0; ri < vlen; ++ri) {
+            unsigned char ch = (unsigned char)v[ri];
+            if (!(isalnum(ch) || ch == '_' || ch == '.' || ch == ':' || ch == '-')) { valid = false; break; }
+          }
+          if (valid) { out->req_id = v; out->req_id_len = vlen; }
+        }
+      }
     }
     if (!eol) break;
-    p = eol + 2;
+    p = (eol[1] == '\n') ? (eol + 2) : (eol + 1);
   }
-  return NULL;
 }
 
 typedef struct {
@@ -3453,13 +3577,15 @@ typedef struct {
   const char *etag;
   const char *cache_control;
   const char *if_none_match;
+  size_t if_none_match_len;
   const char *static_body;
   size_t static_len;
   bool keep_alive;
   bool accept_gzip;
   bool gzip_encoded;
   char req_id[64];
-  double dur_ms;
+  size_t req_id_len;
+  uint64_t dur_ns;
 } AeRespMeta;
 
 static inline void ae_serve_gz(AeGzAsset *a, AeRespMeta *meta) {
@@ -3491,14 +3617,15 @@ static inline void ae_serve_gz(AeGzAsset *a, AeRespMeta *meta) {
   }
 }
 
-static void ae_auth_verify_token(AeArena *a, const char *tok, AeAuthUser *u) {
+#if AE_HAS_AUTH
+static void ae_auth_verify_token(AeArena *a, const char *tok, size_t tlen, AeAuthUser *u) {
   u->valid = false;
-  if (!tok || !*tok) return;
-  const char *dot = strchr(tok, '.');
+  if (!tok || tlen == 0) return;
+  const char *dot = (const char*)memchr(tok, '.', tlen);
   if (!dot || dot == tok) return;
   size_t blen = (size_t)(dot - tok);
   const char *sig = dot + 1;
-  size_t slen = strlen(sig);
+  size_t slen = tlen - blen - 1;
   if (slen == 0 || slen > 64) return;
   uint8_t mac[32];
   ae_hmac_sha256(ae_auth_secret, ae_auth_secret_len, (const uint8_t*)tok, blen, mac);
@@ -3520,7 +3647,9 @@ static void ae_auth_verify_token(AeArena *a, const char *tok, AeAuthUser *u) {
   snprintf(u->role, sizeof(u->role), "%s", role);
   u->valid = true;
 }
+#endif
 
+#if AE_HAS_RATE_LIMIT
 typedef struct {
   uint32_t ip;
   int route_id;
@@ -3556,7 +3685,9 @@ static bool ae_rl_check(uint32_t ip, int route_id, int64_t rpm, int64_t *out_lim
   *out_rem = rem;
   return ok;
 }
+#endif
 
+#if AE_HAS_CACHE
 typedef struct {
   uint64_t hash;
   uint64_t db_gen;
@@ -3607,6 +3738,7 @@ static void ae_cache_put(const char *key, const char *json, size_t len, int64_t 
   s->json_len = len;
   pthread_mutex_unlock(&ae_cache_mu);
 }
+#endif
 
 static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const char *body, AeRespMeta *meta, AeStrBuf *out) {
   if (strcmp(method, "OPTIONS") == 0) return 204;
@@ -3796,16 +3928,14 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
   if (meta->gzip_encoded) {
     ae_sb_puts(resp, "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n", 47);
   }
-  if (meta->req_id[0]) {
+  if (meta->req_id_len > 0) {
     ae_sb_puts(resp, "X-Request-Id: ", 14);
-    ae_sb_puts(resp, meta->req_id, strlen(meta->req_id));
+    ae_sb_puts(resp, meta->req_id, meta->req_id_len);
     ae_sb_puts(resp, "\r\n", 2);
   }
-  {
-    char stbuf[128];
-    int stn = snprintf(stbuf, sizeof(stbuf), "Server-Timing: app;dur=%.2f\r\nAccess-Control-Expose-Headers: X-Request-Id, Server-Timing\r\n", meta->dur_ms);
-    if (stn > 0 && (size_t)stn < sizeof(stbuf)) ae_sb_puts(resp, stbuf, (size_t)stn);
-  }
+  ae_sb_puts(resp, "Server-Timing: app;dur=", 23);
+  ae_sb_dur_ms(resp, meta->dur_ns);
+  ae_sb_puts(resp, "\r\nAccess-Control-Expose-Headers: X-Request-Id, Server-Timing\r\n", 62);
   if (status != 204 && status != 304) {
     ae_sb_puts(resp, "Content-Length: ", 16);
     ae_sb_u64(resp, (uint64_t)body_len);
@@ -4014,30 +4144,25 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     req[hdr_len] = '\0';
     const char *ver_start = sp2 + 1;
     bool is_http10 = (strncmp(ver_start, "HTTP/1.0", 8) == 0);
-    const char *hdr_lines = strstr(ver_start, "\r\n");
-    hdr_lines = hdr_lines ? hdr_lines + 2 : "";
+    const char *hdr_lines = strchr(ver_start, '\r');
+    hdr_lines = (hdr_lines && hdr_lines[1] == '\n') ? hdr_lines + 2 : "";
 
-    size_t content_len = 0;
-    size_t cl_vlen = 0;
-    const char *cl_v = ae_find_header(hdr_lines, "content-length", &cl_vlen);
-    if (cl_v && cl_vlen > 0) {
-      char *endp = NULL;
-      long long parsed_cl = strtoll(cl_v, &endp, 10);
-      if (endp == cl_v || parsed_cl < 0) {
-        req[hdr_len] = '\r';
-        static const char r400[] = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 31\r\n\r\n{\"error\":\"Invalid Content-Len\"}";
-        ae_conn_enqueue(w, c, r400, sizeof(r400) - 1);
-        c->close_after_write = true;
-        return true;
-      }
-      content_len = (size_t)parsed_cl;
-      if (content_len > ae_max_req_bytes) {
-        req[hdr_len] = '\r';
-        static const char r413[] = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 29\r\n\r\n{\"error\":\"Payload Too Large\"}";
-        ae_conn_enqueue(w, c, r413, sizeof(r413) - 1);
-        c->close_after_write = true;
-        return true;
-      }
+    AeParsedHeaders ph;
+    ae_parse_headers(hdr_lines, &ph);
+    if (ph.bad_content_len) {
+      req[hdr_len] = '\r';
+      static const char r400[] = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 31\r\n\r\n{\"error\":\"Invalid Content-Len\"}";
+      ae_conn_enqueue(w, c, r400, sizeof(r400) - 1);
+      c->close_after_write = true;
+      return true;
+    }
+    size_t content_len = ph.content_len;
+    if (content_len > ae_max_req_bytes) {
+      req[hdr_len] = '\r';
+      static const char r413[] = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 29\r\n\r\n{\"error\":\"Payload Too Large\"}";
+      ae_conn_enqueue(w, c, r413, sizeof(r413) - 1);
+      c->close_after_write = true;
+      return true;
     }
 
     size_t total = hdr_len + 4 + content_len;
@@ -4055,63 +4180,8 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     }
 
     bool keep_alive = !is_http10;
-    size_t conn_vlen = 0;
-    const char *conn_v = ae_find_header(hdr_lines, "connection", &conn_vlen);
-    if (conn_v) {
-      if (conn_vlen >= 5 && ae_strncaseeq(conn_v, "close", 5)) keep_alive = false;
-      else if (conn_vlen >= 10 && ae_strncaseeq(conn_v, "keep-alive", 10)) keep_alive = true;
-    }
-
-    char bearer_tok[512];
-    bearer_tok[0] = '\0';
-    size_t auth_vlen = 0;
-    const char *auth_v = ae_find_header(hdr_lines, "authorization", &auth_vlen);
-    if (auth_v && auth_vlen > 7 && ae_strncaseeq(auth_v, "bearer ", 7)) {
-      const char *p = auth_v + 7;
-      const char *pe = auth_v + auth_vlen;
-      while (p < pe && *p == ' ') ++p;
-      size_t ti = 0;
-      while (p < pe && *p != ' ' && ti + 1 < sizeof(bearer_tok)) bearer_tok[ti++] = *p++;
-      bearer_tok[ti] = '\0';
-    }
-
-    char inm_buf[64];
-    inm_buf[0] = '\0';
-    size_t inm_vlen = 0;
-    const char *inm_v = ae_find_header(hdr_lines, "if-none-match", &inm_vlen);
-    if (inm_v && inm_vlen > 0 && inm_vlen < sizeof(inm_buf)) {
-      memcpy(inm_buf, inm_v, inm_vlen);
-      inm_buf[inm_vlen] = '\0';
-    }
-
-    char req_id_buf[64];
-    req_id_buf[0] = '\0';
-    size_t rid_vlen = 0;
-    const char *rid_v = ae_find_header(hdr_lines, "x-request-id", &rid_vlen);
-    if (rid_v && rid_vlen > 0 && rid_vlen < sizeof(req_id_buf)) {
-      bool valid_rid = true;
-      for (size_t ri = 0; ri < rid_vlen; ++ri) {
-        unsigned char ch = (unsigned char)rid_v[ri];
-        if (!(isalnum(ch) || ch == '_' || ch == '.' || ch == ':' || ch == '-')) { valid_rid = false; break; }
-      }
-      if (valid_rid) {
-        memcpy(req_id_buf, rid_v, rid_vlen);
-        req_id_buf[rid_vlen] = '\0';
-      }
-    }
-    if (!req_id_buf[0]) {
-      uint64_t rseq = __atomic_fetch_add(&ae_req_seq, 1, __ATOMIC_RELAXED) + 1;
-      snprintf(req_id_buf, sizeof(req_id_buf), "req-%d-%llx", (int)getpid(), (unsigned long long)rseq);
-    }
-
-    bool accept_gzip = false;
-    size_t ae_vlen = 0;
-    const char *ae_v = ae_find_header(hdr_lines, "accept-encoding", &ae_vlen);
-    if (ae_v && ae_vlen >= 4) {
-      for (size_t gi = 0; gi + 4 <= ae_vlen; ++gi) {
-        if (ae_strncaseeq(ae_v + gi, "gzip", 4)) { accept_gzip = true; break; }
-      }
-    }
+    if (ph.has_conn_close) keep_alive = false;
+    else if (ph.has_conn_keep_alive) keep_alive = true;
 
     req[hdr_len] = '\r';
     *sp1 = '\0';
@@ -4123,19 +4193,32 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     ae_arena_reset(arena);
     json_out->len = 0;
     ae_tls_user.valid = false;
-    if (bearer_tok[0]) ae_auth_verify_token(arena, bearer_tok, &ae_tls_user);
+#if AE_HAS_AUTH
+    if (ph.auth_tok_len > 0) ae_auth_verify_token(arena, ph.auth_tok, ph.auth_tok_len, &ae_tls_user);
+#endif
     AeRespMeta meta;
     memset(&meta, 0, sizeof(meta));
     meta.peer_ip = c->peer_ip;
-    meta.if_none_match = inm_buf[0] ? inm_buf : NULL;
+    meta.if_none_match = ph.inm;
+    meta.if_none_match_len = ph.inm_len;
     meta.keep_alive = keep_alive;
-    meta.accept_gzip = accept_gzip;
-    memcpy(meta.req_id, req_id_buf, sizeof(meta.req_id));
+    meta.accept_gzip = ph.accept_gzip;
+    if (ph.req_id_len > 0) {
+      memcpy(meta.req_id, ph.req_id, ph.req_id_len);
+      meta.req_id[ph.req_id_len] = '\0';
+      meta.req_id_len = ph.req_id_len;
+    } else {
+      uint64_t rseq = __atomic_fetch_add(&ae_req_seq, 1, __ATOMIC_RELAXED) + 1;
+      meta.req_id_len = ae_fmt_req_id(meta.req_id, rseq);
+    }
     struct timespec rt0, rt1;
     clock_gettime(CLOCK_MONOTONIC, &rt0);
     int status = ae_dispatch(arena, req, tstart, body, &meta, json_out);
     clock_gettime(CLOCK_MONOTONIC, &rt1);
-    meta.dur_ms = (double)(rt1.tv_sec - rt0.tv_sec) * 1000.0 + (double)(rt1.tv_nsec - rt0.tv_nsec) / 1e6;
+    int64_t dsec = (int64_t)(rt1.tv_sec - rt0.tv_sec);
+    int64_t dnsec = (int64_t)(rt1.tv_nsec - rt0.tv_nsec);
+    int64_t total_ns = dsec * 1000000000LL + dnsec;
+    meta.dur_ns = total_ns > 0 ? (uint64_t)total_ns : 0u;
     __atomic_fetch_add(&ae_stat_requests, 1, __ATOMIC_RELAXED);
     if (status >= 400) __atomic_fetch_add(&ae_stat_errors, 1, __ATOMIC_RELAXED);
     ae_append_http_resp(resp_out, status, &meta, json_out);
@@ -4146,7 +4229,7 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
       if (!inet_ntop(AF_INET, &ina, ipstr, sizeof(ipstr))) snprintf(ipstr, sizeof(ipstr), "unknown");
       const char *lvl = status >= 500 ? "error" : (status >= 400 ? "warn" : "info");
       fprintf(stdout, "{\"ts_ms\":%lld,\"level\":\"%s\",\"request_id\":\"%s\",\"method\":\"%s\",\"path\":\"%s\",\"status\":%d,\"duration_ms\":%.2f,\"ip\":\"%s\"}\n",
-        (long long)ae_now_ms(), lvl, meta.req_id, req, tstart, status, meta.dur_ms, ipstr);
+        (long long)ae_now_ms(), lvl, meta.req_id, req, tstart, status, (double)meta.dur_ns / 1e6, ipstr);
       fflush(stdout);
     }
 
@@ -4356,7 +4439,13 @@ static int ae_bind_listener(const char *host, int port, bool nonblock, bool reus
 
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
+  {
+    int pn = snprintf(ae_pid_prefix, sizeof(ae_pid_prefix), "req-%d-", (int)getpid());
+    ae_pid_prefix_len = (pn > 0 && (size_t)pn < sizeof(ae_pid_prefix)) ? (size_t)pn : 0u;
+  }
+#if AE_HAS_AUTH
   ae_auth_init();
+#endif
   const char *idle_s = getenv("ORKALIO_IDLE_TIMEOUT_MS");
   if (idle_s && atoll(idle_s) >= 100) ae_idle_timeout_ms = (int64_t)atoll(idle_s);
   const char *maxb_s = getenv("ORKALIO_MAX_BODY_BYTES");

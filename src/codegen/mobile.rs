@@ -61,7 +61,7 @@ const AETHER_API_URL = (process.env.EXPO_PUBLIC_ORKALIO_API_URL?.trim()
   || process.env.EXPO_PUBLIC_AETHER_API_URL?.trim() || __ae_localAPI).replace(/\/+$/, "");
 "#,
     );
-    out.push_str("const __AE_NET_ERR = \"No se pudo conectar. Inténtalo de nuevo.\";\n");
+    out.push_str("const __AE_NET_ERR = \"Could not connect. Please try again.\";\n");
     out.push_str("let __aeAuthToken = \"\";\n");
     let landscape = super::uses_ui(program, &["Landscape"]);
     let solid = super::uses_ui(program, &["Solid"]);

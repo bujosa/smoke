@@ -374,80 +374,114 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
             .iter()
             .any(|r| !route_param_names(&r.path).is_empty());
 
-    let mut out = String::new();
-    out.push_str("// Generated web application\n");
-    out.push_str(&emit_core_runtime_for(program, false));
-    out.push_str(&super::themes::web_registry(&program.themes));
-    out.push_str(WEB_RUNTIME_HEAD_JS);
-    if program_uses_view_channels(program) || program_uses_ident(program, "realtime") {
-        out.push_str(WEB_CHANNEL_JS);
-    }
-    if program_uses_view_live(program) {
-        out.push_str(WEB_LIVE_JS);
-    }
-    if program
+    let uses_modal = super::uses_ui(program, &["Modal"]);
+    let uses_card = super::uses_ui(program, &["Card"]);
+    let uses_tabs = super::uses_ui(program, &["Tabs"]);
+    let uses_svg = super::uses_ui(program, &["Chart", "Scene", "Shape"]);
+    let uses_ui_api = program_uses_ident_in_exprs(program, "ui", false);
+    let uses_ui_core = uses_ui_api || super::uses_ui(program, &["Link", "CodeBlock", "FileUpload"]);
+    let uses_channel =
+        program_uses_view_channels(program) || program_uses_ident(program, "realtime");
+    let uses_rpc = program
         .items
         .iter()
-        .any(|it| matches!(it, Item::Service(_)))
-    {
-        out.push_str(WEB_RPC_JS);
+        .any(|it| matches!(it, Item::Service(_)));
+    let needs_client_decoders = program_uses_ident_in_exprs(program, "json", false)
+        || program
+            .items
+            .iter()
+            .any(|it| matches!(it, Item::Fn(f) if f.extern_from.is_some()));
+
+    let mut body = String::new();
+    body.push_str(&super::themes::web_registry(&program.themes));
+    if uses_rpc || uses_channel || uses_ui_core || multi_route {
+        body.push_str(WEB_RUNTIME_HEAD_JS);
     }
-    out.push_str(WEB_UI_CORE_JS);
-    let uses_ui_api = program_uses_ident_in_exprs(program, "ui", false);
+    if uses_channel {
+        body.push_str(WEB_CHANNEL_JS);
+    }
+    if program_uses_view_live(program) {
+        body.push_str(WEB_LIVE_JS);
+    }
+    if uses_rpc {
+        body.push_str(WEB_RPC_JS);
+    }
+    if uses_ui_core {
+        body.push_str(WEB_UI_CORE_JS);
+    }
     if uses_ui_api || super::uses_ui(program, &["CodeBlock", "FileUpload"]) {
-        out.push_str(WEB_UI_TOAST_COPY_JS);
+        body.push_str(WEB_UI_TOAST_COPY_JS);
     }
     if uses_ui_api {
-        out.push_str(WEB_UI_FX_JS);
+        body.push_str(WEB_UI_FX_JS);
     }
     if program_uses_ident_in_exprs(program, "storage", false) {
-        out.push_str(WEB_STORAGE_JS);
+        body.push_str(WEB_STORAGE_JS);
     }
     if program_uses_ident_in_exprs(program, "device", false) {
-        out.push_str(WEB_DEVICE_JS);
+        body.push_str(WEB_DEVICE_JS);
     }
-    out.push_str(WEB_VDOM_JS);
+    if uses_card {
+        body.push_str(WEB_CARD_SPOTLIGHT_JS);
+    }
+    if uses_modal {
+        body.push_str(WEB_MODAL_ESC_JS);
+    }
+    body.push_str(WEB_VDOM_HEAD_JS);
+    if uses_tabs {
+        body.push_str(WEB_TABS_JS);
+    }
+    body.push_str(if uses_svg {
+        WEB_VDOM_CREATE_SVG_JS
+    } else {
+        WEB_VDOM_CREATE_HTML_JS
+    });
+    body.push_str(WEB_VDOM_PATCH_JS);
     if super::uses_ui(program, &["CodeBlock"]) {
-        out.push_str(WEB_CODEBLOCK_HL_JS);
+        body.push_str(WEB_CODEBLOCK_HL_JS);
     }
     if super::uses_ui(program, &["Chart"]) {
-        out.push_str(CHART_WEB_JS);
+        body.push_str(CHART_WEB_JS);
     }
     if super::uses_ui(program, &["Motion"]) {
-        out.push_str(include_str!("motion.js"));
-        out.push_str(include_str!("motion_web.js"));
+        body.push_str(include_str!("motion.js"));
+        body.push_str(include_str!("motion_web.js"));
     }
     if super::uses_ui(program, &["Scene", "Shape"]) {
-        out.push_str(include_str!("scene.js"));
-        out.push_str(include_str!("scene_web.js"));
+        body.push_str(include_str!("scene.js"));
+        body.push_str(include_str!("scene_web.js"));
     }
     if super::uses_ui(program, &["Canvas"]) {
-        out.push_str(&super::film::runtime(program));
-        out.push_str(include_str!("film_player.js"));
-        out.push_str(include_str!("film_web.js"));
+        body.push_str(&super::film::runtime(program));
+        body.push_str(include_str!("film_player.js"));
+        body.push_str(include_str!("film_web.js"));
     }
     if super::uses_ui(program, &["Landscape"]) {
-        out.push_str(super::LANDSCAPE_ENGINE);
-        out.push_str(include_str!("landscape_web.js"));
+        body.push_str(super::LANDSCAPE_ENGINE);
+        body.push_str(include_str!("landscape_web.js"));
     }
     if super::uses_ui(program, &["Solid"]) {
-        out.push_str(include_str!("solid.js"));
-        out.push_str(include_str!("solid_web.js"));
+        body.push_str(include_str!("solid.js"));
+        body.push_str(include_str!("solid_web.js"));
     }
     if super::uses_ui(program, &["FileUpload"]) {
-        out.push_str(include_str!("upload.js"));
-        out.push_str(include_str!("file_upload_web.js"));
+        body.push_str(include_str!("upload.js"));
+        body.push_str(include_str!("file_upload_web.js"));
     }
-    out.push_str(&emit_enums_js(program));
-    out.push_str(&emit_models_js(program, &base_ctx));
-    out.push_str(&emit_client_fns_js(program, &base_ctx));
+    body.push_str(&emit_enums_js_opt(program, needs_client_decoders));
+    body.push_str(&emit_models_js_opt(
+        program,
+        &base_ctx,
+        needs_client_decoders,
+    ));
+    body.push_str(&emit_client_fns_js(program, &base_ctx));
 
     for item in &program.items {
         if let Item::Service(s) = item {
-            out.push_str(&format!("const {} = {{\n", s.name));
+            body.push_str(&format!("const {} = {{\n", s.name));
             for m in &s.methods {
                 let expect_result = m.return_type.as_ref().is_some_and(|t| t.name == "Result");
-                out.push_str(&format!(
+                body.push_str(&format!(
                     "  async {}(...args) {{ return __ae_rpc({}, {}, args, {}); }},\n",
                     m.name,
                     escape_str(&s.name),
@@ -455,7 +489,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
                     if expect_result { "true" } else { "false" }
                 ));
             }
-            out.push_str("};\n\n");
+            body.push_str("};\n\n");
         }
     }
 
@@ -473,19 +507,19 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         }
     }
     if has_hold {
-        out.push_str(include_str!("hold_web.js"));
+        body.push_str(include_str!("hold_web.js"));
     }
     for item in &program.items {
         if let Item::View(v) = item {
             if referenced_children.contains(&v.name) {
-                out.push_str(&emit_component_web(v, &base_ctx));
-                out.push('\n');
+                body.push_str(&emit_component_web(v, &base_ctx));
+                body.push('\n');
             }
         }
     }
 
     if multi_route {
-        out.push_str(include_str!("routes.js"));
+        body.push_str(include_str!("routes.js"));
         let mut emitted_mounts = HashSet::new();
         for r in &routes {
             if emitted_mounts.insert(r.view_name.clone()) {
@@ -493,49 +527,54 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
                     Item::View(vd) if vd.name == r.view_name => Some(vd),
                     _ => None,
                 }) {
-                    out.push_str(&emit_view_web(v, &base_ctx));
-                    out.push('\n');
+                    body.push_str(&emit_view_web(v, &base_ctx, uses_modal, uses_ui_core));
+                    body.push('\n');
                 }
             }
         }
-        out.push_str("const __ae_routes = __ae_routeTable([\n");
+        body.push_str("const __ae_routes = __ae_routeTable([\n");
         for r in &routes {
-            out.push_str(&format!(
+            body.push_str(&format!(
                 "  {{ path: {}, mount: mount_{} }},\n",
                 escape_str(&r.path),
                 r.view_name
             ));
         }
-        out.push_str("]);\n");
-        out.push_str("let __ae_cleanup = null;\n");
-        out.push_str("function __ae_mountCurrentRoute() {\n");
-        out.push_str("  const root = document.getElementById(\"app\");\n");
-        out.push_str("  if (!root) return;\n");
-        out.push_str("  if (typeof __ae_cleanup === \"function\") { __ae_cleanup(); __ae_cleanup = null; }\n");
-        out.push_str("  root.innerHTML = \"\";\n");
-        out.push_str("  const pathname = typeof window !== \"undefined\" ? window.location.pathname : \"/\";\n");
-        out.push_str("  const matched = __ae_matchRoute(__ae_routes, pathname);\n");
-        out.push_str("  if (matched) {\n");
-        out.push_str("    __ae_cleanup = matched.route.mount(root, matched.params);\n");
-        out.push_str("  }\n");
-        out.push_str("}\n");
-        out.push_str("__ae_onRouteChange = __ae_mountCurrentRoute;\n");
-        out.push_str("if (typeof window !== \"undefined\") {\n");
-        out.push_str("  window.addEventListener(\"popstate\", __ae_mountCurrentRoute);\n");
-        out.push_str("}\n");
-        out.push_str("__ae_mountCurrentRoute();\n");
+        body.push_str("]);\n");
+        body.push_str("let __ae_cleanup = null;\n");
+        body.push_str("function __ae_mountCurrentRoute() {\n");
+        body.push_str("  const root = document.getElementById(\"app\");\n");
+        body.push_str("  if (!root) return;\n");
+        body.push_str("  if (typeof __ae_cleanup === \"function\") { __ae_cleanup(); __ae_cleanup = null; }\n");
+        body.push_str("  root.innerHTML = \"\";\n");
+        body.push_str("  const pathname = typeof window !== \"undefined\" ? window.location.pathname : \"/\";\n");
+        body.push_str("  const matched = __ae_matchRoute(__ae_routes, pathname);\n");
+        body.push_str("  if (matched) {\n");
+        body.push_str("    __ae_cleanup = matched.route.mount(root, matched.params);\n");
+        body.push_str("  }\n");
+        body.push_str("}\n");
+        body.push_str("__ae_onRouteChange = __ae_mountCurrentRoute;\n");
+        body.push_str("if (typeof window !== \"undefined\") {\n");
+        body.push_str("  window.addEventListener(\"popstate\", __ae_mountCurrentRoute);\n");
+        body.push_str("}\n");
+        body.push_str("__ae_mountCurrentRoute();\n");
     } else if let Some(view) = root_view {
-        out.push_str(&emit_view_web(view, &base_ctx));
-        out.push_str(&format!(
+        body.push_str(&emit_view_web(view, &base_ctx, uses_modal, uses_ui_core));
+        body.push_str(&format!(
             "\nmount_{}(document.getElementById(\"app\"));\n",
             view.name
         ));
     } else {
-        out.push_str(
+        body.push_str(
             "document.getElementById(\"app\").innerHTML = \"<main class='ae-page'><h1>Backend ready</h1></main>\";\n",
         );
     }
 
+    let core = emit_core_runtime_pruned(program, false, &body);
+    let mut out = String::with_capacity(core.len() + body.len() + 32);
+    out.push_str("// Generated web application\n");
+    out.push_str(&core);
+    out.push_str(&body);
     out
 }
 
@@ -660,7 +699,12 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     out
 }
 
-fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
+fn emit_view_web(
+    view: &ViewDecl,
+    base_ctx: &EmitCtx,
+    uses_modal: bool,
+    uses_ui_core: bool,
+) -> String {
     let mut ctx = base_ctx.clone();
     ctx.state_prefix = "state".to_string();
     ctx.schedule_fn = "__ae_schedule".to_string();
@@ -741,7 +785,9 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     out.push_str("      if (__disposed) return;\n");
     out.push_str("      const next = renderView();\n");
     out.push_str("      __prevVNode = __ae_patch(root, __prevVNode, next);\n");
-    out.push_str("      __ae_flushFocus();\n");
+    if uses_ui_core {
+        out.push_str("      __ae_flushFocus();\n");
+    }
     out.push_str("      __flushCompMounts();\n");
     out.push_str("    });\n");
     out.push_str("  }\n\n");
@@ -761,7 +807,9 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     {
         out.push_str("    __ae_useTheme(\"dark\");\n");
     }
-    out.push_str("    __aeModalClose = null;\n");
+    if uses_modal {
+        out.push_str("    __aeModalClose = null;\n");
+    }
     out.push_str("    __compCtx.active = new Set();\n");
     out.push_str("    const __children = [];\n");
     let mut counter = 0usize;
@@ -789,7 +837,9 @@ fn emit_view_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     out.push_str("  }\n\n");
 
     out.push_str("  __prevVNode = __ae_patch(root, null, renderView());\n");
-    out.push_str("  __ae_flushFocus();\n");
+    if uses_ui_core {
+        out.push_str("  __ae_flushFocus();\n");
+    }
     out.push_str("  __flushCompMounts();\n");
 
     if let Some(on_mount) = &view.on_mount {
@@ -1879,7 +1929,7 @@ fn indent_block(s: &str, prefix: &str) -> String {
 }
 
 const WEB_RUNTIME_HEAD_JS: &str = r##"
-const __AE_NET_ERR = "No se pudo conectar. Inténtalo de nuevo.";
+const __AE_NET_ERR = "Could not connect. Please try again.";
 let __aeAuthToken = (() => {
   try {
     if (typeof localStorage !== "undefined") return localStorage.getItem("__ae_token") || "";
@@ -2325,8 +2375,7 @@ const device = {
 };
 "##;
 
-const WEB_VDOM_JS: &str = r##"
-let __aeModalClose = null;
+const WEB_CARD_SPOTLIGHT_JS: &str = r##"
 if (typeof document !== "undefined") {
   document.addEventListener("pointermove", (e) => {
     const card = e.target && e.target.closest ? e.target.closest(".ae-card-product, .ae-card-elevated") : null;
@@ -2335,6 +2384,12 @@ if (typeof document !== "undefined") {
     card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
     card.style.setProperty("--my", `${e.clientY - rect.top}px`);
   }, { passive: true });
+}
+"##;
+
+const WEB_MODAL_ESC_JS: &str = r##"
+let __aeModalClose = null;
+if (typeof document !== "undefined") {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && typeof __aeModalClose === "function") {
       e.preventDefault();
@@ -2342,7 +2397,9 @@ if (typeof document !== "undefined") {
     }
   });
 }
+"##;
 
+const WEB_VDOM_HEAD_JS: &str = r##"
 const __ae_builtinBars = new Map([["ocean","#081526"],["dark","#0b0d14"],["docs","#090b10"],["store","#0f172a"],["focus","#6366f1"]]);
 let __ae_activeMotion = {};
 function __ae_useTheme(value) {
@@ -2368,7 +2425,9 @@ function __ae_h(tag, props, children, key = null, cssClass) {
   }
   return { tag, props: props || {}, children: (children || []).flat(), key };
 }
+"##;
 
+const WEB_TABS_JS: &str = r##"
 function __ae_tabKey(event) {
   const current = event.currentTarget;
   const tabs = Array.from(current.parentElement.children);
@@ -2384,9 +2443,22 @@ function __ae_tabKey(event) {
   event.preventDefault();
   tabs[next].click();
 }
+"##;
 
+const WEB_VDOM_CREATE_SVG_JS: &str = r##"
 const __aeSvgTags = new Set(["svg", "g", "defs", "linearGradient", "stop", "path", "rect", "polyline", "polygon", "circle", "line", "text", "title"]);
+function __ae_createEl(tag) {
+  return __aeSvgTags.has(tag) ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+}
+"##;
 
+const WEB_VDOM_CREATE_HTML_JS: &str = r##"
+function __ae_createEl(tag) {
+  return document.createElement(tag);
+}
+"##;
+
+const WEB_VDOM_PATCH_JS: &str = r##"
 function __ae_applyProps(el, prevProps, nextProps) {
   el.__aeHandlers = el.__aeHandlers || {};
   const keys = new Set([...Object.keys(prevProps || {}), ...Object.keys(nextProps || {})]);
@@ -2442,9 +2514,7 @@ function __ae_createDom(vnode) {
   if (typeof vnode === "string" || typeof vnode === "number") {
     return document.createTextNode(String(vnode));
   }
-  const el = __aeSvgTags.has(vnode.tag)
-    ? document.createElementNS("http://www.w3.org/2000/svg", vnode.tag)
-    : document.createElement(vnode.tag);
+  const el = __ae_createEl(vnode.tag);
   for (const child of vnode.children) {
     el.appendChild(__ae_createDom(child));
   }

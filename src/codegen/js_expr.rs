@@ -1247,11 +1247,265 @@ pub fn program_uses_ident_in_exprs(
     })
 }
 
-/// Tree-shaken core JS runtime: omits unused `rand`, `math`, `physics`, `net` HTTP/DNS client,
-/// AI/Email providers, and `crypto` whenever the program does not reference them in that realm.
-pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) -> String {
-    let mut out = String::with_capacity(CORE_BASE_JS.len() + 256);
-    out.push_str(CORE_BASE_JS);
+/// Individual core runtime helper definitions for fixpoint dead-code elimination.
+/// Each tuple is `(symbol_name, transitive_dependencies, js_source)`.
+const CORE_HELPER_DEFS: &[(&str, &[&str], &str)] = &[
+    ("ok", &[], "function ok(value) { return { _tag: \"Ok\", value }; }\n"),
+    ("err", &[], "function err(error) { return { _tag: \"Err\", error }; }\n"),
+    ("some", &[], "function some(value) { return { _tag: \"Some\", value }; }\n"),
+    ("None", &[], "const None = { _tag: \"None\" };\n"),
+    ("none", &["None"], "function none() { return None; }\n"),
+    ("Ok", &["ok"], "function Ok(value) { return ok(value); }\n"),
+    ("Err", &["err"], "function Err(error) { return err(error); }\n"),
+    ("Some", &["some"], "function Some(value) { return some(value); }\n"),
+    (
+        "__ae_to_string",
+        &[],
+        "function __ae_to_string(v) {\n  return v != null && typeof v === \"object\" && typeof v._tag === \"string\" ? v._tag : String(v);\n}\n",
+    ),
+    ("__ae_is_ok", &[], "function __ae_is_ok(v) { return Boolean(v && v._tag === \"Ok\"); }\n"),
+    ("__ae_is_err", &[], "function __ae_is_err(v) { return Boolean(v && v._tag === \"Err\"); }\n"),
+    ("__ae_is_some", &[], "function __ae_is_some(v) { return Boolean(v && v._tag === \"Some\"); }\n"),
+    ("__ae_is_none", &[], "function __ae_is_none(v) { return Boolean(v && v._tag === \"None\"); }\n"),
+    ("__ae$Panic", &[], "class __ae$Panic extends Error {}\n"),
+    (
+        "__ae_unwrap",
+        &["__ae$Panic", "__ae_show"],
+        "function __ae_unwrap(v) {\n  if (v && (v._tag === \"Ok\" || v._tag === \"Some\")) return v.value;\n  throw new __ae$Panic(\"unwrap failed: the value is \" + __ae_show(v, true));\n}\n",
+    ),
+    (
+        "__ae_unwrap_or",
+        &[],
+        "function __ae_unwrap_or(v, fallback) {\n  if (v && (v._tag === \"Ok\" || v._tag === \"Some\")) return v.value;\n  return fallback;\n}\n",
+    ),
+    ("__ae_is_empty", &["__ae_len"], "function __ae_is_empty(v) { return __ae_len(v) === 0; }\n"),
+    (
+        "__ae_first",
+        &["some", "None"],
+        "function __ae_first(arr) { return Array.isArray(arr) && arr.length > 0 ? some(arr[0]) : None; }\n",
+    ),
+    (
+        "__ae_last",
+        &["some", "None"],
+        "function __ae_last(arr) { return Array.isArray(arr) && arr.length > 0 ? some(arr[arr.length - 1]) : None; }\n",
+    ),
+    (
+        "__ae_map_get",
+        &["some", "None"],
+        "function __ae_map_get(m, k) {\n  return (m && typeof m === \"object\" && Object.prototype.hasOwnProperty.call(m, k)) ? some(m[k]) : None;\n}\n",
+    ),
+    (
+        "__ae_map_has",
+        &[],
+        "function __ae_map_has(m, k) {\n  return Boolean(m && typeof m === \"object\" && Object.prototype.hasOwnProperty.call(m, k));\n}\n",
+    ),
+    (
+        "__ae_try",
+        &[],
+        "function __ae_try(v) {\n  if (v && (v._tag === \"Ok\" || v._tag === \"Some\")) return v.value;\n  throw { __aeBail: true, v };\n}\n",
+    ),
+    (
+        "__ae_ok_or",
+        &["ok", "err"],
+        "function __ae_ok_or(v, e) {\n  return (v && v._tag === \"Some\") ? ok(v.value) : err(e);\n}\n",
+    ),
+    (
+        "__ae_eq",
+        &[],
+        "function __ae_eq(a, b) {\n  if (a === b) return true;\n  if (a == null || b == null || typeof a !== \"object\" || typeof b !== \"object\") return false;\n  if (Array.isArray(a) || Array.isArray(b)) {\n    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;\n    for (let i = 0; i < a.length; i++) {\n      if (!__ae_eq(a[i], b[i])) return false;\n    }\n    return true;\n  }\n  const ka = Object.keys(a);\n  const kb = Object.keys(b);\n  if (ka.length !== kb.length) return false;\n  for (const k of ka) {\n    if (!Object.prototype.hasOwnProperty.call(b, k) || !__ae_eq(a[k], b[k])) return false;\n  }\n  return true;\n}\n",
+    ),
+    (
+        "__ae_includes",
+        &["__ae_eq"],
+        "function __ae_includes(col, item) {\n  if (typeof col === \"string\") return col.includes(item);\n  if (Array.isArray(col)) return col.some((x) => __ae_eq(x, item));\n  return false;\n}\n",
+    ),
+    (
+        "__ae_len",
+        &[],
+        "function __ae_len(v) {\n  if (typeof v === \"string\" || Array.isArray(v)) return v.length;\n  if (v && typeof v === \"object\") return Object.keys(v).length;\n  return 0;\n}\n",
+    ),
+    ("len", &["__ae_len"], "function len(v) { return __ae_len(v); }\n"),
+    (
+        "uid",
+        &[],
+        "function uid() {\n  const c = typeof crypto !== \"undefined\" ? crypto : undefined;\n  if (c && typeof c.randomBytes === \"function\") return c.randomBytes(8).toString(\"hex\");\n  if (c && typeof c.getRandomValues === \"function\") {\n    const bytes = new Uint8Array(8);\n    c.getRandomValues(bytes);\n    let out = \"\";\n    for (const b of bytes) out += b.toString(16).padStart(2, \"0\");\n    return out;\n  }\n  let out = \"\";\n  for (let i = 0; i < 16; i++) out += Math.floor(Math.random() * 16).toString(16);\n  return out;\n}\n",
+    ),
+    ("now", &[], "function now() { return Date.now(); }\n"),
+    (
+        "__ae_show",
+        &[],
+        "function __ae_show(v, nested) {\n  if (typeof v === \"string\") return nested ? JSON.stringify(v) : v;\n  if (v === null || v === undefined) return \"none\";\n  if (typeof v === \"function\") return \"<fn>\";\n  if (typeof v !== \"object\") return String(v);\n  if (Array.isArray(v)) return \"[\" + v.map((x) => __ae_show(x, true)).join(\", \") + \"]\";\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) return null;\n  if (typeof v._tag === \"string\") {\n    if (v._tag === \"None\") return \"none\";\n    if (v._tag === \"Ok\") return \"ok(\" + __ae_show(v.value, true) + \")\";\n    if (v._tag === \"Err\") return \"err(\" + __ae_show(v.error, true) + \")\";\n    if (v._tag === \"Some\") return \"some(\" + __ae_show(v.value, true) + \")\";\n    return \"value\" in v ? v._tag + \"(\" + __ae_show(v.value, true) + \")\" : v._tag;\n  }\n  const fields = Object.keys(v).map((k) => {\n    const shown = __ae_show(v[k], true);\n    return (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k : JSON.stringify(k)) + \": \" + (shown === null ? String(v[k]) : shown);\n  });\n  return \"{\" + fields.join(\", \") + \"}\";\n}\n",
+    ),
+    (
+        "__ae_text",
+        &["__ae_show"],
+        "function __ae_text(v) {\n  const shown = __ae_show(v, false);\n  return shown === null ? String(v) : shown;\n}\n",
+    ),
+    (
+        "__ae_assert_eq",
+        &["__ae_eq", "__ae_show", "__ae$Panic"],
+        "function __ae_assert_eq(left, right, equal, label) {\n  if (__ae_eq(left, right) === equal) return;\n  const show = (v) => { const s = __ae_show(v, true); return s === null ? String(v) : s; };\n  throw new __ae$Panic(label + \"\\n  left:  \" + show(left) + \"\\n  right: \" + show(right));\n}\n",
+    ),
+    (
+        "print",
+        &["__ae_show"],
+        "function print(...args) {\n  console.log(...args.map((a) => {\n    const shown = __ae_show(a, false);\n    return shown === null ? a : shown;\n  }));\n}\n",
+    ),
+    ("floor", &[], "function floor(n) { return Math.floor(Number(n)); }\n"),
+    ("ceil", &[], "function ceil(n) { return Math.ceil(Number(n)); }\n"),
+    ("round", &[], "function round(n) { return Math.round(Number(n)); }\n"),
+    ("min", &[], "function min(...a) { return Math.min(...a); }\n"),
+    ("max", &[], "function max(...a) { return Math.max(...a); }\n"),
+    ("abs", &[], "function abs(n) { return Math.abs(Number(n)); }\n"),
+    (
+        "__ae_range",
+        &[],
+        "function __ae_range(start, end, inclusive) {\n  const s = Math.trunc(Number(start) || 0);\n  const e = Math.trunc(Number(end) || 0);\n  const len = inclusive ? (e - s + 1) : (e - s);\n  if (len <= 0) return [];\n  return Array.from({ length: len }, (_, i) => s + i);\n}\n",
+    ),
+    (
+        "__ae_find",
+        &["some", "None"],
+        "function __ae_find(arr, pred) {\n  if (!Array.isArray(arr)) return None;\n  for (let i = 0; i < arr.length; i++) {\n    if (pred(arr[i], i)) return some(arr[i]);\n  }\n  return None;\n}\n",
+    ),
+    (
+        "__ae_reduce",
+        &[],
+        "function __ae_reduce(arr, a, b) {\n  if (!Array.isArray(arr)) return a;\n  if (typeof b === \"function\") return arr.reduce(b, a);\n  if (typeof a === \"function\") return b === undefined ? arr.reduce(a) : arr.reduce(a, b);\n  return a;\n}\n",
+    ),
+    (
+        "__ae_sum",
+        &[],
+        "function __ae_sum(arr) {\n  if (!Array.isArray(arr)) return 0;\n  let total = 0;\n  for (const x of arr) total += Number(x) || 0;\n  return total;\n}\n",
+    ),
+    (
+        "__ae_unique",
+        &["__ae_eq"],
+        "function __ae_unique(arr) {\n  if (!Array.isArray(arr)) return [];\n  const out = [];\n  for (const x of arr) {\n    if (!out.some((y) => __ae_eq(y, x))) out.push(x);\n  }\n  return out;\n}\n",
+    ),
+    (
+        "__ae_parse_int",
+        &["some", "None"],
+        "function __ae_parse_int(s) {\n  const t = String(s ?? \"\").trim();\n  if (!/^-?\\d+$/.test(t)) return None;\n  const n = Number(t);\n  return Number.isSafeInteger(n) ? some(n) : None;\n}\n",
+    ),
+    (
+        "__ae_parse_float",
+        &["some", "None"],
+        "function __ae_parse_float(s) {\n  const t = String(s ?? \"\").trim();\n  if (!t) return None;\n  const n = Number(t);\n  return Number.isFinite(n) ? some(n) : None;\n}\n",
+    ),
+    ("__ae_map_set", &[], "function __ae_map_set(m, k, v) {\n  if (m && typeof m === \"object\") m[String(k)] = v;\n}\n"),
+    (
+        "__ae_map_remove",
+        &[],
+        "function __ae_map_remove(m, k) {\n  if (!m || typeof m !== \"object\") return false;\n  const key = String(k);\n  if (!Object.prototype.hasOwnProperty.call(m, key)) return false;\n  delete m[key];\n  return true;\n}\n",
+    ),
+    ("__ae_taskContext", &[], "let __ae_taskContext;\n"),
+    (
+        "time",
+        &["__ae_taskContext"],
+        "const time = {\n  wait(ms) {\n    return new Promise((resolve, reject) => {\n      const signal = __ae_taskContext?.getStore();\n      const timer = setTimeout(() => {\n        signal?.removeEventListener(\"abort\", cancel);\n        resolve();\n      }, Math.max(0, Number(ms) || 0));\n      function cancel() {\n        clearTimeout(timer);\n        reject(new Error(\"Task cancelled\"));\n      }\n      if (signal?.aborted) cancel();\n      else signal?.addEventListener(\"abort\", cancel, {once:true});\n    });\n  },\n  now() { return Date.now(); },\n  iso() { return new Date().toISOString(); },\n};\n",
+    ),
+    (
+        "log",
+        &[],
+        "const log = {\n  info: (...a) => console.log(\"[aether]\", ...a),\n  warn: (...a) => console.warn(\"[aether]\", ...a),\n  error: (...a) => console.error(\"[aether]\", ...a),\n};\n",
+    ),
+    (
+        "__ae_kind",
+        &[],
+        "function __ae_kind(v) {\n  if (v === null) return \"null\";\n  if (Array.isArray(v)) return \"List\";\n  if (typeof v === \"number\") return Number.isInteger(v) ? \"Int\" : \"Float\";\n  if (typeof v === \"string\") return \"String\";\n  if (typeof v === \"boolean\") return \"Bool\";\n  return typeof v;\n}\n",
+    ),
+    ("__ae_fail", &[], "function __ae_fail(path, msg) { throw new Error(path + \": \" + msg); }\n"),
+    ("__ae_own", &[], "function __ae_own(o, k) { return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined; }\n"),
+    ("__ae_dec_any", &[], "function __ae_dec_any(v, p) { return v; }\n"),
+    ("__ae_dec_void", &[], "function __ae_dec_void(v, p) { return undefined; }\n"),
+    (
+        "__ae_dec_string",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_string(v, p) {\n  if (typeof v !== \"string\") __ae_fail(p, \"expected String, got \" + __ae_kind(v));\n  return v;\n}\n",
+    ),
+    (
+        "__ae_dec_int",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_int(v, p) {\n  if (typeof v !== \"number\" || !Number.isInteger(v)) __ae_fail(p, \"expected Int, got \" + __ae_kind(v));\n  return v;\n}\n",
+    ),
+    (
+        "__ae_dec_float",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_float(v, p) {\n  if (typeof v !== \"number\" || !Number.isFinite(v)) __ae_fail(p, \"expected Float, got \" + __ae_kind(v));\n  return v;\n}\n",
+    ),
+    (
+        "__ae_dec_bool",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_bool(v, p) {\n  if (typeof v !== \"boolean\") __ae_fail(p, \"expected Bool, got \" + __ae_kind(v));\n  return v;\n}\n",
+    ),
+    (
+        "__ae_dec_list",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_list(v, p, f) {\n  if (!Array.isArray(v)) __ae_fail(p, \"expected List, got \" + __ae_kind(v));\n  return v.map((x, i) => f(x, p + \"[\" + i + \"]\"));\n}\n",
+    ),
+    (
+        "__ae_dec_option",
+        &["None", "some"],
+        "function __ae_dec_option(v, p, f) {\n  if (v === null || v === undefined) return None;\n  if (typeof v === \"object\" && v._tag === \"None\") return None;\n  if (typeof v === \"object\" && v._tag === \"Some\") return some(f(v.value, p));\n  return some(f(v, p));\n}\n",
+    ),
+    (
+        "__ae_dec_result",
+        &["ok", "err", "__ae_fail", "__ae_kind"],
+        "function __ae_dec_result(v, p, fo, fe) {\n  if (v && typeof v === \"object\" && v._tag === \"Ok\") return ok(fo(v.value, p));\n  if (v && typeof v === \"object\" && v._tag === \"Err\") return err(fe(v.error, p));\n  return __ae_fail(p, \"expected Result (Ok/Err), got \" + __ae_kind(v));\n}\n",
+    ),
+    (
+        "__ae_dec_map",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_map(v, p, f) {\n  if (v === null || typeof v !== \"object\" || Array.isArray(v)) __ae_fail(p, \"expected Map, got \" + __ae_kind(v));\n  const out = {};\n  for (const k of Object.keys(v)) {\n    if (k === \"__proto__\" || k === \"constructor\" || k === \"prototype\") continue;\n    out[k] = f(v[k], p + \".\" + k);\n  }\n  return out;\n}\n",
+    ),
+    (
+        "__ae_dec_enum",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_enum(v, p, name, units, payloads) {\n  if (typeof v === \"string\") {\n    if (units.includes(v)) return v;\n    return __ae_fail(p, \"'\" + v + \"' is not a variant of \" + name);\n  }\n  if (v && typeof v === \"object\" && typeof v._tag === \"string\"\n      && Object.prototype.hasOwnProperty.call(payloads, v._tag)) {\n    return { _tag: v._tag, value: payloads[v._tag](v.value, p + \".\" + v._tag) };\n  }\n  return __ae_fail(p, \"expected \" + name + \", got \" + __ae_kind(v));\n}\n",
+    ),
+    (
+        "__ae_dec_object",
+        &["__ae_fail", "__ae_kind"],
+        "function __ae_dec_object(v, p, name) {\n  if (v === null || typeof v !== \"object\" || Array.isArray(v)) {\n    __ae_fail(p, \"expected \" + name + \" object, got \" + __ae_kind(v));\n  }\n  return v;\n}\n",
+    ),
+    ("__ae_errmsg", &[], "function __ae_errmsg(e) { return String(e && e.message ? e.message : e); }\n"),
+    (
+        "__ae_json_decode",
+        &["ok", "err", "__ae_errmsg"],
+        "function __ae_json_decode(dec, text) {\n  if (typeof text !== \"string\") return err(\"json.decode expects a String\");\n  let raw;\n  try {\n    raw = JSON.parse(text);\n  } catch (e) {\n    return err(\"Invalid JSON: \" + __ae_errmsg(e));\n  }\n  try {\n    return ok(dec(raw, \"$\"));\n  } catch (e) {\n    return err(__ae_errmsg(e));\n  }\n}\n",
+    ),
+    (
+        "__ae_extern_value",
+        &["ok", "err", "some", "None"],
+        "function __ae_extern_value(kind, raw, label, d1, d2) {\n  if (kind === \"result\") {\n    if (raw && typeof raw === \"object\" && raw._tag === \"Err\") return err(d2(raw.error, label));\n    if (raw && typeof raw === \"object\" && raw._tag === \"Ok\") return ok(d1(raw.value, label));\n    return ok(d1(raw, label));\n  }\n  if (kind === \"option\") {\n    if (raw === null || raw === undefined) return None;\n    if (typeof raw === \"object\" && raw._tag === \"None\") return None;\n    if (typeof raw === \"object\" && raw._tag === \"Some\") return some(d1(raw.value, label));\n    return some(d1(raw, label));\n  }\n  return d1(raw, label);\n}\n",
+    ),
+    (
+        "__ae$requestScope",
+        &["__ae_taskContext"],
+        "function __ae$requestScope(timeoutMs) {\n  const group = __ae_taskContext?.getStore();\n  if (group?.aborted) throw new Error(\"Task cancelled\");\n  const controller = typeof AbortController !== \"undefined\" ? new AbortController() : null;\n  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;\n  const stop = () => controller?.abort();\n  group?.addEventListener(\"abort\", stop, {once:true});\n  return { controller, finish() {\n    if (timer) clearTimeout(timer);\n    group?.removeEventListener(\"abort\", stop);\n    if (group?.aborted) throw new Error(\"Task cancelled\");\n  } };\n}\n",
+    ),
+];
+
+fn collect_js_idents<'a>(src: &'a str, out: &mut HashSet<&'a str>) {
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
+            let start = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
+                i += 1;
+            }
+            out.insert(&src[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn emit_providers_for(program: &Program, allow_server_providers: bool) -> String {
+    let mut out = String::new();
     let needs_ai = program_uses_ident_in_exprs(program, "ai", allow_server_providers);
     let needs_email = program_uses_ident_in_exprs(program, "email", allow_server_providers);
     let needs_crypto = program_uses_ident_in_exprs(program, "crypto", allow_server_providers);
@@ -1282,6 +1536,63 @@ pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) ->
     if needs_crypto {
         out.push_str(CRYPTO_RUNTIME_JS);
     }
+    out
+}
+
+/// Tree-shaken core JS runtime: omits unused `rand`, `math`, `physics`, `net` HTTP/DNS client,
+/// AI/Email providers, and `crypto` whenever the program does not reference them in that realm.
+pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) -> String {
+    let providers = emit_providers_for(program, allow_server_providers);
+    let mut out = String::with_capacity(CORE_BASE_JS.len() + providers.len());
+    out.push_str(CORE_BASE_JS);
+    out.push_str(&providers);
+    out
+}
+
+/// Exact fixpoint-pruned core JS runtime: emits ONLY the `CORE_BASE_JS` helpers transitively
+/// referenced by `body` or the selected provider modules.
+pub fn emit_core_runtime_pruned(
+    program: &Program,
+    allow_server_providers: bool,
+    body: &str,
+) -> String {
+    let providers = emit_providers_for(program, allow_server_providers);
+    let mut referenced: HashSet<&str> = HashSet::new();
+    collect_js_idents(body, &mut referenced);
+    collect_js_idents(&providers, &mut referenced);
+
+    let mut needed = vec![false; CORE_HELPER_DEFS.len()];
+    let mut changed = false;
+    for (idx, (name, _, _)) in CORE_HELPER_DEFS.iter().enumerate() {
+        if referenced.contains(name) {
+            needed[idx] = true;
+            changed = true;
+        }
+    }
+    while changed {
+        changed = false;
+        for idx in 0..CORE_HELPER_DEFS.len() {
+            if !needed[idx] {
+                continue;
+            }
+            for &dep in CORE_HELPER_DEFS[idx].1 {
+                if let Some(didx) = CORE_HELPER_DEFS.iter().position(|(n, _, _)| *n == dep) {
+                    if !needed[didx] {
+                        needed[didx] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(providers.len() + 2048);
+    for (idx, (_, _, code)) in CORE_HELPER_DEFS.iter().enumerate() {
+        if needed[idx] {
+            out.push_str(code);
+        }
+    }
+    out.push_str(&providers);
     out
 }
 
@@ -1543,6 +1854,10 @@ impl EmitCtx {
 }
 
 pub fn emit_enums_js(program: &Program) -> String {
+    emit_enums_js_opt(program, true)
+}
+
+pub fn emit_enums_js_opt(program: &Program, include_decoders: bool) -> String {
     let names = DeclNames::from_program(program);
     let mut out = String::new();
     for item in &program.items {
@@ -1573,29 +1888,31 @@ pub fn emit_enums_js(program: &Program) -> String {
                 e.name,
                 entries.join(",\n")
             ));
-            let payload_decs: Vec<String> = e
-                .variants
-                .iter()
-                .filter_map(|v| {
-                    v.payload.as_ref().map(|ty| {
-                        format!(
-                            "{}: {}",
-                            v.name,
-                            decoder_expr_with(ty, &|n| names.models.contains(n), &|n| names
-                                .enums
-                                .contains(n))
-                        )
+            if include_decoders {
+                let payload_decs: Vec<String> = e
+                    .variants
+                    .iter()
+                    .filter_map(|v| {
+                        v.payload.as_ref().map(|ty| {
+                            format!(
+                                "{}: {}",
+                                v.name,
+                                decoder_expr_with(ty, &|n| names.models.contains(n), &|n| names
+                                    .enums
+                                    .contains(n))
+                            )
+                        })
                     })
-                })
-                .collect();
-            out.push_str(&format!(
-                "function __ae_decode_{}(v, p = {}) {{\n  return __ae_dec_enum(v, p, {}, [{}], {{ {} }});\n}}\n\n",
-                e.name,
-                escape_str(&e.name),
-                escape_str(&e.name),
-                unit_vals.join(", "),
-                payload_decs.join(", ")
-            ));
+                    .collect();
+                out.push_str(&format!(
+                    "function __ae_decode_{}(v, p = {}) {{\n  return __ae_dec_enum(v, p, {}, [{}], {{ {} }});\n}}\n\n",
+                    e.name,
+                    escape_str(&e.name),
+                    escape_str(&e.name),
+                    unit_vals.join(", "),
+                    payload_decs.join(", ")
+                ));
+            }
         }
     }
     out
@@ -1678,15 +1995,24 @@ fn scoped_decoder(
 }
 
 pub fn emit_models_js(program: &Program, ctx: &EmitCtx) -> String {
-    emit_models(program, ctx, "")
+    emit_models(program, ctx, "", true)
+}
+
+pub fn emit_models_js_opt(program: &Program, ctx: &EmitCtx, include_decoders: bool) -> String {
+    emit_models(program, ctx, "", include_decoders)
 }
 
 pub fn emit_models_ts(program: &Program, ctx: &EmitCtx) -> String {
     // The decoder fills a dynamic field bag before invoking the constructor.
-    emit_models(program, ctx, ": Record<string, any>")
+    emit_models(program, ctx, ": Record<string, any>", true)
 }
 
-fn emit_models(program: &Program, ctx: &EmitCtx, input_type: &str) -> String {
+fn emit_models(
+    program: &Program,
+    ctx: &EmitCtx,
+    input_type: &str,
+    include_decoders: bool,
+) -> String {
     let mut out = String::new();
     for item in &program.items {
         if let Item::Model(m) = item {
@@ -1735,49 +2061,51 @@ fn emit_models(program: &Program, ctx: &EmitCtx, input_type: &str) -> String {
                 out.push_str(&format!("  return {object};\n}}\n"));
             }
 
-            // Typed decoder: validates shape + primitives, applies defaults and `where`
-            // constraints (through the constructor) and strips unknown keys.
-            let params = if m.type_params.is_empty() {
-                ""
-            } else if input_type.is_empty() {
-                ", __types = []"
-            } else {
-                ", __types: any[] = []"
-            };
-            out.push_str(&format!(
-                "function __ae_decode_{}(v, p = {}{params}) {{\n  const o = __ae_dec_object(v, p, {});\n  const input{input_type} = {{}};\n  let f;\n",
-                m.name,
-                escape_str(&m.name),
-                escape_str(&m.name)
-            ));
-            for f in &m.fields {
-                let key = escape_str(&f.name);
-                let path = format!("p + {}", escape_str(&format!(".{}", f.name)));
-                let dec = scoped_decoder(
-                    &f.ty,
-                    &|n| ctx.models.contains_key(n),
-                    &|n| ctx.enums.contains_key(n),
-                    &m.type_params,
-                );
-                out.push_str(&format!("  f = __ae_own(o, {});\n", key));
-                if f.default.is_some() {
-                    out.push_str(&format!(
-                        "  if (f !== undefined && f !== null) input.{} = {}(f, {});\n",
-                        f.name, dec, path
-                    ));
-                } else if f.ty.name == "Option" {
-                    out.push_str(&format!("  input.{} = {}(f, {});\n", f.name, dec, path));
+            if include_decoders {
+                // Typed decoder: validates shape + primitives, applies defaults and `where`
+                // constraints (through the constructor) and strips unknown keys.
+                let params = if m.type_params.is_empty() {
+                    ""
+                } else if input_type.is_empty() {
+                    ", __types = []"
                 } else {
-                    out.push_str(&format!(
-                        "  if (f === undefined || f === null) __ae_fail({}, \"missing required field\");\n  input.{} = {}(f, {});\n",
-                        path, f.name, dec, path
-                    ));
+                    ", __types: any[] = []"
+                };
+                out.push_str(&format!(
+                    "function __ae_decode_{}(v, p = {}{params}) {{\n  const o = __ae_dec_object(v, p, {});\n  const input{input_type} = {{}};\n  let f;\n",
+                    m.name,
+                    escape_str(&m.name),
+                    escape_str(&m.name)
+                ));
+                for f in &m.fields {
+                    let key = escape_str(&f.name);
+                    let path = format!("p + {}", escape_str(&format!(".{}", f.name)));
+                    let dec = scoped_decoder(
+                        &f.ty,
+                        &|n| ctx.models.contains_key(n),
+                        &|n| ctx.enums.contains_key(n),
+                        &m.type_params,
+                    );
+                    out.push_str(&format!("  f = __ae_own(o, {});\n", key));
+                    if f.default.is_some() {
+                        out.push_str(&format!(
+                            "  if (f !== undefined && f !== null) input.{} = {}(f, {});\n",
+                            f.name, dec, path
+                        ));
+                    } else if f.ty.name == "Option" {
+                        out.push_str(&format!("  input.{} = {}(f, {});\n", f.name, dec, path));
+                    } else {
+                        out.push_str(&format!(
+                            "  if (f === undefined || f === null) __ae_fail({}, \"missing required field\");\n  input.{} = {}(f, {});\n",
+                            path, f.name, dec, path
+                        ));
+                    }
                 }
+                out.push_str(&format!(
+                    "  try {{\n    return {}(input);\n  }} catch (e) {{\n    return __ae_fail(p, __ae_errmsg(e));\n  }}\n}}\n\n",
+                    m.name
+                ));
             }
-            out.push_str(&format!(
-                "  try {{\n    return {}(input);\n  }} catch (e) {{\n    return __ae_fail(p, __ae_errmsg(e));\n  }}\n}}\n\n",
-                m.name
-            ));
         }
     }
     out

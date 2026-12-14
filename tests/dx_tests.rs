@@ -543,6 +543,41 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         );
     }
 
+    // Fixpoint core helper pruning + tight VDOM keep hello.oki web/app.js well under 10 KB!
+    for forbidden in [
+        "__ae_dec_enum",
+        "__ae_dec_map",
+        "__ae_extern_value",
+        "__ae_unique",
+        "__ae_tabKey",
+        "__aeSvgTags",
+    ] {
+        assert!(
+            !web_js.contains(forbidden),
+            "hello.oki web/app.js should prune unused helper {forbidden}"
+        );
+    }
+    assert!(
+        web_js.len() < 10 * 1024,
+        "hello.oki minified web/app.js should stay under 10 KB, got {} bytes",
+        web_js.len()
+    );
+
+    // Server subsystem tree-shaking omits unused auth API, fs, rate-limit, and cache
+    for forbidden in [
+        "hash_password",
+        "__aeFsSafeRel",
+        "__aeRateBuckets",
+        "function __ae_cacheGet",
+        "__ae_dec_enum",
+        "__ae_extern_value",
+    ] {
+        assert!(
+            !server_js.contains(forbidden),
+            "hello.oki server/server.mjs should tree-shake {forbidden}"
+        );
+    }
+
     // Web CSS omits unused Splash, Modal, CodeBlock, Docs theme, Chart, Accordion, Table, Tabs, Avatar, Toast/Confetti styles
     for forbidden in [
         ".ae-splash",
@@ -562,7 +597,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         );
     }
 
-    // Edge target omits unused DB and queue runtimes on stateless hello.oki
+    // Edge target omits unused DB, queue, auth, env, http, and core helpers on stateless hello.oki
     build_program_with_options(
         &res.program,
         Some(&res.files),
@@ -572,12 +607,26 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
     )
     .unwrap();
     let edge_js = fs::read_to_string(out.join("edge/worker.mjs")).unwrap();
-    for forbidden in ["edge-memory", "__ae_memory_queue", "const physics="] {
+    for forbidden in [
+        "edge-memory",
+        "__ae_memory_queue",
+        "const physics=",
+        "__aeEdgeSessions",
+        "__ae_dec_enum",
+        "__ae_extern_value",
+    ] {
         assert!(
             !edge_js.contains(forbidden),
             "hello.oki edge/worker.mjs should tree-shake {forbidden}"
         );
     }
+
+    // C11 target strips unused auth, rate-limit, and cache subsystems via preprocessor flags
+    let c_src = aether::codegen::c_backend::emit_c(&res.program).expect("emit_c hello.oki");
+    assert!(c_src.contains("#define AE_HAS_AUTH 0"));
+    assert!(c_src.contains("#define AE_HAS_RATE_LIMIT 0"));
+    assert!(c_src.contains("#define AE_HAS_CACHE 0"));
+    assert!(c_src.contains("ae_parse_headers"));
 
     // Mobile runtime never embeds server-only LLM API providers
     assert!(!mobile_rt.contains("api.openai.com"));
@@ -587,6 +636,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
     for js_file in [
         out.join("server/server.mjs"),
         out.join("web/app.js"),
+        out.join("edge/worker.mjs"),
         out.join("mobile/aether-runtime.js"),
     ] {
         let chk = std::process::Command::new("node")
