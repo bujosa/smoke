@@ -2606,40 +2606,42 @@ impl TypeChecker {
         env: &HashMap<String, Binding>,
     ) -> Ty {
         let mut table_model: Option<String> = None;
-        if let Some(arg0) = args.first() {
-            if let ExprKind::Str(table_name) = &arg0.value.kind {
-                if self
-                    .models
-                    .get(table_name)
-                    .is_some_and(|m| !m.type_params.is_empty())
-                {
-                    self.diagnostics.push(Diagnostic::error(
-                        "E0115",
-                        "type",
-                        "A generic value model is not a database table",
-                        arg0.value.span,
-                    ));
-                } else if self.models.contains_key(table_name) {
-                    table_model = Some(table_name.clone());
-                } else if method != "reset" && method != "transaction" {
-                    let candidates: Vec<String> = self.models.keys().cloned().collect();
-                    let mut diag = Diagnostic::error(
-                        "E0115",
-                        "type",
-                        format!("Unknown database model/table '{}'", table_name),
-                        arg0.value.span,
-                    );
-                    if let Some(best) = closest_match(table_name, &candidates) {
-                        let repl = format!("\"{}\"", best);
-                        diag = diag
-                            .with_hint(format!("Did you mean model '{}'?", best))
-                            .with_fix(format!("Replace with {}", repl), arg0.value.span, repl);
+        if method != "exec" && method != "reset" && method != "transaction" {
+            if let Some(arg0) = args.first() {
+                if let ExprKind::Str(table_name) = &arg0.value.kind {
+                    if self
+                        .models
+                        .get(table_name)
+                        .is_some_and(|m| !m.type_params.is_empty())
+                    {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0115",
+                            "type",
+                            "A generic value model is not a database table",
+                            arg0.value.span,
+                        ));
+                    } else if self.models.contains_key(table_name) {
+                        table_model = Some(table_name.clone());
                     } else {
-                        diag = diag.with_hint(
-                            "Table names passed to 'db.*' must match a declared 'model'.",
+                        let candidates: Vec<String> = self.models.keys().cloned().collect();
+                        let mut diag = Diagnostic::error(
+                            "E0115",
+                            "type",
+                            format!("Unknown database model/table '{}'", table_name),
+                            arg0.value.span,
                         );
+                        if let Some(best) = closest_match(table_name, &candidates) {
+                            let repl = format!("\"{}\"", best);
+                            diag = diag
+                                .with_hint(format!("Did you mean model '{}'?", best))
+                                .with_fix(format!("Replace with {}", repl), arg0.value.span, repl);
+                        } else {
+                            diag = diag.with_hint(
+                                "Table names passed to 'db.*' must match a declared 'model'.",
+                            );
+                        }
+                        self.diagnostics.push(diag);
                     }
-                    self.diagnostics.push(diag);
                 }
             }
         }
@@ -2648,12 +2650,73 @@ impl TypeChecker {
             return self.infer_transaction(args, env);
         }
 
-        // Infer all arguments and validate record type on insert/update
+        // Infer all arguments (SQL parameter lists allow heterogeneous bind values like [Int, String])
+        let sql_params_idx = match method {
+            "sql" => Some(2usize),
+            "exec" => Some(1usize),
+            _ => None,
+        };
         let arg_tys: Vec<Ty> = args
             .iter()
-            .map(|a| self.infer_expr(&a.value, env))
+            .enumerate()
+            .map(|(i, a)| {
+                if sql_params_idx == Some(i) {
+                    if let ExprKind::List(items) = &a.value.kind {
+                        for item in items {
+                            self.infer_expr(item, env);
+                        }
+                        return Ty::List(Box::new(Ty::Unknown));
+                    }
+                }
+                self.infer_expr(&a.value, env)
+            })
             .collect();
         match method {
+            "sql" => {
+                if let (Some(q_arg), Some(q_ty)) = (args.get(1), arg_tys.get(1)) {
+                    self.expect_type(
+                        &Ty::Str,
+                        q_ty,
+                        q_arg.value.span,
+                        "SQL query passed to 'db.sql'",
+                    );
+                }
+                if let (Some(p_arg), Some(p_ty)) = (args.get(2), arg_tys.get(2)) {
+                    if !matches!(p_ty, Ty::List(_) | Ty::Unknown) {
+                        self.expect_type(
+                            &Ty::List(Box::new(Ty::Unknown)),
+                            p_ty,
+                            p_arg.value.span,
+                            "parameter list passed to 'db.sql'",
+                        );
+                    }
+                }
+                match table_model {
+                    Some(m) => Ty::List(Box::new(Ty::Model(m, vec![]))),
+                    None => Ty::List(Box::new(Ty::Unknown)),
+                }
+            }
+            "exec" => {
+                if let (Some(q_arg), Some(q_ty)) = (args.first(), arg_tys.first()) {
+                    self.expect_type(
+                        &Ty::Str,
+                        q_ty,
+                        q_arg.value.span,
+                        "SQL statement passed to 'db.exec'",
+                    );
+                }
+                if let (Some(p_arg), Some(p_ty)) = (args.get(1), arg_tys.get(1)) {
+                    if !matches!(p_ty, Ty::List(_) | Ty::Unknown) {
+                        self.expect_type(
+                            &Ty::List(Box::new(Ty::Unknown)),
+                            p_ty,
+                            p_arg.value.span,
+                            "parameter list passed to 'db.exec'",
+                        );
+                    }
+                }
+                Ty::Int
+            }
             "all" => match table_model {
                 Some(m) => Ty::List(Box::new(Ty::Model(m, vec![]))),
                 None => Ty::List(Box::new(Ty::Unknown)),

@@ -241,6 +241,20 @@ const db = (() => {
       return some(hydrate(t, result.rows[0]));
     },
     async delete(name, id) { return (await read(name, {id}, "delete")) > 0; },
-    delete_where(name, filters) { return read(name, filters, "delete"); }
+    delete_where(name, filters) { return read(name, filters, "delete"); },
+    async sql(name, query, params = []) {
+      const t = table(name);
+      let idx = 0;
+      const pgSql = String(query).replace(/\?/g, () => `$${++idx}`);
+      const res = await __pgQuery(pgSql, Array.isArray(params) ? params : []);
+      return res.rows.map((r) => hydrate(t, r));
+    },
+    async exec(query, params = []) {
+      let idx = 0;
+      const pgSql = String(query).replace(/\?/g, () => `$${++idx}`);
+      const res = await __pgQuery(pgSql, Array.isArray(params) ? params : []);
+      changed("*");
+      return Number(res.rowCount || 0);
+    }
   };
 })();

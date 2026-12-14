@@ -408,6 +408,8 @@ pub const DB_METHODS: &[&str] = &[
     "patch",
     "delete",
     "delete_where",
+    "sql",
+    "exec",
     "transaction",
     "reset",
 ];
@@ -640,9 +642,65 @@ pub fn effect_realm(eff: &str) -> EffectRealm {
     }
 }
 
-/// `extern fn ... from "<path>"` must be a plain project-relative module path:
-/// starts with `./`, no `..` segments, no absolute paths, URLs, or backslashes (`E0043`).
+/// Returns `true` when an `extern fn ... from "<spec>"` specifier targets a Node/Bun builtin
+/// (`node:crypto`, `node:fs/promises`) or an npm package (`npm:stripe`, `stripe`, `@scope/pkg`).
+pub fn extern_is_package_spec(path: &str) -> bool {
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.contains('?')
+        || path.contains('#')
+        || path.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if let Some(builtin) = path.strip_prefix("node:") {
+        return !builtin.is_empty()
+            && !builtin.starts_with('/')
+            && !builtin.ends_with('/')
+            && !builtin.contains(':')
+            && builtin.split('/').all(|seg| {
+                !seg.is_empty()
+                    && seg != "."
+                    && seg != ".."
+                    && seg.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                    })
+            });
+    }
+    let pkg = path.strip_prefix("npm:").unwrap_or(path);
+    if pkg.is_empty()
+        || pkg.starts_with('.')
+        || pkg.starts_with('/')
+        || pkg.ends_with('/')
+        || pkg.contains(':')
+    {
+        return false;
+    }
+    let segs: Vec<&str> = pkg.split('/').collect();
+    if segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+        return false;
+    }
+    let is_pkg_ident = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
+            })
+    };
+    if let Some(scope) = segs[0].strip_prefix('@') {
+        segs.len() >= 2 && is_pkg_ident(scope) && is_pkg_ident(segs[1])
+    } else {
+        is_pkg_ident(segs[0])
+    }
+}
+
+/// `extern fn ... from "<path>"` must be either a safe project-relative module path (`./...`, no `..`)
+/// or a safe package specifier (`node:<builtin>`, `npm:<pkg>`, or bare npm package like `@scope/pkg`).
 pub fn extern_path_is_safe(path: &str) -> bool {
+    if extern_is_package_spec(path) {
+        return true;
+    }
     if !path.starts_with("./") || path.contains('\\') || path.contains('\0') || path.contains(':') {
         return false;
     }
@@ -3227,12 +3285,12 @@ impl<'a> Checker<'a> {
                     "E0043",
                     "module",
                     format!(
-                        "Unsafe extern module path '{}': must be a project-relative path starting with './' without '..'",
+                        "Unsafe extern module path '{}': must be a project-relative './' path, 'node:<builtin>', or npm package name",
                         ext.path
                     ),
                     ext.path_span,
                 )
-                .with_hint("Keep host modules inside the project, e.g. from \"./lib/payments.mjs\"."),
+                .with_hint("Use a local module like \"./lib/payments.mjs\", a Node builtin like \"node:crypto\", or an npm package like \"stripe\" or \"@scope/pkg\"."),
             );
         }
         let mut seen = HashSet::new();
@@ -3259,6 +3317,22 @@ impl<'a> Checker<'a> {
                 EffectRealm::ServerOnly => server = server.or(Some(eff)),
                 EffectRealm::ClientOnly | EffectRealm::MobileOnly => client = client.or(Some(eff)),
                 EffectRealm::Universal => {}
+            }
+        }
+        if ext.path.starts_with("node:") {
+            if let Some(c) = client {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0308",
+                        "boundary",
+                        format!(
+                            "extern fn '{}' imports server builtin '{}' with client-only effect '{}'",
+                            f.name, ext.path, c.name
+                        ),
+                        c.span,
+                    )
+                    .with_hint("Node built-in modules ('node:*') only run on the server. Declare a 'server.*' effect instead."),
+                );
             }
         }
         if let (Some(s), Some(c)) = (server, client) {
@@ -5743,12 +5817,70 @@ impl<'a> Checker<'a> {
         }
         let eff = match method {
             "all" | "find" | "exists" | "where" | "first" | "count" | "search" | "children"
-            | "parent" => "db.read",
+            | "parent" | "sql" => "db.read",
             _ => "db.write",
         };
         effects.entry(eff.to_string()).or_insert(call_span);
         let api = format!("db.{}", method);
         match method {
+            "sql" => {
+                if args.len() < 2 || args.len() > 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!(
+                                "'db.sql' expects 2 or 3 arguments (model, sql, params?), got {}",
+                                args.len()
+                            ),
+                            call_span,
+                        )
+                        .with_hint("Write: db.sql(\"Model\", \"SELECT * FROM \\\"Model\\\" WHERE score > ?\", [10])"),
+                    );
+                    return;
+                }
+                self.check_db_table(&api, args);
+                if let ExprKind::Str(raw_sql) = &args[1].value.kind {
+                    let first_kw = raw_sql
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase();
+                    if matches!(
+                        first_kw.as_str(),
+                        "INSERT" | "UPDATE" | "DELETE" | "DROP" | "ALTER" | "TRUNCATE" | "CREATE"
+                    ) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0305",
+                                "capability",
+                                format!(
+                                    "'db.sql' is read-only and cannot run '{}' statements",
+                                    first_kw
+                                ),
+                                args[1].value.span,
+                            )
+                            .with_hint("Use 'db.exec(sql, params)' with 'uses [db.write]' for mutating SQL statements."),
+                        );
+                    }
+                }
+            }
+            "exec" => {
+                if args.is_empty() || args.len() > 2 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0102",
+                            "type",
+                            format!(
+                                "'db.exec' expects 1 or 2 arguments (sql, params?), got {}",
+                                args.len()
+                            ),
+                            call_span,
+                        )
+                        .with_hint("Write: db.exec(\"UPDATE \\\"Model\\\" SET views = views + 1 WHERE id = ?\", [id])"),
+                    );
+                }
+            }
             "reset" => {
                 self.test_only("db.reset", ctx, call_span);
                 self.expect_arg_count(&api, 0, args, call_span);

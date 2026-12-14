@@ -1065,16 +1065,98 @@ mod arm64 {
         }
     }
 
+    const LEAF_REGS: [u32; 6] = [12, 13, 14, 15, 6, 7];
+
+    enum BranchPatch {
+        BCond(usize, u32),
+        Cbz(usize, u32),
+        Cbnz(usize, u32),
+    }
+
     struct FnGen<'a> {
         asm: &'a mut Asm,
         fn_sigs: &'a HashMap<String, (usize, BTy)>,
         locals: HashMap<String, (Loc, BTy)>,
         next_slot: usize,
+        is_zero_frame_leaf: bool,
+        temp_cursor: usize,
+        temp_limit: usize,
         ret_patches: Vec<usize>,
         loops: Vec<LoopCtx>,
         hoisted_mod: Option<(i64, u32, bool)>,
         true_str: usize,
         false_str: usize,
+    }
+
+    fn count_block_locals(b: &Block) -> usize {
+        let mut n = 0;
+        for s in &b.stmts {
+            match s {
+                Stmt::Let { .. } => n += 1,
+                Stmt::While { body, .. } => n += count_block_locals(body),
+                Stmt::For { body, .. } => n += 2 + count_block_locals(body),
+                Stmt::Expr(e) => n += count_expr_locals(e),
+                _ => {}
+            }
+        }
+        n
+    }
+
+    fn count_expr_locals(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::If {
+                then_block,
+                else_block,
+                ..
+            } => count_block_locals(then_block) + else_block.as_ref().map_or(0, count_block_locals),
+            _ => 0,
+        }
+    }
+
+    fn count_expr_call_temps(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::Binary { left, right, .. } => {
+                let l = count_expr_call_temps(left);
+                let r = count_expr_call_temps(right);
+                let need_here = if expr_has_call(right) { 1 } else { 0 };
+                l.max(r + need_here)
+            }
+            ExprKind::Unary { expr, .. } => count_expr_call_temps(expr),
+            ExprKind::Call { args, .. } => args
+                .iter()
+                .map(|a| count_expr_call_temps(&a.value))
+                .max()
+                .unwrap_or(0),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => count_expr_call_temps(cond)
+                .max(count_block_call_temps(then_block))
+                .max(else_block.as_ref().map_or(0, count_block_call_temps)),
+            _ => 0,
+        }
+    }
+
+    fn count_block_call_temps(b: &Block) -> usize {
+        let mut m = 0;
+        for s in &b.stmts {
+            let v = match s {
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                    count_expr_call_temps(value)
+                }
+                Stmt::Return { value: Some(v), .. } => count_expr_call_temps(v),
+                Stmt::While { cond, body, .. } => {
+                    count_expr_call_temps(cond).max(count_block_call_temps(body))
+                }
+                Stmt::For { iter, body, .. } => {
+                    count_expr_call_temps(iter).max(count_block_call_temps(body))
+                }
+                _ => 0,
+            };
+            m = m.max(v);
+        }
+        m
     }
 
     fn expr_has_call(e: &Expr) -> bool {
@@ -1148,10 +1230,16 @@ mod arm64 {
         fn alloc_local(&mut self, name: &str, ty: BTy) -> Result<Loc, &'static str> {
             let slot = self.next_slot;
             self.next_slot += 1;
-            let loc = if slot < 6 {
+            let loc = if self.is_zero_frame_leaf {
+                if slot < LEAF_REGS.len() {
+                    Loc::Reg(LEAF_REGS[slot])
+                } else {
+                    return Err(BIN_LIMIT);
+                }
+            } else if slot < 10 {
                 Loc::Reg(19 + slot as u32)
             } else {
-                let off = ((slot - 6) as i32 + 1) * 8;
+                let off = ((slot - 10) as i32 + 1) * 8;
                 if off > 240 {
                     return Err(BIN_LIMIT);
                 }
@@ -1159,6 +1247,44 @@ mod arm64 {
             };
             self.locals.insert(name.to_string(), (loc, ty));
             Ok(loc)
+        }
+
+        fn expr_maybe_float(&self, e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Float(_) => true,
+                ExprKind::Ident(n) => matches!(self.locals.get(n.as_str()), Some((_, BTy::Float))),
+                ExprKind::Unary { expr, .. } => self.expr_maybe_float(expr),
+                ExprKind::Binary { left, op, right } => {
+                    *op == BinaryOp::Div
+                        || self.expr_maybe_float(left)
+                        || self.expr_maybe_float(right)
+                }
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Field { object, field } = &callee.kind {
+                        if matches!(&object.kind, ExprKind::Ident(m) if m == "math") {
+                            return field == "sqrt"
+                                || (field == "abs"
+                                    && args
+                                        .first()
+                                        .is_some_and(|a| self.expr_maybe_float(&a.value)));
+                        }
+                    }
+                    if let ExprKind::Ident(n) = &callee.kind {
+                        if n == "float" {
+                            return true;
+                        }
+                        if n == "int" {
+                            return false;
+                        }
+                        if let Some(&(_, ret_ty)) = self.fn_sigs.get(n.as_str()) {
+                            return ret_ty == BTy::Float;
+                        }
+                    }
+                    true
+                }
+                ExprKind::If { .. } => true,
+                _ => false,
+            }
         }
 
         fn reg_local(&self, e: &Expr) -> Option<(u32, BTy)> {
@@ -1170,12 +1296,9 @@ mod arm64 {
             None
         }
 
-        /// Emits a fused branch-if-false for integer comparisons (`while i < N`, `if a == b`),
-        /// returning `(patch_idx, is_bcond, bcond_code)`.
-        fn emit_branch_if_false(
-            &mut self,
-            cond: &Expr,
-        ) -> Result<(usize, Option<u32>), &'static str> {
+        /// Emits a fused branch-if-false for integer comparisons (`while i < N`, `if a == b`,
+        /// `while d * d <= n`, `if n % d == 0`, `if n % 2 == 0`).
+        fn emit_branch_if_false(&mut self, cond: &Expr) -> Result<BranchPatch, &'static str> {
             if let ExprKind::Binary { left, op, right } = &cond.kind {
                 let inv_cond = match op {
                     BinaryOp::Eq => Some(1u32), // NE
@@ -1187,24 +1310,104 @@ mod arm64 {
                     _ => None,
                 };
                 if let Some(cc) = inv_cond {
-                    if let Some((lr, BTy::Int)) = self.reg_local(left) {
-                        if let ExprKind::Int(imm) = right.kind {
-                            if (0..=4095).contains(&imm) {
-                                // cmp x_lr, #imm12
-                                self.asm
-                                    .emit(0xF100_001F | ((imm as u32) << 10) | (lr << 5));
-                                let at = self.asm.pos();
-                                self.asm.emit(0);
-                                return Ok((at, Some(cc)));
+                    // Fast path 1: `(x % 2^k) == 0` / `(x % 2^k) != 0` -> single `tst` + `b.ne/eq`!
+                    // Valid for all signed two's-complement integers (positive & negative).
+                    if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                        && matches!(right.kind, ExprKind::Int(0))
+                    {
+                        if let ExprKind::Binary {
+                            left: ml,
+                            op: BinaryOp::Mod,
+                            right: mr,
+                        } = &left.kind
+                        {
+                            if let ExprKind::Int(d) = mr.kind {
+                                if d >= 2
+                                    && (d as u64).is_power_of_two()
+                                    && !self.expr_maybe_float(ml)
+                                {
+                                    let k = (d as u64).trailing_zeros();
+                                    let test_reg = if let Some((lr, BTy::Int)) = self.reg_local(ml)
+                                    {
+                                        lr
+                                    } else {
+                                        self.emit_expr(ml)?;
+                                        0
+                                    };
+                                    // tst x_reg, #((1<<k)-1) -> ANDS XZR, Xn, imm(N=1, immr=0, imms=k-1)
+                                    self.asm
+                                        .emit(0xF240_001F | ((k - 1) << 10) | (test_reg << 5));
+                                    let at = self.asm.pos();
+                                    self.asm.emit(0);
+                                    return Ok(BranchPatch::BCond(at, cc));
+                                }
                             }
                         }
+                    }
+
+                    // Fast path 2: `left == 0` or `left != 0` (e.g. `n % d == 0`) -> `cbnz`/`cbz`!
+                    if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                        && matches!(right.kind, ExprKind::Int(0))
+                        && !self.expr_maybe_float(left)
+                    {
+                        let reg = if let Some((lr, BTy::Int)) = self.reg_local(left) {
+                            lr
+                        } else {
+                            self.emit_expr(left)?;
+                            0
+                        };
+                        let at = self.asm.pos();
+                        self.asm.emit(0);
+                        return Ok(if *op == BinaryOp::Eq {
+                            BranchPatch::Cbnz(at, reg)
+                        } else {
+                            BranchPatch::Cbz(at, reg)
+                        });
+                    }
+
+                    // Fast path 3: `left op imm12` (left in reg or arbitrary int expr)
+                    if let ExprKind::Int(imm) = right.kind {
+                        if (0..=4095).contains(&imm) && !self.expr_maybe_float(left) {
+                            let lreg = if let Some((lr, BTy::Int)) = self.reg_local(left) {
+                                lr
+                            } else {
+                                self.emit_expr(left)?;
+                                0
+                            };
+                            self.asm
+                                .emit(0xF100_001F | ((imm as u32) << 10) | (lreg << 5));
+                            let at = self.asm.pos();
+                            self.asm.emit(0);
+                            return Ok(BranchPatch::BCond(at, cc));
+                        }
+                    }
+
+                    // Fast path 4: `expr op reg_local` (e.g. `while d * d <= n`) -> ZERO push/pop!
+                    if let Some((rr, BTy::Int)) = self.reg_local(right) {
+                        if !matches!(left.kind, ExprKind::If { .. }) && !self.expr_maybe_float(left)
+                        {
+                            let lreg = if let Some((lr, BTy::Int)) = self.reg_local(left) {
+                                lr
+                            } else {
+                                self.emit_expr(left)?;
+                                0
+                            };
+                            self.asm.emit(0xEB00_001F | (rr << 16) | (lreg << 5)); // cmp lreg, rr
+                            let at = self.asm.pos();
+                            self.asm.emit(0);
+                            return Ok(BranchPatch::BCond(at, cc));
+                        }
+                    }
+
+                    // Fast path 5: `reg_local op expr`
+                    if let Some((lr, BTy::Int)) = self.reg_local(left) {
                         if !matches!(right.kind, ExprKind::If { .. }) {
                             let rty = self.emit_expr(right)?;
                             if rty == BTy::Int {
                                 self.asm.emit(0xEB00_001F | (lr << 5)); // cmp lr, x0
                                 let at = self.asm.pos();
                                 self.asm.emit(0);
-                                return Ok((at, Some(cc)));
+                                return Ok(BranchPatch::BCond(at, cc));
                             }
                             return Err(BIN_LIMIT);
                         }
@@ -1214,21 +1417,27 @@ mod arm64 {
             self.emit_expr(cond)?;
             let at = self.asm.pos();
             self.asm.emit(0);
-            Ok((at, None))
+            Ok(BranchPatch::Cbz(at, 0))
         }
 
-        fn patch_branch_if_false(&mut self, patch: (usize, Option<u32>), target: usize) {
+        fn patch_branch_if_false(&mut self, patch: BranchPatch, target: usize) {
             match patch {
-                (at, Some(cc)) => self.asm.patch_bcond(at, cc, target),
-                (at, None) => self.asm.patch_cbz(at, 0, target),
+                BranchPatch::BCond(at, cc) => self.asm.patch_bcond(at, cc, target),
+                BranchPatch::Cbz(at, reg) => self.asm.patch_cbz(at, reg, target),
+                BranchPatch::Cbnz(at, reg) => self.asm.patch_cbnz(at, reg, target),
             }
         }
 
-        fn emit_block(&mut self, block: &Block, tail_val: bool) -> Result<BTy, &'static str> {
-            let saved_locals = self.locals.clone();
+        fn emit_stmts(
+            &mut self,
+            stmts: &[Stmt],
+            tail_val: bool,
+            is_fn_body: bool,
+        ) -> Result<BTy, &'static str> {
             let mut last_ty = BTy::Void;
-            for (pos, stmt) in block.stmts.iter().enumerate() {
-                let is_tail = tail_val && pos + 1 == block.stmts.len();
+            for (pos, stmt) in stmts.iter().enumerate() {
+                let is_last = pos + 1 == stmts.len();
+                let is_tail = tail_val && is_last;
                 match stmt {
                     Stmt::Let {
                         name,
@@ -1298,9 +1507,13 @@ mod arm64 {
                         if let Some(v) = value {
                             self.emit_expr(v)?;
                         }
-                        let p = self.asm.pos();
-                        self.asm.emit(0);
-                        self.ret_patches.push(p);
+                        if self.is_zero_frame_leaf {
+                            self.asm.emit(0xD65F_03C0); // direct ret (zero branch, zero epilogue!)
+                        } else if !(is_fn_body && is_last) {
+                            let p = self.asm.pos();
+                            self.asm.emit(0);
+                            self.ret_patches.push(p);
+                        }
                     }
                     Stmt::While { cond, body, .. } => {
                         let leaf_loop = self.hoisted_mod.is_none()
@@ -1344,7 +1557,7 @@ mod arm64 {
                             self.asm.emit(0xEB09_001F | (lr << 5)); // cmp lr, x9
                             let at = self.asm.pos();
                             self.asm.emit(0);
-                            (at, Some(cc))
+                            BranchPatch::BCond(at, cc)
                         } else {
                             self.emit_branch_if_false(cond)?
                         };
@@ -1452,6 +1665,12 @@ mod arm64 {
                     _ => return Err(BIN_LIMIT),
                 }
             }
+            Ok(last_ty)
+        }
+
+        fn emit_block(&mut self, block: &Block, tail_val: bool) -> Result<BTy, &'static str> {
+            let saved_locals = self.locals.clone();
+            let last_ty = self.emit_stmts(&block.stmts, tail_val, false)?;
             self.locals = saved_locals;
             Ok(last_ty)
         }
@@ -1567,38 +1786,67 @@ mod arm64 {
                             }
                         }
                     }
-                    // Fast path: register local +/- small immediate
-                    if matches!(op, BinaryOp::Add | BinaryOp::Sub) {
-                        if let (Some((lr, BTy::Int)), ExprKind::Int(imm)) =
-                            (self.reg_local(left), &right.kind)
-                        {
-                            if (0..=4095).contains(imm) {
+                    // Fast path: int expr +/- small immediate (ZERO stack push/pop!)
+                    if matches!(op, BinaryOp::Add | BinaryOp::Sub) && !self.expr_maybe_float(left) {
+                        if let ExprKind::Int(imm) = right.kind {
+                            if (0..=4095).contains(&imm) {
                                 let base = if *op == BinaryOp::Add {
                                     0x9100_0000
                                 } else {
                                     0xD100_0000
                                 };
-                                self.asm.emit(base | ((*imm as u32) << 10) | (lr << 5));
+                                let lr = if let Some((r, BTy::Int)) = self.reg_local(left) {
+                                    r
+                                } else {
+                                    self.emit_expr(left)?;
+                                    0
+                                };
+                                self.asm.emit(base | ((imm as u32) << 10) | (lr << 5));
                                 return Ok(BTy::Int);
                             }
                         }
                     }
-                    // Fast path: left is a register local and right cannot mutate locals
+                    // Fast path: register-register & callee-saved temp across calls (ZERO stack push/pop!)
                     let fast_left = if !matches!(right.kind, ExprKind::If { .. }) {
                         self.reg_local(left)
                     } else {
                         None
                     };
-                    let (lreg, lty, rty) = if let Some((lr, lty)) = fast_left {
+                    let fast_right =
+                        if fast_left.is_none() && !matches!(left.kind, ExprKind::If { .. }) {
+                            self.reg_local(right)
+                        } else {
+                            None
+                        };
+                    let mut used_temp_reg = false;
+                    let (lreg, rreg, lty, rty) = if let Some((lr, lty)) = fast_left {
+                        if let Some((rr, rty)) = self.reg_local(right) {
+                            (lr, rr, lty, rty)
+                        } else {
+                            let rty = self.emit_expr(right)?;
+                            (lr, 0, lty, rty)
+                        }
+                    } else if let Some((rr, rty)) = fast_right {
+                        let lty = self.emit_expr(left)?;
+                        (0, rr, lty, rty)
+                    } else if expr_has_call(right) && self.temp_cursor < self.temp_limit {
+                        let tr = 19 + self.temp_cursor as u32;
+                        self.temp_cursor += 1;
+                        used_temp_reg = true;
+                        let lty = self.emit_expr(left)?;
+                        self.asm.mov_reg(tr, 0);
                         let rty = self.emit_expr(right)?;
-                        (lr, lty, rty)
+                        (tr, 0, lty, rty)
                     } else {
                         let lty = self.emit_expr(left)?;
                         self.asm.push_x0();
                         let rty = self.emit_expr(right)?;
                         self.asm.pop_reg(1);
-                        (1, lty, rty)
+                        (1, 0, lty, rty)
                     };
+                    if used_temp_reg {
+                        self.temp_cursor -= 1;
+                    }
                     if lty == BTy::Float || rty == BTy::Float {
                         // Load left into d0, right into d1 (promoting Int -> Float if mixed)
                         if lty == BTy::Int {
@@ -1607,9 +1855,9 @@ mod arm64 {
                             self.asm.emit(0x9E67_0000 | (lreg << 5)); // fmov d0, lreg
                         }
                         if rty == BTy::Int {
-                            self.asm.emit(0x9E62_0001); // scvtf d1, x0
+                            self.asm.emit(0x9E62_0001 | (rreg << 5)); // scvtf d1, rreg
                         } else {
-                            self.asm.emit(0x9E67_0001); // fmov d1, x0
+                            self.asm.emit(0x9E67_0001 | (rreg << 5)); // fmov d1, rreg
                         }
                         return match op {
                             BinaryOp::Add => {
@@ -1656,28 +1904,28 @@ mod arm64 {
                     }
                     match op {
                         BinaryOp::Add => {
-                            self.asm.emit(0x8B00_0000 | (lreg << 5));
+                            self.asm.emit(0x8B00_0000 | (rreg << 16) | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Sub => {
-                            self.asm.emit(0xCB00_0000 | (lreg << 5));
+                            self.asm.emit(0xCB00_0000 | (rreg << 16) | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Mul => {
-                            self.asm.emit(0x9B00_7C00 | (lreg << 5));
+                            self.asm.emit(0x9B00_7C00 | (rreg << 16) | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
                             // Orkalio semantics: Int / Int produces Float (matches typeck.rs & JS)
                             self.asm.emit(0x9E62_0000 | (lreg << 5)); // scvtf d0, lreg
-                            self.asm.emit(0x9E62_0001); // scvtf d1, x0
+                            self.asm.emit(0x9E62_0001 | (rreg << 5)); // scvtf d1, rreg
                             self.asm.emit(0x1E61_1800); // fdiv d0, d0, d1
                             self.asm.emit(0x9E66_0000); // fmov x0, d0
                             Ok(BTy::Float)
                         }
                         BinaryOp::Mod => {
-                            self.asm.emit(0x9AC0_0C02 | (lreg << 5));
-                            self.asm.emit(0x9B00_8040 | (lreg << 10));
+                            self.asm.emit(0x9AC0_0C02 | (rreg << 16) | (lreg << 5));
+                            self.asm.emit(0x9B00_8040 | (rreg << 16) | (lreg << 10));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Eq
@@ -1686,7 +1934,7 @@ mod arm64 {
                         | BinaryOp::LtEq
                         | BinaryOp::Gt
                         | BinaryOp::GtEq => {
-                            self.asm.emit(0xEB00_001F | (lreg << 5));
+                            self.asm.emit(0xEB00_001F | (rreg << 16) | (lreg << 5));
                             let cond = match op {
                                 BinaryOp::Eq => 0u32,
                                 BinaryOp::Neq => 1,
@@ -1851,12 +2099,21 @@ mod arm64 {
                     if args.len() > 6 {
                         return Err(BIN_LIMIT);
                     }
-                    for a in args {
-                        self.emit_expr(&a.value)?;
-                        self.asm.push_x0();
-                    }
-                    for i in (0..args.len()).rev() {
-                        self.asm.pop_reg(i as u32);
+                    match args.len() {
+                        0 => {}
+                        1 => {
+                            // Fast path: 1-arg call leaves arg0 directly in x0 (ZERO push/pop!)
+                            self.emit_expr(&args[0].value)?;
+                        }
+                        _ => {
+                            for a in args {
+                                self.emit_expr(&a.value)?;
+                                self.asm.push_x0();
+                            }
+                            for i in (0..args.len()).rev() {
+                                self.asm.pop_reg(i as u32);
+                            }
+                        }
                     }
                     let at = self.asm.pos();
                     self.asm.emit(0);
@@ -1889,18 +2146,129 @@ mod arm64 {
         let mut fn_addrs = Vec::with_capacity(fns.len());
         for f in fns {
             fn_addrs.push(asm.pos());
-            asm.emit(0xA9BF_7BFD);
-            asm.emit(0xA9BF_53F3);
-            asm.emit(0xA9BF_5BF5);
-            asm.emit(0xA9BF_63F7);
-            asm.emit(0x9100_03FD);
-            asm.emit(0xD104_03FF);
+            let total_locals = f.params.len() + consts.len() + count_block_locals(&f.body);
+            let is_leaf =
+                !block_has_call(&f.body) && consts.iter().all(|c| !expr_has_call(&c.value));
+            let is_zero_frame_leaf = is_leaf && total_locals <= LEAF_REGS.len();
+
+            // Shrink-wrapping: hoist base-case early return on param 0 BEFORE prologue
+            // (eliminates 50%+ of stack frame traffic in recursive functions like fib!)
+            let mut body_start_idx = 0usize;
+            if !is_zero_frame_leaf
+                && consts.is_empty()
+                && !f.params.is_empty()
+                && map_bty(&f.params[0].ty).ok() == Some(BTy::Int)
+            {
+                if let Some(Stmt::Expr(Expr {
+                    kind:
+                        ExprKind::If {
+                            cond,
+                            then_block,
+                            else_block: None,
+                        },
+                    ..
+                })) = f.body.stmts.first()
+                {
+                    if let (
+                        ExprKind::Binary { left, op, right },
+                        [Stmt::Return {
+                            value: Some(ret_v), ..
+                        }],
+                    ) = (&cond.kind, then_block.stmts.as_slice())
+                    {
+                        let inv_cc = match op {
+                            BinaryOp::Eq => Some(1u32),
+                            BinaryOp::Neq => Some(0),
+                            BinaryOp::Lt => Some(10),
+                            BinaryOp::LtEq => Some(12),
+                            BinaryOp::Gt => Some(13),
+                            BinaryOp::GtEq => Some(11),
+                            _ => None,
+                        };
+                        let p0 = &f.params[0].name;
+                        if let (Some(cc), ExprKind::Ident(ln), ExprKind::Int(imm)) =
+                            (inv_cc, &left.kind, &right.kind)
+                        {
+                            if ln == p0 && (0..=4095).contains(imm) {
+                                let ret_const = match &ret_v.kind {
+                                    ExprKind::Ident(rn) if rn == p0 => Some(None),
+                                    ExprKind::Int(v) => Some(Some(*v)),
+                                    ExprKind::Bool(b) => Some(Some(if *b { 1 } else { 0 })),
+                                    _ => None,
+                                };
+                                if let Some(opt_imm) = ret_const {
+                                    asm.emit(0xF100_001F | ((*imm as u32) << 10)); // cmp x0, #imm
+                                    let j_pro = asm.pos();
+                                    asm.emit(0);
+                                    if let Some(v) = opt_imm {
+                                        asm.mov_imm64(0, v);
+                                    }
+                                    asm.emit(0xD65F_03C0); // ret!
+                                    let pro_pos = asm.pos();
+                                    asm.patch_bcond(j_pro, cc, pro_pos);
+                                    body_start_idx = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let call_temps = if is_zero_frame_leaf {
+                0
+            } else {
+                count_block_call_temps(&f.body)
+            };
+            let temp_base = total_locals.min(10);
+            let temp_limit = (total_locals + call_temps).min(10);
+            let callee_pairs = if is_zero_frame_leaf {
+                0
+            } else {
+                temp_limit.div_ceil(2)
+            };
+            let stack_locals = if is_zero_frame_leaf {
+                0
+            } else {
+                total_locals.saturating_sub(10)
+            };
+            let stack_bytes = if stack_locals == 0 {
+                0u32
+            } else {
+                let raw = (stack_locals * 8).div_ceil(16) * 16;
+                if raw > 240 {
+                    return Err(BIN_LIMIT);
+                }
+                raw as u32
+            };
+            let save_bytes = ((1 + callee_pairs) * 16) as i32;
+
+            if !is_zero_frame_leaf {
+                // stp x29, x30, [sp, #-save_bytes]!
+                let imm7_neg = ((-save_bytes / 8) as u32) & 0x7F;
+                asm.emit(0xA980_0000 | (imm7_neg << 15) | (30 << 10) | (31 << 5) | 29);
+                for p in 0..callee_pairs {
+                    let r1 = 19 + (p as u32) * 2;
+                    let r2 = r1 + 1;
+                    let off_slots = ((1 + p) * 2) as u32;
+                    // stp r1, r2, [sp, #(16 + 16*p)]
+                    asm.emit(
+                        0xA900_0000 | ((off_slots & 0x7F) << 15) | (r2 << 10) | (31 << 5) | r1,
+                    );
+                }
+                if stack_bytes > 0 {
+                    asm.emit(0x9100_03FD); // mov x29, sp
+                    asm.emit(0xD100_03FF | (stack_bytes << 10)); // sub sp, sp, #stack_bytes
+                }
+            }
 
             let mut fg = FnGen {
                 asm: &mut asm,
                 fn_sigs,
                 locals: HashMap::new(),
                 next_slot: 0,
+                is_zero_frame_leaf,
+                temp_cursor: temp_base,
+                temp_limit,
                 ret_patches: Vec::new(),
                 loops: Vec::new(),
                 hoisted_mod: None,
@@ -1918,18 +2286,32 @@ mod arm64 {
                 fg.asm.store_loc(0, loc);
             }
             let has_ret = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
-            fg.emit_block(&f.body, has_ret)?;
+            fg.emit_stmts(&f.body.stmts[body_start_idx..], has_ret, true)?;
 
             let epilogue = fg.asm.pos();
             for rp in fg.ret_patches {
                 fg.asm.patch_b(rp, epilogue);
             }
-            asm.emit(0x9100_03BF);
-            asm.emit(0xA8C1_63F7);
-            asm.emit(0xA8C1_5BF5);
-            asm.emit(0xA8C1_53F3);
-            asm.emit(0xA8C1_7BFD);
-            asm.emit(0xD65F_03C0);
+            if is_zero_frame_leaf {
+                asm.emit(0xD65F_03C0);
+            } else {
+                if stack_bytes > 0 {
+                    asm.emit(0x9100_03BF); // mov sp, x29
+                }
+                for p in (0..callee_pairs).rev() {
+                    let r1 = 19 + (p as u32) * 2;
+                    let r2 = r1 + 1;
+                    let off_slots = ((1 + p) * 2) as u32;
+                    // ldp r1, r2, [sp, #(16 + 16*p)]
+                    asm.emit(
+                        0xA940_0000 | ((off_slots & 0x7F) << 15) | (r2 << 10) | (31 << 5) | r1,
+                    );
+                }
+                let imm7_pos = ((save_bytes / 8) as u32) & 0x7F;
+                // ldp x29, x30, [sp], #save_bytes
+                asm.emit(0xA8C0_0000 | (imm7_pos << 15) | (30 << 10) | (31 << 5) | 29);
+                asm.emit(0xD65F_03C0);
+            }
         }
 
         let print_i64_addr = asm.emit_print_i64_helper();
@@ -2775,16 +3157,26 @@ mod x86_64 {
                     if args.len() > 6 {
                         return Err(BIN_LIMIT);
                     }
-                    for a in args {
-                        self.emit_expr(&a.value)?;
-                        self.asm.buf.push(0x50);
-                    }
-                    for i in (0..args.len()).rev() {
-                        let r = ARG_REGS[i];
-                        if r >= 8 {
-                            self.asm.emit(&[0x41, 0x58 + (r & 7)]);
-                        } else {
-                            self.asm.buf.push(0x58 + r);
+                    match args.len() {
+                        0 => {}
+                        1 => {
+                            // Fast path: 1-arg call moves rax directly to rdi (ZERO push/pop!)
+                            self.emit_expr(&args[0].value)?;
+                            self.asm.mov_rr(ARG_REGS[0], 0);
+                        }
+                        _ => {
+                            for a in args {
+                                self.emit_expr(&a.value)?;
+                                self.asm.buf.push(0x50);
+                            }
+                            for i in (0..args.len()).rev() {
+                                let r = ARG_REGS[i];
+                                if r >= 8 {
+                                    self.asm.emit(&[0x41, 0x58 + (r & 7)]);
+                                } else {
+                                    self.asm.buf.push(0x58 + r);
+                                }
+                            }
                         }
                     }
                     self.asm.buf.push(0xE8);

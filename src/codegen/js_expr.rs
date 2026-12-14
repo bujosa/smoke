@@ -2517,6 +2517,10 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
 
 /// Import specifier for an extern host module in generated code.
 pub fn extern_import_spec(ext: &ExternSource, ctx: &EmitCtx) -> String {
+    if crate::checker::extern_is_package_spec(&ext.path) {
+        let spec = ext.path.strip_prefix("npm:").unwrap_or(&ext.path);
+        return escape_str(spec);
+    }
     if ctx.extern_file_urls {
         match &ext.abs_path {
             Some(abs) => escape_str(&file_url(abs)),
@@ -2601,18 +2605,20 @@ pub fn emit_extern_fn_js(f: &FnDecl, ctx: &EmitCtx) -> String {
         extern_import_spec(ext, ctx)
     ));
     out.push_str(&format!(
-        "{}if (typeof __mod.{} !== \"function\") throw new Error({});\n",
+        "{}const __fn = typeof __mod.{} === \"function\" ? __mod.{} : (__mod.default && typeof __mod.default.{} === \"function\" ? __mod.default.{} : null);\n",
+        ind, f.name, f.name, f.name, f.name
+    ));
+    out.push_str(&format!(
+        "{}if (!__fn) throw new Error({});\n",
         ind,
-        f.name,
         escape_str(&format!(
             "extern module '{}' does not export function '{}'",
             ext.path, f.name
         ))
     ));
     out.push_str(&format!(
-        "{}const __raw = await __mod.{}({});\n",
+        "{}const __raw = await __fn({});\n",
         ind,
-        f.name,
         params.join(", ")
     ));
     out.push_str(&format!(

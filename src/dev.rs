@@ -253,6 +253,9 @@ pub fn server_fingerprint(program: &Program, server_path: &Path) -> String {
             let Some(ext) = &f.extern_from else {
                 continue;
             };
+            if crate::checker::extern_is_package_spec(&ext.path) {
+                continue;
+            }
             let client_only = f.uses.iter().any(|e| {
                 matches!(
                     effect_realm(&e.name),

@@ -376,7 +376,9 @@ impl<'a> Loader<'a> {
         parent_dir: &Path,
         display: &str,
     ) {
-        if !crate::checker::extern_path_is_safe(&ext.path) {
+        if !crate::checker::extern_path_is_safe(&ext.path)
+            || crate::checker::extern_is_package_spec(&ext.path)
+        {
             return;
         }
         let target = parent_dir.join(&ext.path);

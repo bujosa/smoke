@@ -264,5 +264,15 @@ const db = (() => {
     },
     async delete(name, id) { return (await read(name, { id }, "delete")) > 0; },
     delete_where(name, filters) { return read(name, filters, "delete"); },
+    async sql(name, query, params = []) {
+      const t = table(name);
+      const rows = await __myQuery(String(query), Array.isArray(params) ? params : []);
+      return (Array.isArray(rows) ? rows : []).map((r) => hydrate(t, r));
+    },
+    async exec(query, params = []) {
+      const res = await __myQuery(String(query), Array.isArray(params) ? params : []);
+      changed("*");
+      return Number(res?.affectedRows || 0);
+    },
   };
 })();
