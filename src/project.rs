@@ -62,13 +62,15 @@ pub fn build_target(value: &str) -> Result<BuildTarget, String> {
         "c" => Ok(BuildTarget::C),
         "zig" => Ok(BuildTarget::Zig),
         "wasm" => Ok(BuildTarget::Wasm),
+        "bin" => Ok(BuildTarget::Bin),
+        "auto" => Ok(BuildTarget::Auto),
         "desktop" => Ok(BuildTarget::Desktop),
         "html" => Ok(BuildTarget::Html),
         "postgres" => Ok(BuildTarget::Postgres),
         other => {
             let options = [
-                "all", "server", "web", "mobile", "edge", "console", "native", "c", "zig", "wasm",
-                "desktop", "html", "postgres",
+                "all", "auto", "server", "web", "mobile", "edge", "console", "native", "c", "zig",
+                "wasm", "bin", "desktop", "html", "postgres",
             ]
             .map(str::to_string);
             let hint = crate::checker::closest_match(other, &options)

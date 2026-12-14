@@ -9,6 +9,7 @@ pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.e
 
 pub mod c_backend;
 pub mod console;
+pub mod direct_native;
 pub mod edge;
 pub(crate) mod field;
 pub mod film;
@@ -134,6 +135,8 @@ pub enum BuildTarget {
     C,
     Zig,
     Wasm,
+    Bin,
+    Auto,
     Desktop,
     Html,
     Postgres,
@@ -205,7 +208,12 @@ fn build_program_inner(
     let inline_small = options.minify
         || matches!(
             target,
-            BuildTarget::Native | BuildTarget::C | BuildTarget::Zig | BuildTarget::Wasm
+            BuildTarget::Native
+                | BuildTarget::C
+                | BuildTarget::Zig
+                | BuildTarget::Wasm
+                | BuildTarget::Bin
+                | BuildTarget::Auto
         );
     let optimized = optimize::optimize_program(program, inline_small);
     let program = &optimized;
@@ -296,6 +304,42 @@ fn build_program_inner(
                 path,
             })
             .collect());
+    }
+    if target == BuildTarget::Bin {
+        let path = direct_native::build_bin(program, out_dir)?;
+        return Ok(vec![BuildArtifact {
+            target: "bin".into(),
+            path,
+        }]);
+    }
+    if target == BuildTarget::Auto {
+        let has_views = program.items.iter().any(|i| matches!(i, Item::View(_)));
+        if !has_views {
+            if console::is_console(program) && direct_native::can_compile(program) {
+                let path = direct_native::build_bin(program, out_dir)?;
+                return Ok(vec![BuildArtifact {
+                    target: "auto:bin".into(),
+                    path,
+                }]);
+            }
+            if c_backend::can_compile(program) {
+                let paths = c_backend::build_c(program, out_dir)?;
+                return Ok(paths
+                    .into_iter()
+                    .map(|path| BuildArtifact {
+                        target: "auto:c".into(),
+                        path,
+                    })
+                    .collect());
+            }
+            let fallback = if console::is_console(program) {
+                BuildTarget::Console
+            } else {
+                BuildTarget::Server
+            };
+            return build_program_inner(program, files, fallback, out_dir, options);
+        }
+        return build_program_inner(program, files, BuildTarget::All, out_dir, options);
     }
     if target == BuildTarget::Wasm {
         let paths = wasm::build_wasm(program, out_dir)?;

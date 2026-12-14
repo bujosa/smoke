@@ -587,3 +587,313 @@ console.log("C_SQLITE_PERSIST_OK");
     assert!(String::from_utf8_lossy(&probe2.stdout).contains("C_SQLITE_PERSIST_OK"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn direct_native_bin_executes_zero_toolchain_machine_code() {
+    let src = r#"
+let MOD: Int = 1000000007
+
+fn triple(x: Int) -> Int { x * 3 }
+
+fn fib(n: Int) -> Int {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn sum_mod(n: Int) -> Int {
+  let mut acc = 0
+  let mut i = 1
+  while i <= n {
+    acc = (acc + triple(i)) % MOD
+    i = i + 1
+  }
+  return acc
+}
+
+fn sum_evens(limit: Int) -> Int {
+  let mut total = 0
+  for i in 1..=limit {
+    if i % 2 != 0 { continue }
+    total = total + i
+    if total > 20 { break }
+  }
+  return total
+}
+
+fn main() {
+  print("Orkalio Direct Bin")
+  print(fib(20))
+  print(sum_mod(100))
+  print(sum_evens(10))
+  print(-42)
+  print(10 > 5 && 2 < 3)
+  print(10 == 5 || false)
+}
+"#;
+    let res = analyze("direct.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    // Verify all three binary container formats emit valid magic headers
+    let macho = aether::codegen::direct_native::emit_executable(
+        &res.program,
+        aether::codegen::direct_native::NativeArch::MacOsArm64,
+    )
+    .unwrap();
+    assert_eq!(&macho[0..4], &[0xCF, 0xFA, 0xED, 0xFE]);
+
+    let elf_x64 = aether::codegen::direct_native::emit_executable(
+        &res.program,
+        aether::codegen::direct_native::NativeArch::LinuxX86_64,
+    )
+    .unwrap();
+    assert_eq!(&elf_x64[0..4], b"\x7FELF");
+    assert_eq!(u16::from_le_bytes([elf_x64[18], elf_x64[19]]), 62);
+
+    let elf_a64 = aether::codegen::direct_native::emit_executable(
+        &res.program,
+        aether::codegen::direct_native::NativeArch::LinuxArm64,
+    )
+    .unwrap();
+    assert_eq!(&elf_a64[0..4], b"\x7FELF");
+    assert_eq!(u16::from_le_bytes([elf_a64[18], elf_a64[19]]), 183);
+
+    // On supported hosts (macOS ARM64 & Linux x86_64/ARM64), build via --target bin and execute!
+    if aether::codegen::direct_native::NativeArch::host().is_ok() {
+        let dir = temp_dir("direct-bin");
+        let arts = build_program_with_options(
+            &res.program,
+            Some(&res.files),
+            BuildTarget::Bin,
+            &dir,
+            BuildOptions { minify: true },
+        )
+        .unwrap();
+        assert_eq!(arts.len(), 1);
+        let out = Command::new(&arts[0].path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "direct bin exited with {:?}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "Orkalio Direct Bin\n6765\n15150\n30\n-42\ntrue\nfalse\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn c_backend_enforces_hmac_auth_rate_limit_db_cache_and_metrics() {
+    let api_src = r#"
+model Note {
+  id: String
+  body: String
+}
+
+service SecureApi {
+  @post "/login"
+  fn login(id: String, role: String) -> String uses [secrets] {
+    return auth.issue_token(id, role)
+  }
+
+  @get "/me"
+  fn me() -> String uses [auth.user] {
+    return auth.user.id
+  }
+
+  @get "/admin"
+  fn admin_only() -> String uses [auth.admin] {
+    return "ok-admin"
+  }
+
+  @get "/notes"
+  @cache 60
+  fn list() -> List<Note> uses [db.read] {
+    return db.all("Note")
+  }
+
+  @post "/notes"
+  fn create(id: String, body: String) -> Note uses [db.write] {
+    return db.upsert("Note", Note(id: id, body: body))
+  }
+
+  @get "/limited"
+  @rate_limit 2
+  fn limited() -> String {
+    return "ok"
+  }
+}
+"#;
+    let res = analyze("secure.oki", api_src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+    let dir = temp_dir("c-mw");
+    let arts = build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::C,
+        &dir,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+    if arts.len() < 2 {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let bin = dir.join("c/main");
+    let port = 25400 + (std::process::id() % 1000);
+    let mut child = Command::new(&bin)
+        .env("PORT", port.to_string())
+        .env("ORKALIO_HOST", "127.0.0.1")
+        .env("ORKALIO_DB_PATH", dir.join("mw.db"))
+        .env("ORKALIO_AUTH_SECRET", "super-secret-test-key-123456")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            r#"
+const base = "http://127.0.0.1:{port}";
+for (let i = 0; i < 80; i++) {{
+  try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) break; }} catch {{}}
+  await new Promise(r => setTimeout(r, 20));
+}}
+// 1. Auth 401 -> login -> 200 /me -> 403 /admin -> admin login -> 200 /admin
+if ((await fetch(base + "/me")).status !== 401) throw new Error("expected 401");
+const userTok = await (await fetch(base + "/login", {{
+  method: "POST", headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "u42", role: "user" }})
+}})).json();
+const meRes = await fetch(base + "/me", {{ headers: {{ Authorization: "Bearer " + userTok }} }});
+if (meRes.status !== 200 || (await meRes.json()) !== "u42") throw new Error("expected u42");
+if ((await fetch(base + "/admin", {{ headers: {{ Authorization: "Bearer " + userTok }} }})).status !== 403) throw new Error("expected 403");
+const adminTok = await (await fetch(base + "/login", {{
+  method: "POST", headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "a1", role: "admin" }})
+}})).json();
+const admRes = await fetch(base + "/admin", {{ headers: {{ Authorization: "Bearer " + adminTok }} }});
+if (admRes.status !== 200 || (await admRes.json()) !== "ok-admin") throw new Error("expected ok-admin");
+
+// 2. DB-invalidated @cache
+const c1 = await fetch(base + "/notes");
+if (c1.headers.get("x-aether-cache") !== "MISS" || (await c1.json()).length !== 0) throw new Error("expected MISS []");
+const c2 = await fetch(base + "/notes");
+if (c2.headers.get("x-aether-cache") !== "HIT") throw new Error("expected HIT");
+await fetch(base + "/notes", {{
+  method: "POST", headers: {{ "Content-Type": "application/json" }},
+  body: JSON.stringify({{ id: "n1", body: "hello" }})
+}});
+const c3 = await fetch(base + "/notes");
+const c3Body = await c3.json();
+if (c3.headers.get("x-aether-cache") !== "MISS" || c3Body.length !== 1 || c3Body[0].body !== "hello") {{
+  throw new Error("cache did not invalidate on DB write: " + c3.headers.get("x-aether-cache") + " " + JSON.stringify(c3Body));
+}}
+
+// 3. @rate_limit 2
+const rl1 = await fetch(base + "/limited");
+const rl2 = await fetch(base + "/limited");
+const rl3 = await fetch(base + "/limited");
+if (rl1.status !== 200 || rl2.status !== 200 || rl3.status !== 429) {{
+  throw new Error(`unexpected rate limit statuses: ${{rl1.status}}, ${{rl2.status}}, ${{rl3.status}}`);
+}}
+if (rl1.headers.get("x-ratelimit-limit") !== "2") throw new Error("missing X-RateLimit-Limit");
+
+// 4. Atomic metrics
+const m = await (await fetch(base + "/_aether/metrics")).json();
+if (m.runtime !== "orkalio-native-c11" || m.cache_hits_total < 1 || m.rate_limited_total < 1 || m.db_writes_total < 1) {{
+  throw new Error("unexpected metrics: " + JSON.stringify(m));
+}}
+console.log("C_MIDDLEWARE_OK");
+"#
+        ))
+        .output()
+        .unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        probe.status.success(),
+        "C middleware probe failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&probe.stdout),
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    assert!(String::from_utf8_lossy(&probe.stdout).contains("C_MIDDLEWARE_OK"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_target_selects_direct_bin_c_native_or_server_fallback() {
+    // 1. Pure scalar CLI -> auto:bin on supported hosts (zero toolchain)
+    let cli = analyze("cli.oki", "fn main() { print(40 + 2) }\n");
+    assert!(!cli.has_errors());
+    let d1 = temp_dir("auto-bin");
+    let a1 = build_program_with_options(
+        &cli.program,
+        Some(&cli.files),
+        BuildTarget::Auto,
+        &d1,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+    if aether::codegen::direct_native::NativeArch::host().is_ok() {
+        assert_eq!(a1[0].target, "auto:bin");
+    }
+    let _ = fs::remove_dir_all(&d1);
+
+    // 2. SQLite REST API -> auto:c on Unix
+    #[cfg(unix)]
+    {
+        let api = analyze(
+            "api.oki",
+            r#"
+model T { id: String, name: String }
+service S {
+  @get "/t"
+  fn list() -> List<T> uses [db.read] { db.all("T") }
+}
+"#,
+        );
+        assert!(!api.has_errors(), "{:#?}", api.diagnostics);
+        let d2 = temp_dir("auto-c");
+        let a2 = build_program_with_options(
+            &api.program,
+            Some(&api.files),
+            BuildTarget::Auto,
+            &d2,
+            BuildOptions { minify: true },
+        )
+        .unwrap();
+        assert_eq!(a2[0].target, "auto:c");
+        let _ = fs::remove_dir_all(&d2);
+    }
+
+    // 3. AI-powered service (needs JS server runtime) -> falls back seamlessly to server
+    let ai_api = analyze(
+        "ai_api.oki",
+        r#"
+service Brain {
+  @get "/ask"
+  fn ask(q: String) -> Result<String, String> uses [ai] {
+    ai.complete(q)
+  }
+}
+"#,
+    );
+    assert!(!ai_api.has_errors(), "{:#?}", ai_api.diagnostics);
+    let d3 = temp_dir("auto-srv");
+    let a3 = build_program_with_options(
+        &ai_api.program,
+        Some(&ai_api.files),
+        BuildTarget::Auto,
+        &d3,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+    assert!(a3.iter().any(|a| a.target == "server"));
+    let _ = fs::remove_dir_all(&d3);
+}

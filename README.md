@@ -8,7 +8,9 @@
 Write models, services, reactive UI views, animations, and tests in clean **`.oki`** files. Orkalio is a **zero-dependency Rust compiler** (`~3.7 MB` single binary) that verifies types, effects, and client/server boundaries at compile time and emits:
 
 - **Full-Stack Server (`--target server`)** — Zero-npm-dependency `server.mjs` running on **Node.js** or **Bun** with SQLite/PostgreSQL, typed RPC, REST, OpenAPI 3.1, WebSockets, SSE, cron jobs, queues, uploads, and AI streaming.
-- **Native C11 + LLVM (`--target c`)** — Standalone `~35–50 KB` native binaries with a per-request bump arena allocator (`AeArena`), auto-vectorized SIMD loops, multi-threaded POSIX HTTP/1.1 keep-alive, and zero-header `dlopen` SQLite WAL persistence.
+- **Zero-Toolchain Direct Native Binary (`--target bin`)** — Orkalio's own pure-Rust ARM64 Mach-O (with built-in SHA-256 ad-hoc code signing) and Linux x86_64/ARM64 ELF64 machine-code emitter. Compiles in **~2.3 ms** into a **`~16 KB` standalone executable** with **zero `clang`, zero `rustc`, zero linker, and zero `codesign`**.
+- **Smart Auto-Native (`--target auto`)** — Automatically picks `--target bin` (pure compute), `--target c` (REST + SQLite WAL + `@auth` + `@rate_limit` + `@cache`), or falls back seamlessly to `--target server` / `--target all` for full-stack UI/WebSockets/AI apps.
+- **Native C11 + LLVM (`--target c`)** — Standalone `~35–68 KB` native binaries with a multi-core `kqueue`/`epoll` reactor, 1-cycle Bump Arena (`AeArena`), lock-free per-thread `mmap` SQLite WAL readers, pure-C11 HMAC-SHA256 `@auth`, `@rate_limit`, DB-invalidated `@cache`, and `/_aether/metrics`.
 - **Memory-Safe Native Rust (`--target native`)** — `#![forbid(unsafe_code)]` Rust/LLVM standalone binaries for compute CLIs and multi-threaded typed JSON HTTP services.
 - **Zero-Dependency WebAssembly (`--target wasm`)** — Direct WASM 1.0 binary emission (`module.wasm` + ESM loader + `.d.ts`) with zero-copy linear-memory vector kernels (`sumF64`, `dotF64`, `sumI64`).
 - **Native Zig (`--target zig`)** — Zig 0.13+ `main.zig` + `build.zig` with `ArenaAllocator`, `@Vector(4, f64)`/`@Vector(4, i64)` SIMD, and multi-threaded HTTP.
@@ -73,12 +75,14 @@ orkalio verify --minify
 Write one `.oki` service and target the runtime that fits your workload:
 
 ```sh
-orkalio build api.oki --target server --minify   # Full-stack Node.js / Bun server (SQLite, WS, auth, queues)
-orkalio build api.oki --target edge --minify     # Cloudflare Workers / Deno / Web-Standard Fetch
-orkalio build api.oki --target c --minify        # Native C11 + LLVM -O3 (Arena + pthreads HTTP + SQLite WAL)
+orkalio build api.oki --target auto --minify     # Auto-picks direct bin, C11 native reactor, or JS server
+orkalio build math.oki --target bin --minify     # Direct ARM64 Mach-O / x86_64 ELF64 (~2.3ms, zero tools!)
+orkalio build api.oki --target c --minify        # Native C11 kqueue/epoll + mmap SQLite + @auth/@cache
 orkalio build api.oki --target native --minify   # Native Rust/LLVM (#![forbid(unsafe_code)])
 orkalio build math.oki --target wasm --minify    # Zero-dep binary .wasm + ESM loader + .d.ts
 orkalio build api.oki --target zig --minify      # Native Zig 0.13+ (ArenaAllocator + @Vector SIMD)
+orkalio build api.oki --target server --minify   # Full-stack Node.js / Bun server (SQLite, WS, AI, queues)
+orkalio build api.oki --target edge --minify     # Cloudflare Workers / Deno / Web-Standard Fetch
 ```
 
 ---

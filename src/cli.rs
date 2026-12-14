@@ -59,11 +59,11 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("check", Project, "Find errors without running the app", "Busca errores sin ejecutar la app", &["--json"], "check"),
         command("test", Project, "Run the tests in your code", "Ejecuta las pruebas del proyecto", &["--json"], "test"),
         command("build", Project, "Compile your app into dist/", "Compila la app en dist/",
-            &["--target all|web|server|mobile|edge|console|native|c|zig|wasm|desktop|html|postgres", "--out dist", "--minify", "--json"], "build --target web"),
+            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres", "--out dist", "--minify", "--json"], "build --target web"),
         command("video", Project, "Render one Canvas or Landscape to MP4", "Graba un Canvas o Landscape en MP4",
             &["--out dist/video.mp4", "--audio track.mp3", "--json"], "video app.oki --out clip.mp4"),
         command("verify", Project, "Check, test and build a project", "Verifica, prueba y compila el proyecto",
-            &["--target all|web|server|mobile|edge|console|native|c|zig|wasm|desktop|html|postgres", "--out dist", "--minify", "--json"], "verify --minify"),
+            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres", "--out dist", "--minify", "--json"], "verify --minify"),
         command("doctor", Nothing, "Check local runtimes", "Comprueba si tienes Bun o Node", &["--es", "--json"], "doctor"),
     ]),
     (["Work with code", "Código"], &[
