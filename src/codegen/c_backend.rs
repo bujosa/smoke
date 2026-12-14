@@ -1,7 +1,7 @@
 //! Ultralight Full-Stack C11 + LLVM (`clang -O3`) Native Backend (`--target c`).
 //!
 //! Features:
-//! - Linear per-request bump arena allocator (`AeArena`): 1-cycle reset, zero GC pauses.
+//! - Per-request bump arena with stable allocations and reclaimable overflow blocks.
 //! - Multi-core non-blocking `kqueue` (macOS/BSD) & `epoll` + per-worker `SO_REUSEPORT` (Linux) reactor.
 //! - True non-blocking async write queue (`EVFILT_WRITE` / `EPOLLOUT`) — zero blocking `poll()`.
 //! - Idle / slowloris connection reaper (`ORKALIO_IDLE_TIMEOUT_MS`) & dynamic growable request buffers
@@ -9,7 +9,7 @@
 //! - Full depth-tracking JSON body parser supporting nested `model`s, `List<T>`, UTF-8 `\uXXXX`,
 //!   and typed RPC `POST /_aether/rpc/<Service>/<method>` (`{"args":[...]}`).
 //! - Zero-header `dlopen` SQLite WAL engine with lock-free thread-local `mmap` readers and
-//!   compile-time parameterized `db.where` / `db.first` queries.
+//!   parameterized queries shared with a lazily connected PostgreSQL pool.
 //! - Full-stack single-binary mode: embeds minified Web SPA (`index.html`, `app.js`, `styles.css`)
 //!   with strong `ETag` (`304 Not Modified`) and compile-time OpenAPI 3.1 (`/_aether/openapi.json`).
 //! - FIPS-180-4 SHA-256 + RFC 2104 HMAC-SHA256 `@auth`, per-IP `@rate_limit`, DB-invalidated `@cache`,
@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite services, and full-stack Web+API apps with Int, Float, Bool, String, List, Option, Result, model, match, db.*, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
+const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, and full-stack Web+API apps with Int, Float, Bool, String, List, Option, Result, model, enum, match, db.*, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CTy {
@@ -39,12 +39,25 @@ enum CTy {
     ListFloat,
     ListStr,
     ListModel(String),
+    ListEnum(String),
     Model(String),
+    Enum(String),
     Option(Box<CTy>),
     Result(Box<CTy>),
 }
 
 impl CTy {
+    fn element(&self) -> Result<Self, &'static str> {
+        match self {
+            Self::ListInt => Ok(Self::Int),
+            Self::ListFloat => Ok(Self::Float),
+            Self::ListStr => Ok(Self::Str),
+            Self::ListEnum(n) => Ok(Self::Enum(n.clone())),
+            Self::ListModel(n) => Ok(Self::Model(n.clone())),
+            _ => Err(C_LIMIT),
+        }
+    }
+
     fn tag_suffix(&self) -> Result<String, &'static str> {
         match self {
             CTy::Int => Ok("I64".into()),
@@ -54,8 +67,10 @@ impl CTy {
             CTy::ListInt => Ok("ListI64".into()),
             CTy::ListFloat => Ok("ListF64".into()),
             CTy::ListStr => Ok("ListStr".into()),
+            CTy::ListEnum(n) => Ok(format!("ListE_{n}")),
             CTy::ListModel(m) => Ok(format!("ListM_{m}")),
             CTy::Model(m) => Ok(format!("M_{m}")),
+            CTy::Enum(m) => Ok(format!("E_{m}")),
             _ => Err(C_LIMIT),
         }
     }
@@ -70,15 +85,36 @@ impl CTy {
             CTy::ListInt => "AeListI64".into(),
             CTy::ListFloat => "AeListF64".into(),
             CTy::ListStr => "AeListStr".into(),
+            CTy::ListEnum(n) => format!("AeListE_{n}"),
             CTy::ListModel(m) => format!("AeListM_{m}"),
             CTy::Model(n) => format!("M_{n}"),
+            CTy::Enum(n) => format!("E_{n}"),
             CTy::Option(inner) => format!("AeOpt_{}", inner.tag_suffix().unwrap_or_default()),
             CTy::Result(inner) => format!("AeRes_{}", inner.tag_suffix().unwrap_or_default()),
         }
     }
 }
 
-fn map_c_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<CTy, &'static str> {
+#[derive(Default)]
+struct CTypes<'a> {
+    records: HashMap<&'a str, &'a ModelDecl>,
+    enums: HashMap<&'a str, &'a crate::ast::EnumDecl>,
+}
+
+fn has_payload(e: &crate::ast::EnumDecl) -> bool {
+    e.variants.iter().any(|v| v.payload.is_some())
+}
+
+fn enum_unit(e: &crate::ast::EnumDecl, variant: &str) -> String {
+    let n = &e.name;
+    if has_payload(e) {
+        format!("((E_{n}){{.tag=E_{n}_{variant}}})")
+    } else {
+        format!("E_{n}_{variant}")
+    }
+}
+
+fn map_c_ty(t: &TypeExpr, models: &CTypes<'_>) -> Result<CTy, &'static str> {
     match t.name.as_str() {
         "Int" => Ok(CTy::Int),
         "Float" => Ok(CTy::Float),
@@ -89,7 +125,8 @@ fn map_c_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<CTy, &'s
             Some("Int") => Ok(CTy::ListInt),
             Some("Float") => Ok(CTy::ListFloat),
             Some("String" | "Id") => Ok(CTy::ListStr),
-            Some(name) if models.contains_key(name) => Ok(CTy::ListModel(name.to_string())),
+            Some(name) if models.enums.contains_key(name) => Ok(CTy::ListEnum(name.into())),
+            Some(name) if models.records.contains_key(name) => Ok(CTy::ListModel(name.to_string())),
             _ => Err(C_LIMIT),
         },
         "Option" => {
@@ -102,7 +139,8 @@ fn map_c_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<CTy, &'s
             let _ = ok_ty.tag_suffix()?;
             Ok(CTy::Result(Box::new(ok_ty)))
         }
-        name if models.contains_key(name) => Ok(CTy::Model(name.to_string())),
+        name if models.enums.contains_key(name) => Ok(CTy::Enum(name.to_string())),
+        name if models.records.contains_key(name) => Ok(CTy::Model(name.to_string())),
         _ => Err(C_LIMIT),
     }
 }
@@ -243,7 +281,7 @@ pub fn can_compile(program: &Program) -> bool {
 }
 
 pub fn emit_c(program: &Program) -> Result<String, &'static str> {
-    let mut models: HashMap<&str, &ModelDecl> = HashMap::new();
+    let mut models = CTypes::default();
     let mut model_order: Vec<&ModelDecl> = Vec::new();
     let mut services: Vec<&ServiceDecl> = Vec::new();
     let mut all_fns: HashMap<&str, &FnDecl> = HashMap::new();
@@ -253,8 +291,11 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
 
     for item in &program.items {
         match item {
+            Item::Enum(e) => {
+                models.enums.insert(&e.name, e);
+            }
             Item::Model(m) => {
-                models.insert(m.name.as_str(), m);
+                models.records.insert(m.name.as_str(), m);
                 model_order.push(m);
             }
             Item::View(v) => {
@@ -306,7 +347,6 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 all_fns.insert(f.name.as_str(), f);
             }
             Item::Test(_) | Item::Import(_) | Item::Const(_) => {}
-            _ => return Err(C_LIMIT),
         }
     }
 
@@ -443,6 +483,13 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     let mut out = String::new();
     out.push_str(C_PRELUDE);
 
+    let mut codecs = String::new();
+    for item in &program.items {
+        if let Item::Enum(e) = item {
+            emit_enum(e, &models, &mut out, &mut codecs)?;
+        }
+    }
+
     // Emit model structs, typed containers (List/Option/Result), & compiled arena JSON writers
     for m in &model_order {
         out.push_str("typedef struct {\n");
@@ -467,13 +514,6 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str(&format!(
             "typedef struct {{ bool ok; AeListM_{mn} val; const char *err; }} AeRes_ListM_{mn};\n"
         ));
-        out.push_str(&format!(
-            "static inline AeRes_M_{mn} ae_opt_to_res_M_{mn}(AeOpt_M_{mn} o, const char *err) {{ return o.some ? (AeRes_M_{mn}){{ true, o.val, NULL }} : (AeRes_M_{mn}){{ false, o.val, err }}; }}\n"
-        ));
-        out.push_str(&format!(
-            "static inline M_{mn} ae_opt_unwrap_M_{mn}(AeOpt_M_{mn} o, M_{mn} def) {{ return o.some ? o.val : def; }}\n"
-        ));
-
         out.push_str(&format!(
             "static void ae_json_M_{mn}(AeStrBuf *b, M_{mn} v) {{\n  ae_sb_putc(b, '{{');\n"
         ));
@@ -503,6 +543,8 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str(&emit_c_model_json_parser(m, &models)?);
     }
 
+    out.push_str(&codecs);
+
     // Emit zero-header dlopen SQLite WAL engine + per-model prepared CRUD functions if uses [db.*]
     if uses_db {
         out.push_str(C_SQLITE_RUNTIME);
@@ -519,9 +561,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str(";\n");
     }
 
-    // Emit function bodies (and collect any synthesized db.where / list.map helpers)
-    let mut helpers = String::new();
-    let mut helper_id = 0usize;
+    // Emit function bodies.
     let mut fn_bodies = String::new();
     for (cname, f, ret) in &fn_list {
         let mut sc = CScope {
@@ -530,8 +570,8 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             locals: HashMap::new(),
             next_id: 0,
             expected_ret: Some(ret.clone()),
-            helpers: &mut helpers,
-            helper_id: &mut helper_id,
+            function_ret: ret.clone(),
+            pending: String::new(),
         };
         fn_bodies.push_str(&sc.emit_fn(f, cname, &consts)?);
     }
@@ -542,12 +582,11 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             locals: HashMap::new(),
             next_id: 0,
             expected_ret: Some(ret.clone()),
-            helpers: &mut helpers,
-            helper_id: &mut helper_id,
+            function_ret: ret.clone(),
+            pending: String::new(),
         };
         fn_bodies.push_str(&sc.emit_fn(m, cname, &consts)?);
     }
-    out.push_str(&helpers);
     out.push_str(&fn_bodies);
 
     if is_console_mode {
@@ -599,17 +638,14 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             has_views,
             has_hooks,
             uses_http_ctx,
+            uses_db || fn_bodies.contains("ae_fail("),
         )?);
     }
 
     Ok(out)
 }
 
-fn emit_c_sig(
-    f: &FnDecl,
-    cname: &str,
-    models: &HashMap<&str, &ModelDecl>,
-) -> Result<String, &'static str> {
+fn emit_c_sig(f: &FnDecl, cname: &str, models: &CTypes<'_>) -> Result<String, &'static str> {
     let ret = match &f.return_type {
         Some(t) => map_c_ty(t, models)?.c_type(),
         None => "void".into(),
@@ -627,6 +663,8 @@ fn emit_c_json_write(buf: &str, val: &str, ty: &CTy) -> String {
         CTy::Int => format!("  ae_sb_i64({buf}, {val});\n"),
         CTy::Float => format!("  ae_sb_f64({buf}, {val});\n"),
         CTy::Bool => format!("  ae_sb_bool({buf}, {val});\n"),
+        CTy::Enum(n) => format!("  ae_json_E_{n}({buf}, {val});\n"),
+        CTy::ListEnum(n) => format!("  ae_json_list_E_{n}({buf}, {val});\n"),
         CTy::Str => format!("  ae_sb_json_str({buf}, {val});\n"),
         CTy::ListInt => format!("  ae_sb_list_i64({buf}, {val});\n"),
         CTy::ListFloat => format!("  ae_sb_list_f64({buf}, {val});\n"),
@@ -652,7 +690,7 @@ fn emit_c_rpc_json_write(buf: &str, val: &str, ty: &CTy) -> String {
             emit_c_json_write(buf, &format!("({val}).val"), inner)
         ),
         CTy::Option(inner) => format!(
-            "    ae_sb_puts({buf}, \"{{\\\"result\\\":\", 10);\n    if (({val}).some) {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Some\\\",\\\"value\\\":\", 23);\n{}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }} else {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"None\\\"}}}}\", 17);\n    }}\n",
+            "    ae_sb_puts({buf}, \"{{\\\"result\\\":\", 10);\n    if (({val}).some) {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Some\\\",\\\"value\\\":\", 23);\n{}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }} else {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"None\\\"}}}}\", 16);\n    }}\n",
             emit_c_json_write(buf, &format!("({val}).val"), inner)
         ),
         _ => format!(
@@ -662,10 +700,148 @@ fn emit_c_rpc_json_write(buf: &str, val: &str, ty: &CTy) -> String {
     }
 }
 
-fn emit_c_model_json_parser(
-    m: &ModelDecl,
-    models: &HashMap<&str, &ModelDecl>,
-) -> Result<String, &'static str> {
+// Unit enums are plain C enums. Mixed enums carry a typed arena copy behind
+// their tag, so payload models can be declared later, even in another module.
+fn emit_enum(
+    e: &crate::ast::EnumDecl,
+    types: &CTypes<'_>,
+    out: &mut String,
+    codecs: &mut String,
+) -> Result<(), &'static str> {
+    let n = &e.name;
+    let mixed = has_payload(e);
+    out.push_str("typedef enum {");
+    for v in &e.variants {
+        out.push_str(&format!(" E_{n}_{},", v.name));
+    }
+    let tag = if mixed {
+        out.push_str(&format!(
+            " }} Tag_{n};\ntypedef struct {{ Tag_{n} tag; const void *payload; }} E_{n};\n"
+        ));
+        "v.tag"
+    } else {
+        out.push_str(&format!(" }} E_{n};\n"));
+        "v"
+    };
+    out.push_str(&format!(
+        r#"typedef struct {{ bool some; E_{n} val; }} AeOpt_E_{n};
+typedef struct {{ bool ok; E_{n} val; const char *err; }} AeRes_E_{n};
+typedef struct {{ E_{n} *data; size_t len, cap; }} AeListE_{n};
+typedef struct {{ bool some; AeListE_{n} val; }} AeOpt_ListE_{n};
+typedef struct {{ bool ok; AeListE_{n} val; const char *err; }} AeRes_ListE_{n};
+static AeOpt_E_{n} ae_parse_E_{n}(AeArena *, const char *);
+static void ae_json_E_{n}(AeStrBuf *, E_{n});
+static bool ae_parse_list_E_{n}(AeArena *, const char *, AeListE_{n} *);
+static void ae_json_list_E_{n}(AeStrBuf *, AeListE_{n});
+static inline const char *ae_str_E_{n}(E_{n} v) {{
+  switch ({tag}) {{
+"#
+    ));
+    let mut parse = String::new();
+    let mut write = String::new();
+    for variant in &e.variants {
+        let key = &variant.name;
+        let lit = c_escape(key);
+        out.push_str(&format!("    case E_{n}_{key}: return {lit};\n"));
+        if let Some(payload) = &variant.payload {
+            let ty = map_c_ty(payload, types)?;
+            let ct = ty.c_type();
+            let decode = match &ty {
+                CTy::Str => "*p = raw;".to_string(),
+                CTy::Bool => "*p = !strcmp(raw, \"true\") || !strcmp(raw, \"1\");".into(),
+                CTy::Int => "*p = strtoll(raw, NULL, 10);".into(),
+                CTy::Float => "*p = strtod(raw, NULL);".into(),
+                CTy::Model(m) => format!(
+                    "if (!ae_parse_M_{m}(a, raw, p)) return (AeOpt_E_{n}){{0}};"
+                ),
+                CTy::Enum(m) => format!(
+                    "AeOpt_E_{m} inner = ae_parse_E_{m}(a, raw); if (!inner.some) return (AeOpt_E_{n}){{0}}; *p = inner.val;"
+                ),
+                _ => return Err(C_LIMIT),
+            };
+            parse.push_str(&format!(
+                r#"  if (kind && !strcmp(kind, {lit})) {{
+    const char *raw = ae_json_field(a, s, "value");
+    if (!raw) return (AeOpt_E_{n}){{0}};
+    {ct} *p = ae_arena_alloc(a, sizeof(*p));
+    {decode}
+    return (AeOpt_E_{n}){{true, {{ E_{n}_{key}, p }} }};
+  }}
+"#
+            ));
+            let encode = emit_c_json_write("b", &format!("(*({ct} const *)v.payload)"), &ty);
+            write.push_str(&format!(
+                r#"  if (v.tag == E_{n}_{key}) {{
+    ae_sb_puts(b, "{{\"_tag\":", 8);
+    ae_sb_json_str(b, {lit});
+    ae_sb_puts(b, ",\"value\":", 9);
+{encode}    ae_sb_putc(b, '}}');
+    return;
+  }}
+"#
+            ));
+        } else {
+            let unit = enum_unit(e, key);
+            parse.push_str(&format!(
+                "  if (!strcmp(s,{lit})) return (AeOpt_E_{n}){{true,{unit}}};\n"
+            ));
+        }
+    }
+    out.push_str("  }\n  return \"\";\n}\n");
+    let kind = if mixed {
+        r#"const char *kind = ae_json_field(a, s, "_tag");"#
+    } else {
+        "(void)a;"
+    };
+    let store = if mixed {
+        format!(
+            r#"if (v.payload) {{
+    AeStrBuf b; ae_sb_init(&b, 64);
+    ae_json_E_{n}(&b, v);
+    const char *s = ae_arena_strdup(a, b.data);
+    free(b.data);
+    return s;
+  }}"#
+        )
+    } else {
+        "(void)a;".to_string()
+    };
+    codecs.push_str(&format!(
+        r#"static AeOpt_E_{n} ae_parse_E_{n}(AeArena *a, const char *s) {{
+  if (!s) return (AeOpt_E_{n}){{0}};
+  {kind}
+{parse}  return (AeOpt_E_{n}){{0}};
+}}
+static void ae_json_E_{n}(AeStrBuf *b, E_{n} v) {{
+{write}  ae_sb_json_str(b, ae_str_E_{n}(v));
+}}
+static inline const char *ae_db_E_{n}(AeArena *a, E_{n} v) {{
+  {store}
+  return ae_str_E_{n}(v);
+}}
+static bool ae_parse_list_E_{n}(AeArena *a, const char *s, AeListE_{n} *out) {{
+  if (!s || *ae_json_ws(s) != '[') return false;
+  *out = (AeListE_{n}){{0}};
+  for (;;) {{
+    bool found = false;
+    const char *item = ae_json_array_elem(a, s, out->len, &found);
+    if (!found) return true;
+    AeOpt_E_{n} v = ae_parse_E_{n}(a, item);
+    if (!v.some) return false;
+    AE_PUSH(a, *out, v.val);
+  }}
+}}
+static void ae_json_list_E_{n}(AeStrBuf *b, AeListE_{n} xs) {{
+  ae_sb_putc(b, '[');
+  for (size_t i=0; i<xs.len; ++i) {{ if (i) ae_sb_putc(b, ','); ae_json_E_{n}(b, xs.data[i]); }}
+  ae_sb_putc(b, ']');
+}}
+"#
+    ));
+    Ok(())
+}
+
+fn emit_c_model_json_parser(m: &ModelDecl, models: &CTypes<'_>) -> Result<String, &'static str> {
     let mn = &m.name;
     let mut out = format!(
         "static bool ae_parse_M_{mn}(AeArena *a, const char *json, M_{mn} *out) {{\n  if (!json) return false;\n  memset(out, 0, sizeof(*out));\n"
@@ -678,6 +854,34 @@ fn emit_c_model_json_parser(
             "  {{ const char *raw = ae_json_field(a, json, {key});\n"
         ));
         match ft {
+            CTy::Enum(n) => {
+                let default = match &f.default {
+                    Some(Expr {
+                        kind: ExprKind::Field { field, .. },
+                        ..
+                    }) => c_escape(field),
+                    _ => "NULL".into(),
+                };
+                out.push_str(&format!("    AeOpt_E_{n} value = ae_parse_E_{n}(a, raw ? raw : {default}); if (!value.some) return false; out->f_{fname} = value.val;\n  }}\n"));
+            }
+            CTy::Option(inner) => {
+                let parse: String = match *inner {
+                    CTy::Str => "raw".into(),
+                    CTy::Int => "strtoll(raw, NULL, 10)".into(),
+                    CTy::Float => "strtod(raw, NULL)".into(),
+                    CTy::Bool => "(!strcmp(raw, \"true\") || !strcmp(raw, \"1\"))".into(),
+                    CTy::Model(n) => {
+                        out.push_str(&format!("    raw=ae_option_raw(a, raw); if (raw) {{ if (!ae_parse_M_{n}(a, raw, &out->f_{fname}.val)) return false; out->f_{fname}.some=true; }}\n  }}\n"));
+                        continue;
+                    }
+                    CTy::Enum(n) => {
+                        out.push_str(&format!("    raw=ae_option_raw(a, raw); out->f_{fname}=ae_parse_E_{n}(a,raw); if (raw && !out->f_{fname}.some) return false;\n  }}\n"));
+                        continue;
+                    }
+                    _ => return Err(C_LIMIT),
+                };
+                out.push_str(&format!("    raw = ae_option_raw(a, raw); if (raw) {{ out->f_{fname}.some = true; out->f_{fname}.val = {parse}; }}\n  }}\n"));
+            }
             CTy::Str => {
                 out.push_str(&format!("    out->f_{fname} = raw ? raw : \"\";\n  }}\n"));
             }
@@ -713,12 +917,15 @@ fn emit_c_model_json_parser(
             }
             CTy::Model(sub) => {
                 out.push_str(&format!(
-                    "    if (raw) ae_parse_M_{sub}(a, raw, &out->f_{fname});\n  }}\n"
+                    "    if (raw && !ae_parse_M_{sub}(a, raw, &out->f_{fname})) return false;\n  }}\n"
                 ));
+            }
+            CTy::ListEnum(n) => {
+                out.push_str(&format!("    if (raw && !ae_parse_list_E_{n}(a, raw, &out->f_{fname})) return false;\n  }}\n"));
             }
             CTy::ListModel(sub) => {
                 out.push_str(&format!(
-                    "    if (raw) ae_parse_list_M_{sub}(a, raw, &out->f_{fname});\n  }}\n"
+                    "    if (raw && !ae_parse_list_M_{sub}(a, raw, &out->f_{fname})) return false;\n  }}\n"
                 ));
             }
             _ => {
@@ -728,367 +935,108 @@ fn emit_c_model_json_parser(
     }
     out.push_str("  return true;\n}\n");
     out.push_str(&format!(
-        "static bool ae_parse_list_M_{mn}(AeArena *a, const char *json, AeListM_{mn} *out) {{\n  out->data = NULL; out->len = 0; out->cap = 0;\n  if (!json) return false;\n  size_t cap = 8, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  for (size_t idx = 0; ; ++idx) {{\n    bool found = false;\n    const char *el = ae_json_array_elem(a, json, idx, &found);\n    if (!found) break;\n    M_{mn} item; memset(&item, 0, sizeof(item));\n    ae_parse_M_{mn}(a, el, &item);\n    if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n    tmp[len++] = item;\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  out->data = arr; out->len = len; out->cap = len;\n  return true;\n}}\n"
+        "static bool ae_parse_list_M_{mn}(AeArena *a, const char *json, AeListM_{mn} *out) {{\n  out->data = NULL; out->len = 0; out->cap = 0;\n  if (!json) return false;\n  size_t cap = 8, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  for (size_t idx = 0; ; ++idx) {{\n    bool found = false;\n    const char *el = ae_json_array_elem(a, json, idx, &found);\n    if (!found) break;\n    M_{mn} item; memset(&item, 0, sizeof(item));\n    if (!ae_parse_M_{mn}(a, el, &item)) {{ free(tmp); return false; }}\n    if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n    tmp[len++] = item;\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  out->data = arr; out->len = len; out->cap = len;\n  return true;\n}}\n"
     ));
     Ok(out)
 }
 
+fn sql_name(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn db_param(value: &str, ty: &CTy) -> Result<String, &'static str> {
+    Ok(match ty {
+        CTy::Option(inner) => format!(
+            "({value}.some ? {} : NULL)",
+            db_param(&format!("{value}.val"), inner)?
+        ),
+        CTy::Bool => format!("({value} ? \"1\" : \"0\")"),
+        CTy::Float => format!("ae_db_float(__a, {value})"),
+        CTy::Enum(n) => format!("ae_db_E_{n}(__a, {value})"),
+        CTy::Int | CTy::Str => c_to_str(value, ty),
+        _ => return Err(C_LIMIT),
+    })
+}
+
+// Both engines accept $1, $2, ... in first-use order. Only identifiers from
+// checked declarations enter the SQL. Values are bound separately.
+#[derive(Default)]
+struct SqlParams(Vec<String>);
+
+impl SqlParams {
+    fn bind(&mut self, value: &str, ty: &CTy) -> Result<String, &'static str> {
+        self.0.push(db_param(value, ty)?);
+        Ok(format!("${}", self.0.len()))
+    }
+}
+
 fn emit_c_sqlite_models(
     model_order: &[&ModelDecl],
-    models: &HashMap<&str, &ModelDecl>,
+    models: &CTypes<'_>,
 ) -> Result<String, &'static str> {
     let mut out = String::new();
-    let mut init_calls = String::new();
-
+    let mut init = String::new();
     for m in model_order {
-        let Some(id_field) = m.fields.iter().find(|f| f.name == "id") else {
-            continue;
-        };
-        let id_ty = map_c_ty(&id_field.ty, models)?;
-        if !matches!(id_ty, CTy::Str | CTy::Int) {
-            continue;
-        }
-        let mut cols: Vec<(&str, CTy, bool)> = Vec::new();
-        let mut scalar_ok = true;
-        for f in &m.fields {
-            let ft = map_c_ty(&f.ty, models)?;
-            let is_supported = match &ft {
-                CTy::Int | CTy::Float | CTy::Bool | CTy::Str => true,
-                CTy::Option(inner) => {
-                    matches!(inner.as_ref(), CTy::Int | CTy::Float | CTy::Bool | CTy::Str)
-                }
-                _ => false,
-            };
-            if !is_supported {
-                scalar_ok = false;
-                break;
-            }
-            cols.push((f.name.as_str(), ft, f.immutable));
-        }
-        if !scalar_ok {
+        if !m.has_db_id()
+            && !m
+                .fields
+                .iter()
+                .any(|f| f.name == "id" && f.ty.name == "Int")
+        {
             continue;
         }
-
-        let mn = &m.name;
-        let tname = m.table_name();
-        init_calls.push_str(&format!("  ae_db_init_M_{mn}();\n"));
-
-        let mut ddl_cols = Vec::new();
-        let mut pg_ddl_cols = Vec::new();
-        let id_sql_type = if id_ty == CTy::Int { "INTEGER" } else { "TEXT" };
-        let id_pg_type = if id_ty == CTy::Int { "BIGINT" } else { "TEXT" };
-        ddl_cols.push(format!("\\\"id\\\" {id_sql_type} PRIMARY KEY"));
-        ddl_cols.push("\\\"_seq\\\" INTEGER NOT NULL".to_string());
-        pg_ddl_cols.push(format!("\\\"id\\\" {id_pg_type} PRIMARY KEY"));
-        pg_ddl_cols.push("\\\"_seq\\\" BIGINT NOT NULL".to_string());
-        for (cname, cty, _) in &cols {
-            if *cname == "id" {
-                continue;
-            }
-            let base = match cty {
-                CTy::Option(inner) => inner.as_ref(),
-                other => other,
-            };
-            let stype = match base {
-                CTy::Int | CTy::Bool => "INTEGER",
-                CTy::Float => "REAL",
-                CTy::Str => "TEXT",
-                _ => "TEXT",
-            };
-            let pgtype = match base {
-                CTy::Int => "BIGINT",
-                CTy::Bool => "BOOLEAN",
-                CTy::Float => "DOUBLE PRECISION",
-                CTy::Str => "TEXT",
-                _ => "TEXT",
-            };
-            ddl_cols.push(format!("\\\"{cname}\\\" {stype}"));
-            pg_ddl_cols.push(format!("\\\"{cname}\\\" {pgtype}"));
-        }
-        let create_sql = format!(
-            "CREATE TABLE IF NOT EXISTS \\\"{tname}\\\" ({})",
-            ddl_cols.join(", ")
-        );
-        let pg_create_sql = format!(
-            "CREATE TABLE IF NOT EXISTS \\\"{tname}\\\" ({})",
-            pg_ddl_cols.join(", ")
-        );
-
-        let select_cols: Vec<String> = cols
-            .iter()
-            .map(|(c, _, _)| format!("\\\"{c}\\\""))
-            .collect();
-        let select_list = select_cols.join(", ");
-        let soft_and = if m.soft_delete {
-            " AND \\\"deleted_at\\\" IS NULL"
-        } else {
-            ""
-        };
-        let soft_where = if m.soft_delete {
-            " WHERE \\\"deleted_at\\\" IS NULL"
-        } else {
-            ""
-        };
-
-        out.push_str(&format!(
-            "static _Thread_local sqlite3_stmt *ae_tls_get_M_{mn} = NULL;\nstatic _Thread_local sqlite3_stmt *ae_tls_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_get_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_save_M_{mn} = NULL;\n"
-        ));
-
-        out.push_str(&format!(
-            "static void ae_db_init_M_{mn}(void) {{\n  if (ae_db_is_pg) {{\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"{pg_create_sql}\");\n    if (r) ae_pq.clear(r);\n    PGresult *mr = ae_pq.exec(ae_pg_conn, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{tname}\\\"\");\n    if (mr && ae_pq.ntuples(mr) > 0) {{ int64_t mx = strtoll(ae_pq.getvalue(mr, 0, 0), NULL, 10); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    if (mr) ae_pq.clear(mr);\n    return;\n  }}\n  ae_sqlite.exec(ae_db, \"{create_sql}\", NULL, NULL, NULL);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{tname}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) {{ int64_t mx = ae_sqlite.column_int64(st, 0); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    ae_sqlite.finalize(st);\n  }}\n}}\n"
-        ));
-
-        out.push_str(&format!(
-            "static M_{mn} ae_db_read_M_{mn}(AeArena *__a, sqlite3_stmt *st) {{\n  M_{mn} r;\n  memset(&r, 0, sizeof(r));\n"
-        ));
-        for (i, (cname, cty, _)) in cols.iter().enumerate() {
-            match cty {
-                CTy::Int => {
-                    out.push_str(&format!("  r.f_{cname} = ae_sqlite.column_int64(st, {i});\n"))
-                }
-                CTy::Float => out.push_str(&format!(
-                    "  r.f_{cname} = ae_sqlite.column_double(st, {i});\n"
-                )),
-                CTy::Bool => out.push_str(&format!(
-                    "  r.f_{cname} = ae_sqlite.column_int64(st, {i}) != 0;\n"
-                )),
-                CTy::Str => out.push_str(&format!(
-                    "  {{ const unsigned char *t = ae_sqlite.column_text(st, {i}); r.f_{cname} = ae_arena_strdup(__a, t ? (const char*)t : \"\"); }}\n"
-                )),
-                CTy::Option(inner) => match inner.as_ref() {
-                    CTy::Int => out.push_str(&format!(
-                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_int64(st, {i}); }}\n"
-                    )),
-                    CTy::Float => out.push_str(&format!(
-                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_double(st, {i}); }}\n"
-                    )),
-                    CTy::Bool => out.push_str(&format!(
-                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_int64(st, {i}) != 0; }}\n"
-                    )),
-                    CTy::Str => out.push_str(&format!(
-                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ const unsigned char *t = ae_sqlite.column_text(st, {i}); r.f_{cname}.some = true; r.f_{cname}.val = ae_arena_strdup(__a, t ? (const char*)t : \"\"); }}\n"
-                    )),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        out.push_str("  (void)__a;\n  return r;\n}\n");
-
-        out.push_str(&format!(
-            "static M_{mn} ae_db_read_pg_M_{mn}(AeArena *__a, PGresult *res, int row) {{\n  M_{mn} r;\n  memset(&r, 0, sizeof(r));\n"
-        ));
-        for (i, (cname, cty, _)) in cols.iter().enumerate() {
-            match cty {
-                CTy::Int => out.push_str(&format!(
-                    "  if (!ae_pq.getisnull(res, row, {i})) r.f_{cname} = strtoll(ae_pq.getvalue(res, row, {i}), NULL, 10);\n"
-                )),
-                CTy::Float => out.push_str(&format!(
-                    "  if (!ae_pq.getisnull(res, row, {i})) r.f_{cname} = strtod(ae_pq.getvalue(res, row, {i}), NULL);\n"
-                )),
-                CTy::Bool => out.push_str(&format!(
-                    "  if (!ae_pq.getisnull(res, row, {i})) {{ const char *bv = ae_pq.getvalue(res, row, {i}); r.f_{cname} = (bv[0] == 't' || bv[0] == '1'); }}\n"
-                )),
-                CTy::Str => out.push_str(&format!(
-                    "  r.f_{cname} = ae_arena_strdup(__a, ae_pq.getisnull(res, row, {i}) ? \"\" : ae_pq.getvalue(res, row, {i}));\n"
-                )),
-                CTy::Option(inner) => match inner.as_ref() {
-                    CTy::Int => out.push_str(&format!(
-                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = strtoll(ae_pq.getvalue(res, row, {i}), NULL, 10); }}\n"
-                    )),
-                    CTy::Float => out.push_str(&format!(
-                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = strtod(ae_pq.getvalue(res, row, {i}), NULL); }}\n"
-                    )),
-                    CTy::Bool => out.push_str(&format!(
-                        "  if (!ae_pq.getisnull(res, row, {i})) {{ const char *bv = ae_pq.getvalue(res, row, {i}); r.f_{cname}.some = true; r.f_{cname}.val = (bv[0] == 't' || bv[0] == '1'); }}\n"
-                    )),
-                    CTy::Str => out.push_str(&format!(
-                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_arena_strdup(__a, ae_pq.getvalue(res, row, {i})); }}\n"
-                    )),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        out.push_str("  (void)__a;\n  return r;\n}\n");
-
-        let mut ins_cols = vec!["\\\"id\\\"".to_string(), "\\\"_seq\\\"".to_string()];
-        let mut upd_sets = Vec::new();
-        for (cname, _, immutable) in &cols {
-            if *cname == "id" {
-                continue;
-            }
-            ins_cols.push(format!("\\\"{cname}\\\""));
-            if !*immutable {
-                upd_sets.push(format!("\\\"{cname}\\\"=excluded.\\\"{cname}\\\""));
-            }
-        }
-        let phs = vec!["?"; ins_cols.len()].join(", ");
-        let pg_phs = (1..=ins_cols.len())
-            .map(|i| format!("${i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let upsert_sql = if upd_sets.is_empty() {
-            format!(
-                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
-                ins_cols.join(", ")
-            )
-        } else {
-            format!(
-                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
-                ins_cols.join(", "),
-                upd_sets.join(", ")
-            )
-        };
-        let pg_upsert_sql = if upd_sets.is_empty() {
-            format!(
-                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({pg_phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
-                ins_cols.join(", ")
-            )
-        } else {
-            format!(
-                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({pg_phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
-                ins_cols.join(", "),
-                upd_sets.join(", ")
-            )
-        };
-        out.push_str(&format!(
-            "static M_{mn} ae_db_save_M_{mn}(AeArena *__a, M_{mn} rec) {{\n"
-        ));
-        if m.timestamps {
-            out.push_str("  int64_t __ts = ae_now_ms();\n  if (rec.f_created_at == 0) rec.f_created_at = __ts;\n  rec.f_updated_at = __ts;\n");
-        }
-        out.push_str("  pthread_mutex_lock(&ae_db_mu);\n  int64_t seq = ++ae_db_seq;\n");
-        if id_ty == CTy::Str {
-            out.push_str("  if (!rec.f_id || !*rec.f_id) { char tmp[40]; snprintf(tmp, sizeof(tmp), \"id-%lld\", (long long)seq); rec.f_id = ae_arena_strdup(__a, tmp); }\n");
-        }
-        let n_params = ins_cols.len();
-        out.push_str(&format!(
-            "  if (ae_db_is_pg) {{\n    const char *pv[{n_params}];\n    char pbuf[{n_params}][64];\n"
-        ));
-        if id_ty == CTy::Int {
-            out.push_str(
-                "    snprintf(pbuf[0], 64, \"%lld\", (long long)rec.f_id); pv[0] = pbuf[0];\n",
-            );
-        } else {
-            out.push_str("    pv[0] = rec.f_id ? rec.f_id : \"\";\n");
-        }
-        out.push_str("    snprintf(pbuf[1], 64, \"%lld\", (long long)seq); pv[1] = pbuf[1];\n");
-        let mut pidx = 2usize;
-        for (cname, cty, _) in &cols {
-            if *cname == "id" {
-                continue;
-            }
-            match cty {
-                CTy::Int => out.push_str(&format!("    snprintf(pbuf[{pidx}], 64, \"%lld\", (long long)rec.f_{cname}); pv[{pidx}] = pbuf[{pidx}];\n")),
-                CTy::Float => out.push_str(&format!("    snprintf(pbuf[{pidx}], 64, \"%.17g\", rec.f_{cname}); pv[{pidx}] = pbuf[{pidx}];\n")),
-                CTy::Bool => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname} ? \"true\" : \"false\";\n")),
-                CTy::Str => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname} ? rec.f_{cname} : \"\";\n")),
-                CTy::Option(inner) => match inner.as_ref() {
-                    CTy::Int => out.push_str(&format!("    if (rec.f_{cname}.some) {{ snprintf(pbuf[{pidx}], 64, \"%lld\", (long long)rec.f_{cname}.val); pv[{pidx}] = pbuf[{pidx}]; }} else pv[{pidx}] = NULL;\n")),
-                    CTy::Float => out.push_str(&format!("    if (rec.f_{cname}.some) {{ snprintf(pbuf[{pidx}], 64, \"%.17g\", rec.f_{cname}.val); pv[{pidx}] = pbuf[{pidx}]; }} else pv[{pidx}] = NULL;\n")),
-                    CTy::Bool => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname}.some ? (rec.f_{cname}.val ? \"true\" : \"false\") : NULL;\n")),
-                    CTy::Str => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname}.some ? (rec.f_{cname}.val ? rec.f_{cname}.val : \"\") : NULL;\n")),
-                    _ => out.push_str(&format!("    pv[{pidx}] = NULL;\n")),
-                },
-                _ => out.push_str(&format!("    pv[{pidx}] = NULL;\n")),
-            }
-            pidx += 1;
-        }
-        out.push_str(&format!(
-            "    (void)pbuf;\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"{pg_upsert_sql}\", {n_params}, NULL, pv, NULL, NULL, 0);\n    if (r) ae_pq.clear(r);\n    __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);\n    __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);\n    pthread_mutex_unlock(&ae_db_mu);\n    return rec;\n  }}\n"
-        ));
-        out.push_str(&format!(
-            "  if (!ae_st_save_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"{upsert_sql}\", -1, &ae_st_save_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_save_M_{mn};\n  if (st) {{\n"
-        ));
-        if id_ty == CTy::Int {
-            out.push_str("    ae_sqlite.bind_int64(st, 1, rec.f_id);\n");
-        } else {
-            out.push_str(
-                "    ae_sqlite.bind_text(st, 1, rec.f_id ? rec.f_id : \"\", -1, AE_SQLITE_TRANSIENT);\n",
-            );
-        }
-        out.push_str("    ae_sqlite.bind_int64(st, 2, seq);\n");
-        let mut bidx = 3usize;
-        for (cname, cty, _) in &cols {
-            if *cname == "id" {
-                continue;
-            }
-            match cty {
-                CTy::Int => out.push_str(&format!("    ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname});\n")),
-                CTy::Float => out.push_str(&format!("    ae_sqlite.bind_double(st, {bidx}, rec.f_{cname});\n")),
-                CTy::Bool => out.push_str(&format!("    ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname} ? 1 : 0);\n")),
-                CTy::Str => out.push_str(&format!("    ae_sqlite.bind_text(st, {bidx}, rec.f_{cname} ? rec.f_{cname} : \"\", -1, AE_SQLITE_TRANSIENT);\n")),
-                CTy::Option(inner) => match inner.as_ref() {
-                    CTy::Int => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname}.val); else ae_sqlite.bind_null(st, {bidx});\n")),
-                    CTy::Float => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_double(st, {bidx}, rec.f_{cname}.val); else ae_sqlite.bind_null(st, {bidx});\n")),
-                    CTy::Bool => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname}.val ? 1 : 0); else ae_sqlite.bind_null(st, {bidx});\n")),
-                    CTy::Str => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_text(st, {bidx}, rec.f_{cname}.val ? rec.f_{cname}.val : \"\", -1, AE_SQLITE_TRANSIENT); else ae_sqlite.bind_null(st, {bidx});\n")),
-                    _ => out.push_str(&format!("    ae_sqlite.bind_null(st, {bidx});\n")),
-                },
-                _ => {}
-            }
-            bidx += 1;
-        }
-        out.push_str(
-            "    ae_sqlite.step(st);\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }\n  __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);\n  __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);\n  pthread_mutex_unlock(&ae_db_mu);\n  (void)__a;\n  return rec;\n}\n",
-        );
-
-        let id_c_arg = if id_ty == CTy::Int {
-            "int64_t id"
-        } else {
-            "const char *id"
-        };
-        let bind_id_1 = if id_ty == CTy::Int {
-            "ae_sqlite.bind_int64(st, 1, id);"
-        } else {
-            "ae_sqlite.bind_text(st, 1, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
-        };
-        let pg_id_1 = if id_ty == CTy::Int {
-            "char idb[32]; snprintf(idb, sizeof(idb), \"%lld\", (long long)id); const char *pv[1] = { idb };"
-        } else {
-            "const char *pv[1] = { id ? id : \"\" };"
-        };
-        out.push_str(&format!(
-            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1{soft_and} LIMIT 1\", 1, NULL, pv, NULL, NULL, 0);\n    if (r && ae_pq.ntuples(r) > 0) {{ out.some = true; out.val = ae_db_read_pg_M_{mn}(__a, r, 0); }}\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return out;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_get_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &ae_tls_get_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_get_M_{mn};\n    if (st) {{\n      {bind_id_1}\n      if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n      ae_sqlite.reset(st);\n      ae_sqlite.clear_bindings(st);\n    }}\n    return out;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
-        ));
-
-        out.push_str(&format!(
-            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  if (ae_db_is_pg) {{\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\");\n    int n = r ? ae_pq.ntuples(r) : 0;\n    M_{mn} *arr = n > 0 ? (M_{mn}*)ae_arena_alloc(__a, (size_t)n * sizeof(M_{mn})) : NULL;\n    for (int i = 0; i < n; ++i) arr[i] = ae_db_read_pg_M_{mn}(__a, r, i);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return (AeListM_{mn}){{ arr, (size_t)n, (size_t)n }};\n  }}\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_all_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\", -1, &ae_tls_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n  }} else {{\n    pthread_mutex_lock(&ae_db_mu);\n    if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_st_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n    pthread_mutex_unlock(&ae_db_mu);\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
-        ));
-
-        if m.soft_delete {
-            let bind_id_2 = if id_ty == CTy::Int {
-                "ae_sqlite.bind_int64(st, 2, id);"
+        let mut ddl = vec!["\"_seq\" BIGINT NOT NULL".to_string()];
+        let mut read = String::new();
+        let n = &m.name;
+        for (i, f) in m.fields.iter().enumerate() {
+            let ty = map_c_ty(&f.ty, models)?;
+            let base = if let CTy::Option(t) = &ty {
+                t.as_ref()
             } else {
-                "ae_sqlite.bind_text(st, 2, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
+                &ty
             };
-            let pg_del_2 = if id_ty == CTy::Int {
-                "char idb[32]; snprintf(idb, sizeof(idb), \"%lld\", (long long)id); char tsb[32]; snprintf(tsb, sizeof(tsb), \"%lld\", (long long)ae_now_ms()); const char *pv[2] = { tsb, idb };"
+            let (sql_type, decode) = match base {
+                CTy::Str => ("TEXT", format!("ae_arena_strdup(a, ae_db_text(q, {i}))")),
+                CTy::Int => ("BIGINT", format!("ae_db_int(q, {i})")),
+                CTy::Bool => ("BOOLEAN", format!("ae_db_bool(q, {i})")),
+                CTy::Float => ("DOUBLE PRECISION", format!("ae_db_double(q, {i})")),
+                CTy::Enum(name) => (
+                    "TEXT",
+                    format!("ae_parse_E_{name}(a, ae_db_text(q, {i})).val"),
+                ),
+                _ => break,
+            };
+            let col = sql_name(&f.name);
+            let constraint = if f.name == "id" {
+                " PRIMARY KEY"
+            } else if f.unique {
+                " UNIQUE"
             } else {
-                "char tsb[32]; snprintf(tsb, sizeof(tsb), \"%lld\", (long long)ae_now_ms()); const char *pv[2] = { tsb, id ? id : \"\" };"
+                ""
             };
-            out.push_str(&format!(
-                "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  if (ae_db_is_pg) {{\n    {pg_del_2}\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"UPDATE \\\"{tname}\\\" SET \\\"deleted_at\\\" = $1 WHERE \\\"id\\\" = $2 AND \\\"deleted_at\\\" IS NULL\", 2, NULL, pv, NULL, NULL, 0);\n    if (r) {{ ok = strtol(ae_pq.cmd_tuples(r), NULL, 10) > 0; ae_pq.clear(r); }}\n  }} else {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(ae_db, \"UPDATE \\\"{tname}\\\" SET \\\"deleted_at\\\" = ? WHERE \\\"id\\\" = ? AND \\\"deleted_at\\\" IS NULL\", -1, &st, NULL) == 0 && st) {{\n      ae_sqlite.bind_int64(st, 1, ae_now_ms());\n      {bind_id_2}\n      ae_sqlite.step(st);\n      ok = ae_sqlite.changes(ae_db) > 0;\n      ae_sqlite.finalize(st);\n    }}\n  }}\n  if (ok) {{ __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED); }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
-            ));
-        } else {
-            out.push_str(&format!(
-                "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"DELETE FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1\", 1, NULL, pv, NULL, NULL, 0);\n    if (r) {{ ok = strtol(ae_pq.cmd_tuples(r), NULL, 10) > 0; ae_pq.clear(r); }}\n  }} else {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(ae_db, \"DELETE FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ae_sqlite.step(st);\n      ok = ae_sqlite.changes(ae_db) > 0;\n      ae_sqlite.finalize(st);\n    }}\n  }}\n  if (ok) {{ __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED); }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
-            ));
+            ddl.push(format!("{col} {sql_type}{constraint}"));
+            let dest = format!("r.f_{}", f.name);
+            if matches!(ty, CTy::Option(_)) {
+                read.push_str(&format!(
+                    "  if (!ae_db_null(q, {i})) {{ {dest}.some=true; {dest}.val={decode}; }}\n"
+                ));
+            } else {
+                read.push_str(&format!("  {dest}={decode};\n"));
+            }
         }
-
-        out.push_str(&format!(
-            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  if (ae_db_is_pg) {{\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\");\n    if (r && ae_pq.ntuples(r) > 0) c = strtoll(ae_pq.getvalue(r, 0, 0), NULL, 10);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return c;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\", -1, &st, NULL) == 0 && st) {{\n      if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n      ae_sqlite.finalize(st);\n    }}\n    return c;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
+        if ddl.len() != m.fields.len() + 1 {
+            continue;
+        }
+        let table = sql_name(m.table_name());
+        let create = c_escape(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} ({})",
+            ddl.join(", ")
         ));
-
-        out.push_str(&format!(
-            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1{soft_and} LIMIT 1\", 1, NULL, pv, NULL, NULL, 0);\n    ex = (r && ae_pq.ntuples(r) > 0);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return ex;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ex = (ae_sqlite.step(st) == 100);\n      ae_sqlite.finalize(st);\n    }}\n    return ex;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
-        ));
+        let seq = c_escape(&format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}"));
+        init.push_str(&format!("  ae_db_init_table({create}, {seq});\n"));
+        out.push_str(&format!("static inline M_{n} ae_db_read_M_{n}(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n{read}  return r;\n}}\n"));
     }
-
-    out.push_str(&format!(
-        "static void ae_db_init_all(void) {{\n{init_calls}}}\n"
-    ));
+    out.push_str(&format!("static void ae_db_init_all(void) {{\n{init}}}\n"));
     Ok(out)
 }
 
@@ -1100,11 +1048,12 @@ fn emit_c_http_server(
     before_hooks: &[(&FnDecl, String, CTy)],
     after_hooks: &[(&FnDecl, String, CTy)],
     on_error_hook: Option<&(&FnDecl, String, CTy)>,
-    models: &HashMap<&str, &ModelDecl>,
+    models: &CTypes<'_>,
     uses_db: bool,
     has_views: bool,
     has_hooks: bool,
     uses_http_ctx: bool,
+    can_fail: bool,
 ) -> Result<String, &'static str> {
     let mut hook_helpers = String::new();
     if has_hooks {
@@ -1209,14 +1158,14 @@ fn emit_c_http_server(
             if has_hooks {
                 dispatch.push_str("    if (!ae_tls_user.valid) return ae_finish_err(arena, path, 401, \"Unauthorized: missing or invalid bearer token\", out);\n");
             } else {
-                dispatch.push_str("    if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+                dispatch.push_str("    if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 57); return 401; }\n");
             }
         }
         if needs_admin {
             if has_hooks {
                 dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) return ae_finish_err(arena, path, 403, \"Forbidden: admin role required\", out);\n");
             } else {
-                dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+                dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 42); return 403; }\n");
             }
         }
 
@@ -1264,7 +1213,7 @@ fn emit_c_http_server(
                 ""
             };
             dispatch.push_str(&format!(
-                "    char __ckey[256];\n    snprintf(__ckey, sizeof(__ckey), \"%d:%s?%s:%s\", {route_idx}, path, query, ae_tls_user.valid ? ae_tls_user.role : \"anon\");\n    uint64_t __cgen_before = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);\n    if (ae_cache_get(__ckey, __cgen_before, out)) {{\n      __atomic_fetch_add(&ae_stat_cache_hits, 1, __ATOMIC_RELAXED);\n      meta->cache_hdr = \"HIT\";\n{after_hit}      return 200;\n    }}\n"
+                "    char __ckey[256];\n    int __klen = snprintf(__ckey, sizeof(__ckey), \"%d:%s?%s\", {route_idx}, path, query);\n    bool __shared = !ae_tls_user.valid && __klen >= 0 && (size_t)__klen < sizeof(__ckey);\n    ae_tls_http.private_response = false; /* hooks run even on a hit */\n    uint64_t __cgen_before = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);\n    if (__shared && ae_cache_get(__ckey, __cgen_before, out)) {{\n      __atomic_fetch_add(&ae_stat_cache_hits, 1, __ATOMIC_RELAXED);\n      meta->cache_hdr = \"HIT\";\n{after_hit}      return 200;\n    }}\n"
             ));
         }
 
@@ -1304,7 +1253,7 @@ fn emit_c_http_server(
 
         let cache_store = if let Some(ttl) = cache_ttl {
             format!(
-                "      __atomic_fetch_add(&ae_stat_cache_misses, 1, __ATOMIC_RELAXED);\n      ae_cache_put(__ckey, out->data, out->len, {ttl}, __cgen_before);\n      meta->cache_hdr = \"MISS\";\n"
+                "      __atomic_fetch_add(&ae_stat_cache_misses, 1, __ATOMIC_RELAXED);\n      if (__shared && !ae_tls_http.private_response) ae_cache_put(__ckey, out->data, out->len, {ttl}, __cgen_before);\n      meta->cache_hdr = \"MISS\";\n"
             )
         } else {
             String::new()
@@ -1377,14 +1326,14 @@ fn emit_c_http_server(
                 if has_hooks {
                     dispatch.push_str("      if (!ae_tls_user.valid) return ae_finish_err(arena, path, 401, \"Unauthorized: missing or invalid bearer token\", out);\n");
                 } else {
-                    dispatch.push_str("      if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+                    dispatch.push_str("      if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 57); return 401; }\n");
                 }
             }
             if needs_admin {
                 if has_hooks {
                     dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) return ae_finish_err(arena, path, 403, \"Forbidden: admin role required\", out);\n");
                 } else {
-                    dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+                    dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 42); return 403; }\n");
                 }
             }
             if let Some((rpm, _)) = m.rate_limit_rpm {
@@ -1560,7 +1509,30 @@ fn emit_c_http_server(
     let has_cache_flag = if uses_cache { "1" } else { "0" };
     let has_http_ctx_flag = if uses_http_ctx { "1" } else { "0" };
 
+    let failure = if has_hooks {
+        "if (!formatting_error) { formatting_error=true; return ae_finish_err(arena, raw_path, ae_failure, message, out); }"
+    } else {
+        ""
+    };
+    let guard = if can_fail {
+        format!(
+            r#"  volatile bool formatting_error = false;
+  ae_in_request = true;
+  if (setjmp(ae_request_exit)) {{
+    out->len = 0;
+    const char *message = ae_failure == 409 ? "Conflict" : "Internal server error";
+    {failure}
+    ae_sb_puts(out, "{{\"error\":", 9);
+    ae_sb_json_str(out, message);
+    ae_sb_putc(out, '}}');
+    return ae_failure;
+  }}"#
+        )
+    } else {
+        String::new()
+    };
     Ok(C_HTTP_SERVER
+        .replace("__C_FAILURE_GUARD__", &guard)
         .replace("__C_STATIC_BLOBS__", &static_blobs)
         .replace("__C_HOOK_HELPERS__", &hook_helpers)
         .replace("__C_DISPATCH__", &dispatch)
@@ -1595,6 +1567,12 @@ fn emit_c_parse_value(
         }
     };
     match ty {
+        CTy::Option(inner) => {
+            let name = format!("{var}_item");
+            let parse = emit_c_parse_value(&name,&format!("{var}_raw"),inner,has_hooks)?;
+            Ok(format!("    {} {var} = {{0}};\n    const char *{var}_raw = ae_option_raw(arena, {expr});\n    if ({var}_raw) {{\n{parse}      {var}.some = true; {var}.val = {name};\n    }}\n",ty.c_type()))
+        }
+        CTy::Enum(n) => Ok(format!("    AeOpt_E_{n} {var}_opt = ae_parse_E_{n}(arena, {expr});\n    if (!{var}_opt.some) {{ {} }}\n    E_{n} {var} = {var}_opt.val;\n",fail(&format!("invalid {n}")))),
         CTy::Str => Ok(format!(
             "    const char *{var} = {expr};\n    if (!{var}) {{ {} }}\n",
             fail("missing parameter")
@@ -1629,6 +1607,7 @@ fn emit_c_parse_value(
             "    const char *{var}_s = {expr};\n    AeListStr {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_str(arena, {var}_s, &{var})) {{ {} }}\n",
             fail("invalid List<String>")
         )),
+        CTy::ListEnum(n) => Ok(format!("    AeListE_{n} {var}; if (!ae_parse_list_E_{n}(arena, {expr}, &{var})) {{ {} }}\n",fail("invalid enum list"))),
         CTy::ListModel(m) => Ok(format!(
             "    const char *{var}_s = {expr};\n    AeListM_{m} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_M_{m}(arena, {var}_s, &{var})) {{ {} }}\n",
             fail("invalid List")
@@ -1639,12 +1618,14 @@ fn emit_c_parse_value(
 
 struct CScope<'a> {
     functions: &'a HashMap<String, (String, CTy)>,
-    models: &'a HashMap<&'a str, &'a ModelDecl>,
+    models: &'a CTypes<'a>,
     locals: HashMap<String, (String, CTy)>,
     next_id: usize,
     expected_ret: Option<CTy>,
-    helpers: &'a mut String,
-    helper_id: &'a mut usize,
+    function_ret: CTy,
+    // C11 has no statement expressions. Collect declarations and control flow
+    // at the evaluation site, including inside branches and loop conditions.
+    pending: String,
 }
 
 impl<'a> CScope<'a> {
@@ -1675,6 +1656,7 @@ impl<'a> CScope<'a> {
         let mut out = format!("{sig} {{\n  (void)__a;\n");
         for c in consts {
             let (val, ty) = self.expr(&c.value)?;
+            out.push_str(&std::mem::take(&mut self.pending));
             let var = self.alloc(&c.name, ty.clone());
             out.push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
         }
@@ -1684,284 +1666,507 @@ impl<'a> CScope<'a> {
         Ok(out)
     }
 
-    fn emit_arm_body(&mut self, body: &Expr, is_tail: bool) -> Result<String, &'static str> {
-        match &body.kind {
-            ExprKind::Block(b) => self.block(b, is_tail),
-            ExprKind::Match { subject, arms } => self.emit_match_stmt(subject, arms, is_tail),
+    fn materialize(&mut self, value: &str, ty: &CTy) -> String {
+        let name = self.fresh("tmp");
+        self.pending
+            .push_str(&format!("  {} {name} = {value};\n", ty.c_type()));
+        name
+    }
+
+    fn typed_expr(&mut self, e: &Expr, hint: CTy) -> Result<String, &'static str> {
+        let prev = self.expected_ret.replace(hint);
+        let res = self.expr(e);
+        self.expected_ret = prev;
+        Ok(res?.0)
+    }
+
+    fn branch_value(&mut self, block: &Block, dest: &str) -> Result<(String, CTy), &'static str> {
+        let (last, prefix) = block.stmts.split_last().ok_or(C_LIMIT)?;
+        let saved = self.locals.clone();
+        let outer = std::mem::take(&mut self.pending);
+        self.statements(prefix, false)?;
+        let ty = if let Stmt::Expr(e) = last {
+            let (v, ty) = self.expr(e)?;
+            self.pending.push_str(&format!("  {dest} = {v};\n"));
+            ty
+        } else if matches!(
+            last,
+            Stmt::Return { .. } | Stmt::Continue(_) | Stmt::Break(_)
+        ) {
+            self.statements(std::slice::from_ref(last), false)?;
+            CTy::Void
+        } else {
+            return Err(C_LIMIT);
+        };
+        self.locals = saved;
+        Ok((std::mem::replace(&mut self.pending, outer), ty))
+    }
+
+    fn emit_match(
+        &mut self,
+        subject: &Expr,
+        arms: &[crate::ast::MatchArm],
+        dest: Option<&str>,
+        tail: bool,
+    ) -> Result<CTy, &'static str> {
+        let (v, ty) = self.expr(subject)?;
+        let name = self.materialize(&v, &ty);
+        let mut branches = String::new();
+        let mut result = CTy::Void;
+        for (i, arm) in arms.iter().enumerate() {
+            let saved = self.locals.clone();
+            let outer = std::mem::take(&mut self.pending);
+            let types = self.models;
+            let mut bind = |binding: &Option<String>, ty: CTy, value: String| {
+                if let Some(b) = binding {
+                    let var = self.alloc(b, ty.clone());
+                    self.pending
+                        .push_str(&format!("  {} {var} = {value};\n", ty.c_type()));
+                }
+            };
+            let cond = match (&ty, &arm.pattern) {
+                (_, Pattern::Wildcard(_)) => "true".into(),
+                (
+                    CTy::Enum(n),
+                    Pattern::EnumVariant {
+                        variant, binding, ..
+                    },
+                ) => {
+                    let e = types.enums[n.as_str()];
+                    if let Some(payload) = e
+                        .variants
+                        .iter()
+                        .find(|v| v.name == *variant)
+                        .and_then(|v| v.payload.as_ref())
+                    {
+                        let t = map_c_ty(payload, types)?;
+                        let value = format!("*({} const *){name}.payload", t.c_type());
+                        bind(binding, t, value);
+                    }
+                    let field = if has_payload(e) { ".tag" } else { "" };
+                    format!("{name}{field} == E_{n}_{variant}")
+                }
+                (CTy::Option(_), Pattern::None(_)) => format!("!{name}.some"),
+                (CTy::Option(t), Pattern::Variant { tag, binding, .. })
+                    if tag.eq_ignore_ascii_case("some") =>
+                {
+                    bind(binding, *t.clone(), format!("{name}.val"));
+                    format!("{name}.some")
+                }
+                (CTy::Option(_), Pattern::Variant { tag, .. })
+                    if tag.eq_ignore_ascii_case("none") =>
+                {
+                    format!("!{name}.some")
+                }
+                (CTy::Result(t), Pattern::Variant { tag, binding, .. })
+                    if tag.eq_ignore_ascii_case("ok") =>
+                {
+                    bind(binding, *t.clone(), format!("{name}.val"));
+                    format!("{name}.ok")
+                }
+                (CTy::Result(_), Pattern::Variant { tag, binding, .. })
+                    if tag.eq_ignore_ascii_case("err") =>
+                {
+                    bind(binding, CTy::Str, format!("{name}.err"));
+                    format!("!{name}.ok")
+                }
+                (CTy::Bool, Pattern::Bool(b, _)) => format!("{name} == {b}"),
+                (CTy::Int, Pattern::Int(v, _)) => format!("{name} == {v}LL"),
+                (CTy::Str, Pattern::Str(v, _)) => format!("!strcmp({name}, {})", c_escape(v)),
+                _ => return Err(C_LIMIT),
+            };
+            if let Some(dst) = dest {
+                let t = if let ExprKind::Block(block) = &arm.body.kind {
+                    let (body, t) = self.branch_value(block, dst)?;
+                    self.pending.push_str(&body);
+                    t
+                } else {
+                    let (value, t) = self.expr(&arm.body)?;
+                    self.pending.push_str(&format!("  {dst} = {value};\n"));
+                    t
+                };
+                if t != CTy::Void {
+                    result = t;
+                }
+            } else {
+                self.statement_expr(&arm.body, tail)?;
+            }
+            let body = std::mem::replace(&mut self.pending, outer);
+            self.locals = saved;
+            if i > 0 {
+                branches.push_str(" else ");
+            }
+            // The type checker requires an exhaustive match.
+            if i + 1 < arms.len() {
+                branches.push_str(&format!("if ({cond}) "));
+            }
+            branches.push_str(&format!("{{\n{body}  }}"));
+        }
+        if let Some(dst) = dest {
+            self.pending
+                .push_str(&format!("  {} {dst};\n", result.c_type()));
+        }
+        self.pending.push_str(&format!("  {branches}\n"));
+        Ok(result)
+    }
+
+    fn db_filters(
+        &mut self,
+        m: &ModelDecl,
+        args: &[CallArg],
+        params: &mut SqlParams,
+        method: &str,
+    ) -> Result<String, &'static str> {
+        use crate::checker::{parse_db_filter_key, DbFilterOp};
+        let mut clauses = Vec::new();
+        if m.soft_delete {
+            clauses.push("\"deleted_at\" IS NULL".to_string());
+        }
+        let mut order = "\"_seq\" ASC".to_string();
+        let mut limit = None;
+        let mut offset = None;
+        for arg in args {
+            let key = arg.name.as_deref().ok_or(C_LIMIT)?;
+            if !m.fields.iter().any(|f| f.name == key) {
+                match key {
+                    "order_by" => {
+                        let ExprKind::Str(spec) = &arg.value.kind else {
+                            return Err(C_LIMIT);
+                        };
+                        let (col, dir) = spec
+                            .strip_prefix('-')
+                            .map_or((spec.as_str(), "ASC"), |v| (v, "DESC"));
+                        if !m.fields.iter().any(|f| f.name == col) {
+                            return Err(C_LIMIT);
+                        }
+                        order = format!("{} {dir}, \"_seq\" ASC", sql_name(col));
+                        continue;
+                    }
+                    "limit" | "offset" => {
+                        let (v, t) = self.expr(&arg.value)?;
+                        let v = self.materialize(&v, &t);
+                        let page = format!("({v}<0 ? 0 : {v})");
+                        if key == "limit" {
+                            limit = Some(page);
+                        } else {
+                            offset = Some(page);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let (name, op) = parse_db_filter_key(key, &m.fields);
+            let field = m.fields.iter().find(|f| f.name == name).ok_or(C_LIMIT)?;
+            let col = sql_name(name);
+            if op == DbFilterOp::In {
+                let ExprKind::List(items) = &arg.value.kind else {
+                    return Err(C_LIMIT);
+                };
+                let mut names = Vec::new();
+                for item in items {
+                    let (v, t) = self.expr(item)?;
+                    names.push(params.bind(&self.materialize(&v, &t), &t)?);
+                }
+                clauses.push(if names.is_empty() {
+                    "1=0".into()
+                } else {
+                    format!("{col} IN ({})", names.join(", "))
+                });
+                continue;
+            }
+            let prev = self.expected_ret.replace(map_c_ty(&field.ty, self.models)?);
+            let (v, t) = self.expr(&arg.value)?;
+            self.expected_ret = prev;
+            let bind = params.bind(&self.materialize(&v, &t), &t)?;
+            let op = match op {
+                DbFilterOp::Contains => {
+                    clauses.push(format!("LOWER({col}) LIKE '%' || LOWER({bind}) || '%'"));
+                    continue;
+                }
+                DbFilterOp::Eq if matches!(t, CTy::Option(_)) => "IS NOT DISTINCT FROM",
+                DbFilterOp::Ne if matches!(t, CTy::Option(_)) => "IS DISTINCT FROM",
+                DbFilterOp::Eq => "=",
+                DbFilterOp::Ne => "<>",
+                DbFilterOp::Gt => ">",
+                DbFilterOp::Gte => ">=",
+                DbFilterOp::Lt => "<",
+                DbFilterOp::Lte => "<=",
+                DbFilterOp::In => unreachable!(),
+            };
+            clauses.push(format!("{col} {op} {bind}"));
+        }
+        let mut sql = String::new();
+        if !clauses.is_empty() {
+            sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
+        }
+        if method == "count" {
+            return Ok(sql);
+        }
+        sql.push_str(&format!(" ORDER BY {order}"));
+        if method == "first" {
+            sql.push_str(" LIMIT 1");
+        } else {
+            if let Some(l) = limit {
+                sql.push_str(&format!(" LIMIT {}", params.bind(&l, &CTy::Int)?));
+            } else if offset.is_some() {
+                sql.push_str(" LIMIT 9223372036854775807");
+            }
+            if let Some(o) = offset {
+                sql.push_str(&format!(" OFFSET {}", params.bind(&o, &CTy::Int)?));
+            }
+        }
+        Ok(sql)
+    }
+
+    fn db_call(
+        &mut self,
+        name: &str,
+        method: &str,
+        args: &[CallArg],
+    ) -> Result<(String, CTy), &'static str> {
+        let m = *self.models.records.get(name).ok_or(C_LIMIT)?;
+        let table = sql_name(m.table_name());
+        let cols = m
+            .fields
+            .iter()
+            .map(|f| sql_name(&f.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let model = CTy::Model(name.into());
+        let opt = CTy::Option(Box::new(model.clone()));
+        let mut params = SqlParams::default();
+        let mut record = None;
+        let guard = if m.soft_delete {
+            " AND \"deleted_at\" IS NULL"
+        } else {
+            ""
+        };
+        let id = if matches!(
+            method,
+            "find" | "get" | "exists" | "delete" | "patch" | "update"
+        ) {
+            let (v, t) = self.expr(&args.first().ok_or(C_LIMIT)?.value)?;
+            Some((self.materialize(&v, &t), t))
+        } else {
+            None
+        };
+        let by_id = |params: &mut SqlParams| -> Result<String, &'static str> {
+            let (v, t) = id.as_ref().ok_or(C_LIMIT)?;
+            let bind = params.bind(v, t)?;
+            Ok(format!(" WHERE \"id\" = {bind}{guard}"))
+        };
+        let (sql, ret, write) = match method {
+            "all" | "where" | "first" | "count" => {
+                let (projection, ty) = match method {
+                    "count" => ("COUNT(*)", CTy::Int),
+                    "first" => (cols.as_str(), opt),
+                    _ => (cols.as_str(), CTy::ListModel(name.into())),
+                };
+                let suffix = self.db_filters(m, args, &mut params, method)?;
+                (
+                    format!("SELECT {projection} FROM {table}{suffix}"),
+                    ty,
+                    false,
+                )
+            }
+            "find" | "get" | "exists" => {
+                let (projection, ty) = if method == "exists" {
+                    ("1", CTy::Bool)
+                } else {
+                    (cols.as_str(), opt)
+                };
+                let suffix = by_id(&mut params)?;
+                (
+                    format!("SELECT {projection} FROM {table}{suffix} LIMIT 1"),
+                    ty,
+                    false,
+                )
+            }
+            "delete" => {
+                let query = if m.soft_delete {
+                    let now = params.bind("ae_now_ms()", &CTy::Int)?;
+                    format!("UPDATE {table} SET \"deleted_at\"={now}")
+                } else {
+                    format!("DELETE FROM {table}")
+                };
+                let suffix = by_id(&mut params)?;
+                (format!("{query}{suffix}"), CTy::Bool, true)
+            }
+            "patch" | "update" => {
+                let mut sets = Vec::new();
+                let ty = if method == "update" {
+                    let (v, t) = self.expr(&args.get(1).ok_or(C_LIMIT)?.value)?;
+                    let rec = self.materialize(&v, &t);
+                    if m.timestamps {
+                        self.pending
+                            .push_str(&format!("  {rec}.f_updated_at=ae_now_ms();\n"));
+                    }
+                    for f in m.fields.iter().filter(|f| f.name != "id" && !f.immutable) {
+                        let bind = params.bind(
+                            &format!("{rec}.f_{}", f.name),
+                            &map_c_ty(&f.ty, self.models)?,
+                        )?;
+                        sets.push(format!("{}={bind}", sql_name(&f.name)));
+                    }
+                    record = Some(rec);
+                    model
+                } else {
+                    for arg in args.iter().skip(1) {
+                        let key = arg.name.as_deref().ok_or(C_LIMIT)?;
+                        let f = m
+                            .fields
+                            .iter()
+                            .find(|f| f.name == key && !f.immutable && key != "id")
+                            .ok_or(C_LIMIT)?;
+                        if m.timestamps && key == "updated_at" {
+                            continue;
+                        }
+                        let ty = map_c_ty(&f.ty, self.models)?;
+                        let v = self.typed_expr(&arg.value, ty.clone())?;
+                        let bind = params.bind(&self.materialize(&v, &ty), &ty)?;
+                        sets.push(format!("{}={bind}", sql_name(key)));
+                    }
+                    if m.timestamps {
+                        let now = params.bind("ae_now_ms()", &CTy::Int)?;
+                        sets.push(format!("\"updated_at\"={now}"));
+                    }
+                    opt
+                };
+                if sets.is_empty() {
+                    sets.push("\"id\"=\"id\"".into());
+                }
+                let suffix = by_id(&mut params)?;
+                let returning = if method == "patch" {
+                    format!(" RETURNING {cols}")
+                } else {
+                    String::new()
+                };
+                (
+                    format!("UPDATE {table} SET {}{suffix}{returning}", sets.join(", ")),
+                    ty,
+                    true,
+                )
+            }
+            "insert" | "upsert" | "save" => {
+                let (v, t) = self.expr(&args.first().ok_or(C_LIMIT)?.value)?;
+                let rec = self.materialize(&v, &t);
+                if m.timestamps {
+                    self.pending.push_str(&format!("  {rec}.f_updated_at=ae_now_ms(); if (!{rec}.f_created_at) {rec}.f_created_at={rec}.f_updated_at;\n"));
+                }
+                let seq = self.materialize(
+                    "__atomic_add_fetch(&ae_db_seq, 1, __ATOMIC_RELAXED)",
+                    &CTy::Int,
+                );
+                if m.has_db_id() {
+                    self.pending.push_str(&format!("  if (!{rec}.f_id || !*{rec}.f_id) {rec}.f_id=ae_str_cat(__a, \"id-\", ae_i64_to_str(__a, {seq}));\n"));
+                }
+                let mut values = vec![params.bind(&seq, &CTy::Int)?];
+                let mut updates = Vec::new();
+                for f in &m.fields {
+                    values.push(params.bind(
+                        &format!("{rec}.f_{}", f.name),
+                        &map_c_ty(&f.ty, self.models)?,
+                    )?);
+                    if f.name != "id" && !f.immutable {
+                        let key = sql_name(&f.name);
+                        updates.push(format!("{key}=excluded.{key}"));
+                    }
+                }
+                let mut sql = format!(
+                    "INSERT INTO {table} (\"_seq\", {cols}) VALUES ({})",
+                    values.join(", ")
+                );
+                if method != "insert" {
+                    sql.push_str(" ON CONFLICT(\"id\") DO ");
+                    if updates.is_empty() {
+                        sql.push_str("NOTHING");
+                    } else {
+                        sql.push_str(&format!("UPDATE SET {}", updates.join(", ")));
+                    }
+                }
+                record = Some(rec);
+                (sql, model, true)
+            }
+            _ => return Err(C_LIMIT),
+        };
+        let q = self.fresh("query");
+        let count = params.0.len();
+        let values = if count == 0 {
+            "NULL".to_string()
+        } else {
+            format!("(const char*[]){{{}}}", params.0.join(", "))
+        };
+        self.pending.push_str(&format!("  static _Thread_local sqlite3_stmt *st_{q};\n  AeQuery {q}=ae_db_query(&st_{q}, {}, {write}, {count}, {values});\n",c_escape(&sql)));
+        let dest = self.fresh("rows");
+        let read = format!("ae_db_read_M_{name}(__a, &{q})");
+        let finish = format!("ae_db_finish(&{q})");
+        let code = match &ret {
+            CTy::Model(_) => format!("{finish};"),
+            CTy::Bool if write => format!("bool {dest} = {finish};"),
+            CTy::Bool => format!("bool {dest} = ae_db_next(&{q}); {finish};"),
+            CTy::Int => format!("int64_t {dest} = ae_db_next(&{q}) ? ae_db_int(&{q}, 0) : 0; {finish};"),
+            CTy::Option(_) => format!(
+                "{} {dest} = {{0}};\n  if (ae_db_next(&{q})) {{ {dest}.some = true; {dest}.val = {read}; }}\n  {finish};",
+                ret.c_type()
+            ),
+            CTy::ListModel(_) => format!(
+                "{} {dest} = {{0}};\n  while (ae_db_next(&{q})) {{ AE_PUSH(__a, {dest}, {read}); }}\n  {finish};",
+                ret.c_type()
+            ),
+            _ => return Err(C_LIMIT),
+        };
+        self.pending.push_str(&format!("  {code}\n"));
+        Ok((record.unwrap_or(dest), ret))
+    }
+
+    fn block(&mut self, block: &Block, tail: bool) -> Result<String, &'static str> {
+        let saved = self.locals.clone();
+        let outer = std::mem::take(&mut self.pending);
+        self.statements(&block.stmts, tail)?;
+        self.locals = saved;
+        Ok(std::mem::replace(&mut self.pending, outer))
+    }
+
+    fn statement_expr(&mut self, e: &Expr, tail: bool) -> Result<(), &'static str> {
+        match &e.kind {
             ExprKind::If {
                 cond,
                 then_block,
                 else_block,
             } => {
                 let (c, _) = self.expr(cond)?;
-                let tb = self.block(then_block, is_tail)?;
+                let tb = self.block(then_block, tail)?;
+                self.pending
+                    .push_str(&format!("  if ((bool)({c})) {{\n{tb}  }}"));
                 if let Some(eb) = else_block {
-                    let ebs = self.block(eb, is_tail)?;
-                    Ok(format!("  if ({c}) {{\n{tb}  }} else {{\n{ebs}  }}\n"))
-                } else {
-                    Ok(format!("  if ({c}) {{\n{tb}  }}\n"))
+                    let body = self.block(eb, tail)?;
+                    self.pending.push_str(&format!(" else {{\n{body}  }}"));
                 }
+                self.pending.push('\n');
+            }
+            ExprKind::Block(b) => {
+                let body = self.block(b, tail)?;
+                self.pending.push_str(&format!("  {{\n{body}  }}\n"));
+            }
+            ExprKind::Match { subject, arms } => {
+                self.emit_match(subject, arms, None, tail)?;
             }
             _ => {
-                let (val, ty) = self.expr(body)?;
-                if is_tail && ty != CTy::Void {
-                    Ok(format!("  return {val};\n"))
+                let (val, ty) = self.expr(e)?;
+                if tail && ty != CTy::Void {
+                    self.pending.push_str(&format!("  return {val};\n"));
                 } else {
-                    Ok(format!("  {val};\n"))
+                    self.pending.push_str(&format!("  (void)({val});\n"));
                 }
             }
         }
+        Ok(())
     }
 
-    fn emit_match_stmt(
-        &mut self,
-        subject: &Expr,
-        arms: &[crate::ast::MatchArm],
-        is_tail: bool,
-    ) -> Result<String, &'static str> {
-        let (subj_val, subj_ty) = self.expr(subject)?;
-        let svar = self.fresh("__m");
-        let mut out = format!("  {} {svar} = {subj_val};\n", subj_ty.c_type());
-        match subj_ty {
-            CTy::Option(inner) => {
-                let mut some_arm: Option<(&Option<String>, &Expr)> = None;
-                let mut none_arm: Option<&Expr> = None;
-                for arm in arms {
-                    match &arm.pattern {
-                        Pattern::Variant { tag, binding, .. } if tag == "Some" || tag == "some" => {
-                            some_arm = Some((binding, &arm.body));
-                        }
-                        Pattern::None(_) => {
-                            none_arm = Some(&arm.body);
-                        }
-                        Pattern::Variant { tag, .. } if tag == "None" || tag == "none" => {
-                            none_arm = Some(&arm.body);
-                        }
-                        Pattern::Wildcard(_) => {
-                            if none_arm.is_none() {
-                                none_arm = Some(&arm.body);
-                            }
-                        }
-                        _ => return Err(C_LIMIT),
-                    }
-                }
-                out.push_str(&format!("  if ({svar}.some) {{\n"));
-                if let Some((binding, body)) = some_arm {
-                    let saved = self.locals.clone();
-                    if let Some(bname) = binding {
-                        let bvar = self.alloc(bname, (*inner).clone());
-                        out.push_str(&format!("    {} {bvar} = {svar}.val;\n", inner.c_type()));
-                    }
-                    out.push_str(&self.emit_arm_body(body, is_tail)?);
-                    self.locals = saved;
-                }
-                out.push_str("  } else {\n");
-                if let Some(body) = none_arm {
-                    let saved = self.locals.clone();
-                    out.push_str(&self.emit_arm_body(body, is_tail)?);
-                    self.locals = saved;
-                }
-                out.push_str("  }\n");
-                Ok(out)
-            }
-            CTy::Result(inner) => {
-                let mut ok_arm: Option<(&Option<String>, &Expr)> = None;
-                let mut err_arm: Option<(&Option<String>, &Expr)> = None;
-                for arm in arms {
-                    match &arm.pattern {
-                        Pattern::Variant { tag, binding, .. } if tag == "Ok" || tag == "ok" => {
-                            ok_arm = Some((binding, &arm.body));
-                        }
-                        Pattern::Variant { tag, binding, .. } if tag == "Err" || tag == "err" => {
-                            err_arm = Some((binding, &arm.body));
-                        }
-                        Pattern::Wildcard(_) => {
-                            if err_arm.is_none() {
-                                err_arm = Some((&None, &arm.body));
-                            }
-                        }
-                        _ => return Err(C_LIMIT),
-                    }
-                }
-                out.push_str(&format!("  if ({svar}.ok) {{\n"));
-                if let Some((binding, body)) = ok_arm {
-                    let saved = self.locals.clone();
-                    if let Some(bname) = binding {
-                        let bvar = self.alloc(bname, (*inner).clone());
-                        out.push_str(&format!("    {} {bvar} = {svar}.val;\n", inner.c_type()));
-                    }
-                    out.push_str(&self.emit_arm_body(body, is_tail)?);
-                    self.locals = saved;
-                }
-                out.push_str("  } else {\n");
-                if let Some((binding, body)) = err_arm {
-                    let saved = self.locals.clone();
-                    if let Some(bname) = binding {
-                        let bvar = self.alloc(bname, CTy::Str);
-                        out.push_str(&format!(
-                            "    const char* {bvar} = {svar}.err ? {svar}.err : \"\";\n"
-                        ));
-                    }
-                    out.push_str(&self.emit_arm_body(body, is_tail)?);
-                    self.locals = saved;
-                }
-                out.push_str("  }\n");
-                Ok(out)
-            }
-            _ => Err(C_LIMIT),
-        }
-    }
-
-    fn emit_db_where(
-        &mut self,
-        model_name: &str,
-        filter_args: &[CallArg],
-        first_only: bool,
-    ) -> Result<(String, CTy), &'static str> {
-        let m = self.models.get(model_name).ok_or(C_LIMIT)?;
-        let mut col_map: HashMap<&str, CTy> = HashMap::new();
-        let mut select_cols = Vec::new();
-        for f in &m.fields {
-            let ft = map_c_ty(&f.ty, self.models)?;
-            if !matches!(ft, CTy::Int | CTy::Float | CTy::Bool | CTy::Str) {
-                return Err(C_LIMIT);
-            }
-            col_map.insert(f.name.as_str(), ft);
-            select_cols.push(format!("\\\"{}\\\"", f.name));
-        }
-
-        let mut clauses: Vec<String> = Vec::new();
-        let mut binds: Vec<(CTy, String)> = Vec::new();
-        let mut order_sql = "ORDER BY \\\"_seq\\\" ASC".to_string();
-        let mut limit_expr: Option<String> = None;
-        let mut offset_expr: Option<String> = None;
-
-        for arg in filter_args {
-            let key = arg.name.as_deref().ok_or(C_LIMIT)?;
-            if key == "order_by" {
-                let ExprKind::Str(spec) = &arg.value.kind else {
-                    return Err(C_LIMIT);
-                };
-                let (col, dir) = if let Some(rest) = spec.strip_prefix('-') {
-                    (rest, "DESC")
-                } else {
-                    (spec.as_str(), "ASC")
-                };
-                if !col_map.contains_key(col) {
-                    return Err(C_LIMIT);
-                }
-                order_sql = format!("ORDER BY \\\"{col}\\\" {dir}, \\\"_seq\\\" ASC");
-                continue;
-            }
-            if key == "limit" {
-                let (v, _) = self.expr(&arg.value)?;
-                limit_expr = Some(v);
-                continue;
-            }
-            if key == "offset" {
-                let (v, _) = self.expr(&arg.value)?;
-                offset_expr = Some(v);
-                continue;
-            }
-            let (col, op) = if let Some(c) = key.strip_suffix("_contains") {
-                (c, "contains")
-            } else if let Some(c) = key.strip_suffix("_gte") {
-                (c, ">=")
-            } else if let Some(c) = key.strip_suffix("_lte") {
-                (c, "<=")
-            } else if let Some(c) = key.strip_suffix("_gt") {
-                (c, ">")
-            } else if let Some(c) = key.strip_suffix("_lt") {
-                (c, "<")
-            } else if let Some(c) = key.strip_suffix("_ne") {
-                (c, "!=")
-            } else {
-                (key, "=")
-            };
-            let cty = col_map.get(col).ok_or(C_LIMIT)?.clone();
-            let (val_c, _) = self.expr(&arg.value)?;
-            if op == "contains" {
-                clauses.push(format!("LOWER(\\\"{col}\\\") LIKE '%' || LOWER(?) || '%'"));
-                binds.push((CTy::Str, val_c));
-            } else {
-                clauses.push(format!("\\\"{col}\\\" {op} ?"));
-                binds.push((cty, val_c));
-            }
-        }
-
-        let mut sql = format!(
-            "SELECT {} FROM \\\"{model_name}\\\"",
-            select_cols.join(", ")
-        );
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
-        }
-        sql.push(' ');
-        sql.push_str(&order_sql);
-        if first_only {
-            sql.push_str(" LIMIT 1");
-        } else {
-            if let Some(lim) = limit_expr {
-                sql.push_str(" LIMIT ?");
-                binds.push((CTy::Int, lim));
-            } else if offset_expr.is_some() {
-                sql.push_str(" LIMIT -1");
-            }
-            if let Some(off) = offset_expr {
-                sql.push_str(" OFFSET ?");
-                binds.push((CTy::Int, off));
-            }
-        }
-
-        let qid = *self.helper_id;
-        *self.helper_id += 1;
-        let fn_name = format!("ae_db_q{qid}");
-        let mut params = vec!["AeArena *__a".to_string()];
-        let mut call_args = vec!["__a".to_string()];
-        let mut bind_stmts = String::new();
-        for (i, (bty, expr_c)) in binds.into_iter().enumerate() {
-            let p = format!("b{i}");
-            let idx = i + 1;
-            params.push(format!("{} {p}", bty.c_type()));
-            call_args.push(expr_c);
-            match bty {
-                CTy::Int => bind_stmts.push_str(&format!("      ae_sqlite.bind_int64(st, {idx}, {p});\n")),
-                CTy::Float => bind_stmts.push_str(&format!("      ae_sqlite.bind_double(st, {idx}, {p});\n")),
-                CTy::Bool => bind_stmts.push_str(&format!("      ae_sqlite.bind_int64(st, {idx}, {p} ? 1 : 0);\n")),
-                CTy::Str => bind_stmts.push_str(&format!(
-                    "      ae_sqlite.bind_text(st, {idx}, {p} ? {p} : \"\", -1, AE_SQLITE_TRANSIENT);\n"
-                )),
-                _ => return Err(C_LIMIT),
-            }
-        }
-
-        if first_only {
-            self.helpers.push_str(&format!(
-                "static AeOpt_M_{model_name} {fn_name}({}) {{\n  AeOpt_M_{model_name} out; memset(&out, 0, sizeof(out));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"{sql}\", -1, &st, NULL) == 0 && st) {{\n{bind_stmts}      if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{model_name}(__a, st); }}\n      ae_sqlite.finalize(st);\n    }}\n    return out;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"{sql}\", -1, &st, NULL) == 0 && st) {{\n{bind_stmts}    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{model_name}(__a, st); }}\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n",
-                params.join(", ")
-            ));
-            Ok((
-                format!("{fn_name}({})", call_args.join(", ")),
-                CTy::Option(Box::new(CTy::Model(model_name.to_string()))),
-            ))
-        } else {
-            self.helpers.push_str(&format!(
-                "static AeListM_{model_name} {fn_name}({}) {{\n  size_t cap = 16, len = 0;\n  M_{model_name} *tmp = (M_{model_name}*)malloc(cap * sizeof(M_{model_name}));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"{sql}\", -1, &st, NULL) == 0 && st) {{\n{bind_stmts}      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{model_name}*)realloc(tmp, cap * sizeof(M_{model_name})); }}\n        tmp[len++] = ae_db_read_M_{model_name}(__a, st);\n      }}\n      ae_sqlite.finalize(st);\n    }}\n  }} else {{\n    pthread_mutex_lock(&ae_db_mu);\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(ae_db, \"{sql}\", -1, &st, NULL) == 0 && st) {{\n{bind_stmts}      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{model_name}*)realloc(tmp, cap * sizeof(M_{model_name})); }}\n        tmp[len++] = ae_db_read_M_{model_name}(__a, st);\n      }}\n      ae_sqlite.finalize(st);\n    }}\n    pthread_mutex_unlock(&ae_db_mu);\n  }}\n  M_{model_name} *arr = len ? (M_{model_name}*)ae_arena_alloc(__a, len * sizeof(M_{model_name})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{model_name}));\n  free(tmp);\n  return (AeListM_{model_name}){{ arr, len, len }};\n}}\n",
-                params.join(", ")
-            ));
-            Ok((
-                format!("{fn_name}({})", call_args.join(", ")),
-                CTy::ListModel(model_name.to_string()),
-            ))
-        }
-    }
-
-    fn block(&mut self, block: &Block, ret_tail: bool) -> Result<String, &'static str> {
-        let saved = self.locals.clone();
-        let mut out = String::new();
-        for (pos, stmt) in block.stmts.iter().enumerate() {
-            let is_tail = ret_tail && pos + 1 == block.stmts.len();
+    fn statements(&mut self, stmts: &[Stmt], ret_tail: bool) -> Result<(), &'static str> {
+        for (pos, stmt) in stmts.iter().enumerate() {
+            let is_tail = ret_tail && pos + 1 == stmts.len();
             match stmt {
                 Stmt::Let {
                     name,
@@ -1969,88 +2174,158 @@ impl<'a> CScope<'a> {
                     value,
                     ..
                 } => {
-                    let (val, mut ty) = self.expr(value)?;
-                    if let Some(t) = ann {
-                        ty = map_c_ty(t, self.models)?;
+                    let (val, ty) = if let Some(t) = ann {
+                        let ty = map_c_ty(t, self.models)?;
+                        (self.typed_expr(value, ty.clone())?, ty)
+                    } else {
+                        self.expr(value)?
+                    };
+                    if ty == CTy::Void {
+                        self.pending.push_str(&format!("  {val};\n"));
+                        continue;
                     }
                     let var = self.alloc(name, ty.clone());
-                    out.push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
+                    self.pending
+                        .push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
                 }
                 Stmt::Assign { target, value, .. } => {
                     let ExprKind::Ident(name) = &target.kind else {
                         return Err(C_LIMIT);
                     };
-                    let (var, _) = self.locals.get(name.as_str()).ok_or(C_LIMIT)?.clone();
-                    let (val, _) = self.expr(value)?;
-                    out.push_str(&format!("  {var} = {val};\n"));
+                    let (var, ty) = self.locals.get(name.as_str()).ok_or(C_LIMIT)?.clone();
+                    let val = self.typed_expr(value, ty)?;
+                    self.pending.push_str(&format!("  {var} = {val};\n"));
                 }
                 Stmt::While { cond, body, .. } => {
+                    self.pending.push_str("  for (;;) {\n");
                     let (c, _) = self.expr(cond)?;
                     let b = self.block(body, false)?;
-                    out.push_str(&format!("  while ({c}) {{\n{b}  }}\n"));
+                    self.pending
+                        .push_str(&format!("  if (!({c})) break;\n{b}  }}\n"));
                 }
                 Stmt::For {
                     var, iter, body, ..
                 } => {
-                    let ExprKind::Binary { left, op, right } = &iter.kind else {
-                        return Err(C_LIMIT);
-                    };
-                    let cmp = match op {
-                        BinaryOp::Range => "<",
-                        BinaryOp::RangeInclusive => "<=",
-                        _ => return Err(C_LIMIT),
-                    };
-                    let (l, _) = self.expr(left)?;
-                    let (r, _) = self.expr(right)?;
-                    let saved_for = self.locals.clone();
-                    let v = self.alloc(var, CTy::Int);
-                    let end_v = format!("__end_{}", self.next_id);
-                    self.next_id += 1;
+                    let saved = self.locals.clone();
+                    if let ExprKind::Binary { left, op, right } = &iter.kind {
+                        let cmp = match op {
+                            BinaryOp::Range => "<",
+                            BinaryOp::RangeInclusive => "<=",
+                            _ => return Err(C_LIMIT),
+                        };
+                        let (l, _) = self.expr(left)?;
+                        let (r, _) = self.expr(right)?;
+                        let v = self.alloc(var, CTy::Int);
+                        let end_v = self.fresh("end");
+                        self.pending.push_str(&format!("  for (int64_t {v} = ({l}), {end_v} = ({r}); {v} {cmp} {end_v}; ++{v}) {{\n"));
+                    } else {
+                        let (value, ty) = self.expr(iter)?;
+                        let xs = self.materialize(&value, &ty);
+                        let elem = ty.element()?;
+                        let v = self.alloc(var, elem.clone());
+                        let i = self.fresh("i");
+                        self.pending.push_str(&format!("  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    {} {v} = {xs}.data[{i}];\n",elem.c_type()));
+                    }
                     let b = self.block(body, false)?;
-                    self.locals = saved_for;
-                    out.push_str(&format!(
-                        "  for (int64_t {v} = ({l}), {end_v} = ({r}); {v} {cmp} {end_v}; ++{v}) {{\n{b}  }}\n"
-                    ));
+                    self.locals = saved;
+                    self.pending.push_str(&format!("{b}  }}\n"));
                 }
-                Stmt::Break(_) => out.push_str("  break;\n"),
-                Stmt::Continue(_) => out.push_str("  continue;\n"),
+                Stmt::Break(_) => self.pending.push_str("  break;\n"),
+                Stmt::Continue(_) => self.pending.push_str("  continue;\n"),
                 Stmt::Return { value: Some(v), .. } => {
-                    let (val, _) = self.expr(v)?;
-                    out.push_str(&format!("  return {val};\n"));
+                    let val = self.typed_expr(v, self.function_ret.clone())?;
+                    self.pending.push_str(&format!("  return {val};\n"));
                 }
-                Stmt::Return { value: None, .. } => out.push_str("  return;\n"),
-                Stmt::Expr(e) => match &e.kind {
-                    ExprKind::If {
-                        cond,
-                        then_block,
-                        else_block,
-                    } => {
-                        let (c, _) = self.expr(cond)?;
-                        let tb = self.block(then_block, is_tail)?;
-                        if let Some(eb) = else_block {
-                            let ebs = self.block(eb, is_tail)?;
-                            out.push_str(&format!("  if ({c}) {{\n{tb}  }} else {{\n{ebs}  }}\n"));
-                        } else {
-                            out.push_str(&format!("  if ({c}) {{\n{tb}  }}\n"));
-                        }
-                    }
-                    ExprKind::Match { subject, arms } => {
-                        out.push_str(&self.emit_match_stmt(subject, arms, is_tail)?);
-                    }
-                    _ => {
-                        let (val, ty) = self.expr(e)?;
-                        if is_tail && ty != CTy::Void {
-                            out.push_str(&format!("  return {val};\n"));
-                        } else {
-                            out.push_str(&format!("  {val};\n"));
-                        }
-                    }
-                },
+                Stmt::Return { value: None, .. } => self.pending.push_str("  return;\n"),
+                Stmt::Expr(e) => self.statement_expr(e, is_tail)?,
                 _ => return Err(C_LIMIT),
             }
         }
+        Ok(())
+    }
+
+    fn list_method(
+        &mut self,
+        obj: &str,
+        ty: CTy,
+        field: &str,
+        args: &[CallArg],
+    ) -> Result<(String, CTy), &'static str> {
+        let elem = ty.element()?;
+        if field == "push" {
+            let v = self.typed_expr(&args.first().ok_or(C_LIMIT)?.value, elem.clone())?;
+            let item = self.materialize(&v, &elem);
+            self.pending
+                .push_str(&format!("  AE_PUSH(__a, ({obj}), {item});\n"));
+            return Ok(("0".into(), CTy::Void));
+        }
+        let xs = self.materialize(obj, &ty);
+        if matches!(field, "first" | "last") {
+            let idx = if field == "first" {
+                "0".to_string()
+            } else {
+                format!("{xs}.len-1")
+            };
+            let opt = CTy::Option(Box::new(elem));
+            let ct = opt.c_type();
+            return Ok((
+                format!("({xs}.len ? ({ct}){{true,{xs}.data[{idx}]}} : ({ct}){{0}})"),
+                opt,
+            ));
+        }
+        let ExprKind::Lambda { params, body } = &args.first().ok_or(C_LIMIT)?.value.kind else {
+            return Err(C_LIMIT);
+        };
+        if params.len() != 1 {
+            return Err(C_LIMIT);
+        }
+        let i = self.fresh("i");
+        let dest = self.fresh("items");
+        let saved = self.locals.clone();
+        let el = self.alloc(&params[0], elem.clone());
+        let start = self.pending.len();
+        let (val, vt) = self.expr(body)?;
+        let setup = self.pending.split_off(start);
         self.locals = saved;
-        Ok(out)
+        let (ret, init, step) = match field {
+            "map" | "filter" => {
+                let (list, item) = if field == "filter" {
+                    (ty, format!("if ({val}) {dest}.data[{dest}.len++] = {el};"))
+                } else {
+                    let list = match vt {
+                        CTy::Model(n) => CTy::ListModel(n),
+                        CTy::Enum(n) => CTy::ListEnum(n),
+                        CTy::Int => CTy::ListInt,
+                        CTy::Float => CTy::ListFloat,
+                        CTy::Str => CTy::ListStr,
+                        _ => return Err(C_LIMIT),
+                    };
+                    (list, format!("{dest}.data[{dest}.len++] = {val};"))
+                };
+                let init = format!(
+                    "{{ae_arena_alloc(__a, {xs}.len * sizeof(*{dest}.data)), 0, {xs}.len}}"
+                );
+                (list, init, item)
+            }
+            "any" | "some" => (
+                CTy::Bool,
+                "false".into(),
+                format!("if ({val}) {{ {dest}=true; break; }}"),
+            ),
+            "all" | "every" => (
+                CTy::Bool,
+                "true".into(),
+                format!("if (!({val})) {{ {dest}=false; break; }}"),
+            ),
+            "find" => (
+                CTy::Option(Box::new(elem.clone())),
+                "{0}".into(),
+                format!("if ({val}) {{ {dest}.some=true; {dest}.val={el}; break; }}"),
+            ),
+            _ => return Err(C_LIMIT),
+        };
+        self.pending.push_str(&format!("  {} {dest} = {init};\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    {} {el} = {xs}.data[{i}];\n{setup}    {step}\n  }}\n",ret.c_type(),elem.c_type()));
+        Ok((dest, ret))
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<(String, CTy), &'static str> {
@@ -2079,7 +2354,12 @@ impl<'a> CScope<'a> {
             }
             ExprKind::List(items) => {
                 if items.is_empty() {
-                    return Ok(("(AeListI64){NULL, 0, 0}".into(), CTy::ListInt));
+                    let ty = self
+                        .expected_ret
+                        .clone()
+                        .filter(|t| t.element().is_ok())
+                        .unwrap_or(CTy::ListInt);
+                    return Ok((format!("({}){{0}}", ty.c_type()), ty));
                 }
                 let mut vals = Vec::with_capacity(items.len());
                 let mut first_ty: Option<CTy> = None;
@@ -2093,6 +2373,14 @@ impl<'a> CScope<'a> {
                         first_ty = Some(t);
                     }
                     vals.push(v);
+                }
+                if let Some(CTy::Enum(m)) = first_ty {
+                    let n = vals.len();
+                    return Ok((format!("((AeListE_{m}){{ae_arena_copy(__a, (E_{m}[]){{{}}}, {n} * sizeof(E_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListEnum(m)));
+                }
+                if let Some(CTy::Model(m)) = first_ty {
+                    let n = vals.len();
+                    return Ok((format!("((AeListM_{m}){{ae_arena_copy(__a, (M_{m}[]){{{}}}, {n} * sizeof(M_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListModel(m)));
                 }
                 if is_float {
                     Ok((
@@ -2125,6 +2413,9 @@ impl<'a> CScope<'a> {
             }
             ExprKind::Field { object, field } => {
                 if let ExprKind::Ident(root) = &object.kind {
+                    if let Some(e) = self.models.enums.get(root.as_str()) {
+                        return Ok((enum_unit(e, field), CTy::Enum(root.clone())));
+                    }
                     if root == "auth" && field == "admin" {
                         return Ok((
                             "(ae_tls_user.valid && strcmp(ae_tls_user.role, \"admin\") == 0)"
@@ -2157,7 +2448,7 @@ impl<'a> CScope<'a> {
                 let (obj, ty) = self.expr(object)?;
                 match ty {
                     CTy::Model(mname) => {
-                        let m = self.models.get(mname.as_str()).ok_or(C_LIMIT)?;
+                        let m = self.models.records.get(mname.as_str()).ok_or(C_LIMIT)?;
                         let f = m.fields.iter().find(|f| f.name == *field).ok_or(C_LIMIT)?;
                         let fty = map_c_ty(&f.ty, self.models)?;
                         Ok((format!("({obj}).f_{field}"), fty))
@@ -2172,6 +2463,7 @@ impl<'a> CScope<'a> {
                     CTy::ListInt => Ok((format!("({obj}).data[{idx}]"), CTy::Int)),
                     CTy::ListFloat => Ok((format!("({obj}).data[{idx}]"), CTy::Float)),
                     CTy::ListStr => Ok((format!("({obj}).data[{idx}]"), CTy::Str)),
+                    CTy::ListEnum(n) => Ok((format!("({obj}).data[{idx}]"), CTy::Enum(n))),
                     CTy::ListModel(m) => Ok((format!("({obj}).data[{idx}]"), CTy::Model(m))),
                     _ => Err(C_LIMIT),
                 }
@@ -2185,7 +2477,28 @@ impl<'a> CScope<'a> {
             }
             ExprKind::Binary { left, op, right } => {
                 let (l, lt) = self.expr(left)?;
+                let start = self.pending.len();
                 let (r, rt) = self.expr(right)?;
+                if matches!(op, BinaryOp::And | BinaryOp::Or) && self.pending.len() != start {
+                    let rhs = self.pending.split_off(start);
+                    let temp = self.materialize(&l, &CTy::Bool);
+                    let invert = if *op == BinaryOp::Or { "!" } else { "" };
+                    self.pending.push_str(&format!(
+                        "  if ({invert}{temp}) {{\n{rhs}  {temp} = {r};\n  }}\n"
+                    ));
+                    return Ok((temp, CTy::Bool));
+                }
+                if let CTy::Enum(n) = &lt {
+                    if has_payload(self.models.enums[n.as_str()])
+                        && matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                    {
+                        let cmp = if *op == BinaryOp::Eq { "==" } else { "!=" };
+                        return Ok((
+                            format!("(strcmp(ae_db_E_{n}(__a,{l}), ae_db_E_{n}(__a,{r})) {cmp} 0)"),
+                            CTy::Bool,
+                        ));
+                    }
+                }
                 let res_num = if lt == CTy::Float || rt == CTy::Float {
                     CTy::Float
                 } else {
@@ -2231,23 +2544,46 @@ impl<'a> CScope<'a> {
                     BinaryOp::Range | BinaryOp::RangeInclusive => Err(C_LIMIT),
                 }
             }
+            ExprKind::Try(e) => {
+                let (v, t) = self.expr(e)?;
+                let name = self.materialize(&v, &t);
+                let ret = self.function_ret.c_type();
+                let inner = match (t, &self.function_ret) {
+                    (CTy::Result(inner), CTy::Result(_)) => {
+                        self.pending.push_str(&format!(
+                            "  if (!{name}.ok) return ({ret}){{.err={name}.err}};\n"
+                        ));
+                        inner
+                    }
+                    (CTy::Option(inner), CTy::Option(_)) => {
+                        self.pending
+                            .push_str(&format!("  if (!{name}.some) return ({ret}){{0}};\n"));
+                        inner
+                    }
+                    _ => return Err(C_LIMIT),
+                };
+                Ok((format!("{name}.val"), *inner))
+            }
+            ExprKind::Match { subject, arms } => {
+                let dest = self.fresh("match");
+                let ty = self.emit_match(subject, arms, Some(&dest), false)?;
+                Ok((dest, ty))
+            }
             ExprKind::If {
                 cond,
                 then_block,
                 else_block,
             } => {
                 let (c, _) = self.expr(cond)?;
-                let Some(eb) = else_block else {
-                    return Err(C_LIMIT);
-                };
-                if then_block.stmts.len() == 1 && eb.stmts.len() == 1 {
-                    if let (Stmt::Expr(te), Stmt::Expr(ee)) = (&then_block.stmts[0], &eb.stmts[0]) {
-                        let (tv, tt) = self.expr(te)?;
-                        let (ev, _) = self.expr(ee)?;
-                        return Ok((format!("(({c}) ? ({tv}) : ({ev}))"), tt));
-                    }
-                }
-                Err(C_LIMIT)
+                let dest = self.fresh("branch");
+                let (tb, t) = self.branch_value(then_block, &dest)?;
+                let (eb, e) = self.branch_value(else_block.as_ref().ok_or(C_LIMIT)?, &dest)?;
+                let ty = if t == CTy::Void { e } else { t };
+                self.pending.push_str(&format!(
+                    "  {} {dest};\n  if ((bool)({c})) {{\n{tb}  }} else {{\n{eb}  }}\n",
+                    ty.c_type()
+                ));
+                Ok((dest, ty))
             }
             ExprKind::Template(parts) => {
                 let mut acc = c_escape("");
@@ -2270,60 +2606,46 @@ impl<'a> CScope<'a> {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { object, field } = &callee.kind {
                     if let ExprKind::Ident(m) = &object.kind {
+                        if let Some(&e) = self.models.enums.get(m.as_str()) {
+                            if field == "parse" && args.len() == 1 {
+                                let (v, _) = self.expr(&args[0].value)?;
+                                return Ok((
+                                    format!("ae_parse_E_{m}(__a, {v})"),
+                                    CTy::Option(Box::new(CTy::Enum(m.clone()))),
+                                ));
+                            }
+                            if field == "values" && args.is_empty() {
+                                let values = e
+                                    .variants
+                                    .iter()
+                                    .filter(|v| v.payload.is_none())
+                                    .map(|v| enum_unit(e, &v.name))
+                                    .collect::<Vec<_>>();
+                                let n = values.len();
+                                return Ok((format!("((AeListE_{m}){{ae_arena_copy(__a,(E_{m}[]){{{}}},{n}*sizeof(E_{m})),{n},{n}}})",values.join(", ")),CTy::ListEnum(m.clone())));
+                            }
+                            let variant = e
+                                .variants
+                                .iter()
+                                .find(|v| v.name == *field)
+                                .ok_or(C_LIMIT)?;
+                            let payload =
+                                map_c_ty(variant.payload.as_ref().ok_or(C_LIMIT)?, self.models)?;
+                            let value = self
+                                .typed_expr(&args.first().ok_or(C_LIMIT)?.value, payload.clone())?;
+                            let tmp = self.materialize(&value, &payload);
+                            return Ok((format!("((E_{m}){{E_{m}_{field},ae_arena_copy(__a,&{tmp},sizeof({tmp}))}})"),CTy::Enum(m.clone())));
+                        }
                         if m == "db" {
                             let model_name = match args.first().map(|a| &a.value.kind) {
                                 Some(ExprKind::Str(mn) | ExprKind::Ident(mn))
-                                    if self.models.contains_key(mn.as_str()) =>
+                                    if self.models.records.contains_key(mn.as_str()) =>
                                 {
                                     mn.clone()
                                 }
                                 _ => return Err(C_LIMIT),
                             };
-                            return match field.as_str() {
-                                "save" | "insert" | "upsert" if args.len() == 2 => {
-                                    let (rec, _) = self.expr(&args[1].value)?;
-                                    Ok((
-                                        format!("ae_db_save_M_{model_name}(__a, {rec})"),
-                                        CTy::Model(model_name),
-                                    ))
-                                }
-                                "update" if args.len() == 3 => {
-                                    let (rec, _) = self.expr(&args[2].value)?;
-                                    Ok((
-                                        format!("ae_db_save_M_{model_name}(__a, {rec})"),
-                                        CTy::Model(model_name),
-                                    ))
-                                }
-                                "find" | "get" if args.len() == 2 => {
-                                    let (idv, _) = self.expr(&args[1].value)?;
-                                    Ok((
-                                        format!("ae_db_get_M_{model_name}(__a, {idv})"),
-                                        CTy::Option(Box::new(CTy::Model(model_name))),
-                                    ))
-                                }
-                                "all" if args.len() == 1 => Ok((
-                                    format!("ae_db_all_M_{model_name}(__a)"),
-                                    CTy::ListModel(model_name),
-                                )),
-                                "where" if !args.is_empty() => {
-                                    self.emit_db_where(&model_name, &args[1..], false)
-                                }
-                                "first" if !args.is_empty() => {
-                                    self.emit_db_where(&model_name, &args[1..], true)
-                                }
-                                "delete" if args.len() == 2 => {
-                                    let (idv, _) = self.expr(&args[1].value)?;
-                                    Ok((format!("ae_db_delete_M_{model_name}({idv})"), CTy::Bool))
-                                }
-                                "count" if args.len() == 1 => {
-                                    Ok((format!("ae_db_count_M_{model_name}()"), CTy::Int))
-                                }
-                                "exists" if args.len() == 2 => {
-                                    let (idv, _) = self.expr(&args[1].value)?;
-                                    Ok((format!("ae_db_exists_M_{model_name}({idv})"), CTy::Bool))
-                                }
-                                _ => Err(C_LIMIT),
-                            };
+                            return self.db_call(&model_name, field, &args[1..]);
                         }
                         if m == "auth" && field == "issue_token" {
                             let mut vals = Vec::new();
@@ -2471,42 +2793,59 @@ impl<'a> CScope<'a> {
                         }
                     }
                     let (obj, ty) = self.expr(object)?;
-                    // Simple non-capturing `list.map((row) => fn(row))` on List<Model>
-                    if field == "map" && args.len() == 1 {
-                        if let (CTy::ListModel(in_m), ExprKind::Lambda { params, body }) =
-                            (&ty, &args[0].value.kind)
-                        {
-                            if params.len() == 1 {
-                                let saved = self.locals.clone();
-                                self.locals.clear();
-                                self.locals.insert(
-                                    params[0].clone(),
-                                    ("__el".to_string(), CTy::Model(in_m.clone())),
-                                );
-                                let body_res = self.expr(body);
-                                self.locals = saved;
-                                if let Ok((body_c, CTy::Model(out_m))) = body_res {
-                                    let hid = *self.helper_id;
-                                    *self.helper_id += 1;
-                                    let fname = format!("ae_map_{hid}");
-                                    self.helpers.push_str(&format!(
-                                        "static AeListM_{out_m} {fname}(AeArena *__a, AeListM_{in_m} xs) {{\n  M_{out_m} *out = xs.len ? (M_{out_m}*)ae_arena_alloc(__a, xs.len * sizeof(M_{out_m})) : NULL;\n  for (size_t i = 0; i < xs.len; ++i) {{ M_{in_m} __el = xs.data[i]; out[i] = {body_c}; }}\n  return (AeListM_{out_m}){{ out, xs.len, xs.len }};\n}}\n"
-                                    ));
-                                    return Ok((
-                                        format!("{fname}(__a, {obj})"),
-                                        CTy::ListModel(out_m),
-                                    ));
-                                }
+                    if field == "to_string" && args.is_empty() {
+                        return Ok((c_to_str(&obj, &ty), CTy::Str));
+                    }
+                    if let CTy::Model(m) = &ty {
+                        if field == "with" {
+                            let copy = self.materialize(&obj, &ty);
+                            for arg in args {
+                                let key = arg.name.as_deref().ok_or(C_LIMIT)?;
+                                let f = self.models.records[m.as_str()]
+                                    .fields
+                                    .iter()
+                                    .find(|f| f.name == key)
+                                    .ok_or(C_LIMIT)?;
+                                let value =
+                                    self.typed_expr(&arg.value, map_c_ty(&f.ty, self.models)?)?;
+                                self.pending
+                                    .push_str(&format!("  {copy}.f_{key} = {value};\n"));
                             }
+                            return Ok((copy, ty));
                         }
+                    }
+                    if ty.element().is_ok()
+                        && matches!(
+                            field.as_str(),
+                            "first"
+                                | "last"
+                                | "push"
+                                | "map"
+                                | "filter"
+                                | "any"
+                                | "all"
+                                | "every"
+                                | "some"
+                                | "find"
+                        )
+                    {
+                        return self.list_method(&obj, ty, field, args);
                     }
                     return match (ty, field.as_str()) {
                         (
-                            CTy::ListInt | CTy::ListFloat | CTy::ListStr | CTy::ListModel(_),
+                            CTy::ListInt
+                            | CTy::ListFloat
+                            | CTy::ListStr
+                            | CTy::ListEnum(_)
+                            | CTy::ListModel(_),
                             "len",
                         ) if args.is_empty() => Ok((format!("((int64_t)({obj}).len)"), CTy::Int)),
                         (
-                            CTy::ListInt | CTy::ListFloat | CTy::ListStr | CTy::ListModel(_),
+                            CTy::ListInt
+                            | CTy::ListFloat
+                            | CTy::ListStr
+                            | CTy::ListEnum(_)
+                            | CTy::ListModel(_),
                             "is_empty",
                         ) if args.is_empty() => Ok((format!("(({obj}).len == 0)"), CTy::Bool)),
                         (CTy::ListInt, "sum") if args.is_empty() => {
@@ -2517,6 +2856,17 @@ impl<'a> CScope<'a> {
                         }
                         (CTy::Str, "len") if args.is_empty() => {
                             Ok((format!("((int64_t)strlen({obj}))"), CTy::Int))
+                        }
+                        (CTy::Str, "replace" | "replaceAll") if args.len() == 2 => {
+                            let (from, _) = self.expr(&args[0].value)?;
+                            let (to, _) = self.expr(&args[1].value)?;
+                            Ok((
+                                format!("ae_str_replace(__a, {obj}, {from}, {to})"),
+                                CTy::Str,
+                            ))
+                        }
+                        (CTy::Str, "to_upper" | "toUpperCase") if args.is_empty() => {
+                            Ok((format!("ae_str_upper(__a, {obj})"), CTy::Str))
                         }
                         (CTy::Str, "trim") if args.is_empty() => {
                             Ok((format!("ae_str_trim(__a, {obj})"), CTy::Str))
@@ -2537,18 +2887,33 @@ impl<'a> CScope<'a> {
                         (CTy::Option(_), "is_none") if args.is_empty() => {
                             Ok((format!("(!({obj}).some)"), CTy::Bool))
                         }
-                        (CTy::Option(inner), "ok_or") if args.len() == 1 => {
-                            let (msg, _) = self.expr(&args[0].value)?;
-                            let suf = inner.tag_suffix()?;
-                            Ok((
-                                format!("ae_opt_to_res_{suf}({obj}, {msg})"),
-                                CTy::Result(inner),
-                            ))
+                        (CTy::Result(_), "is_ok") if args.is_empty() => {
+                            Ok((format!("({obj}).ok"), CTy::Bool))
                         }
-                        (CTy::Option(inner), "unwrap_or") if args.len() == 1 => {
-                            let (def, _) = self.expr(&args[0].value)?;
-                            let suf = inner.tag_suffix()?;
-                            Ok((format!("ae_opt_unwrap_{suf}({obj}, {def})"), *inner))
+                        (CTy::Result(_), "is_err") if args.is_empty() => {
+                            Ok((format!("!({obj}).ok"), CTy::Bool))
+                        }
+                        (CTy::Option(inner), "ok_or") if args.len() == 1 => {
+                            let opt = self.materialize(&obj, &CTy::Option(inner.clone()));
+                            let (msg, _) = self.expr(&args[0].value)?;
+                            let ret = CTy::Result(inner);
+                            Ok((format!("(({}){{.ok={opt}.some, .val={opt}.val, .err={opt}.some ? NULL : ({msg})}})",ret.c_type()),ret))
+                        }
+                        (t @ (CTy::Option(_) | CTy::Result(_)), "unwrap_or" | "unwrap") => {
+                            let tmp = self.materialize(&obj, &t);
+                            let (flag, inner) = match t {
+                                CTy::Option(inner) => ("some", inner),
+                                CTy::Result(inner) => ("ok", inner),
+                                _ => unreachable!(),
+                            };
+                            if let Some(arg) = args.first() {
+                                let def = self.typed_expr(&arg.value, *inner.clone())?;
+                                Ok((format!("({tmp}.{flag} ? {tmp}.val : ({def}))"), *inner))
+                            } else {
+                                self.pending
+                                    .push_str(&format!("  if (!{tmp}.{flag}) ae_fail(500);\n"));
+                                Ok((format!("{tmp}.val"), *inner))
+                            }
                         }
                         _ => Err(C_LIMIT),
                     };
@@ -2565,7 +2930,7 @@ impl<'a> CScope<'a> {
                     return Ok(("ae_now_ms()".into(), CTy::Int));
                 }
 
-                if let Some(m) = self.models.get(n.as_str()) {
+                if let Some(m) = self.models.records.get(n.as_str()) {
                     let mut by_name: HashMap<String, String> = HashMap::new();
                     for (pos, a) in args.iter().enumerate() {
                         let fname = a
@@ -2653,6 +3018,7 @@ impl<'a> CScope<'a> {
                         }
                         CTy::Float => Ok((format!("printf(\"%g\\n\", (double)({v}))"), CTy::Void)),
                         CTy::Bool => Ok((format!("puts(({v}) ? \"true\" : \"false\")"), CTy::Void)),
+                        CTy::Enum(n) => Ok((format!("puts(ae_str_E_{n}({v}))"), CTy::Void)),
                         CTy::Str => Ok((format!("puts({v})"), CTy::Void)),
                         _ => Err(C_LIMIT),
                     };
@@ -2660,7 +3026,11 @@ impl<'a> CScope<'a> {
                 if n == "len" && vals.len() == 1 {
                     return match vals[0].1 {
                         CTy::Str => Ok((format!("((int64_t)strlen({}))", vals[0].0), CTy::Int)),
-                        CTy::ListInt | CTy::ListFloat | CTy::ListStr | CTy::ListModel(_) => {
+                        CTy::ListInt
+                        | CTy::ListFloat
+                        | CTy::ListStr
+                        | CTy::ListEnum(_)
+                        | CTy::ListModel(_) => {
                             Ok((format!("((int64_t)({}).len)", vals[0].0), CTy::Int))
                         }
                         _ => Err(C_LIMIT),
@@ -2679,6 +3049,7 @@ impl<'a> CScope<'a> {
 
 fn c_to_str(val: &str, ty: &CTy) -> String {
     match ty {
+        CTy::Enum(n) => format!("ae_str_E_{n}({val})"),
         CTy::Str => val.to_string(),
         CTy::Int => format!("ae_i64_to_str(__a, {val})"),
         CTy::Float => format!("ae_f64_to_str(__a, {val})"),
@@ -2754,12 +3125,24 @@ const C_PRELUDE: &str = r#"/* Generated by Orkalio C11 + LLVM Full-Stack Native 
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <setjmp.h>
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+
+/* Failures from operations without a Result return type unwind only after
+   releasing driver resources. Console and startup errors terminate normally. */
+static _Thread_local jmp_buf ae_request_exit;
+static _Thread_local int ae_failure;
+static _Thread_local bool ae_in_request;
+static _Noreturn void ae_fail(int status) {
+  if (!ae_in_request) { fprintf(stderr, "Orkalio runtime error (%d)\n", status); exit(1); }
+  ae_failure = status;
+  longjmp(ae_request_exit, 1);
+}
 
 static uint64_t ae_db_write_gen = 0;
 static uint64_t ae_uid_seq = 0;
@@ -2934,28 +3317,71 @@ static inline bool ae_ct_eq(const char *a, const char *b, size_t n) {
   return diff == 0;
 }
 
+/* Never move an earlier allocation. Spill blocks belong to this request. */
+typedef struct AeSpill {
+  struct AeSpill *next;
+  size_t left;
+  unsigned char data[];
+} AeSpill;
+
 typedef struct {
   uint8_t *buf;
   size_t cap;
   size_t off;
+  AeSpill *spill;
 } AeArena;
 
 static inline void ae_arena_init(AeArena *a, size_t cap) {
   a->buf = (uint8_t*)malloc(cap);
   a->cap = a->buf ? cap : 0;
   a->off = 0;
+  a->spill = NULL;
 }
-static inline void ae_arena_reset(AeArena *a) { a->off = 0; }
-static inline void ae_arena_free(AeArena *a) { free(a->buf); a->buf = NULL; a->cap = a->off = 0; }
+static inline void ae_arena_reset(AeArena *a) {
+  while (a->spill) {
+    AeSpill *block = a->spill;
+    a->spill = block->next;
+    free(block);
+  }
+  a->off = 0;
+}
+static inline void ae_arena_free(AeArena *a) { ae_arena_reset(a); free(a->buf); }
 static inline void *ae_arena_alloc(AeArena *a, size_t n) {
-  size_t aligned = (n + 7u) & ~7u;
-  if (a->off + aligned <= a->cap) {
+  if (n > SIZE_MAX - 7 - sizeof(AeSpill)) abort();
+  size_t aligned = (n + 7) & ~(size_t)7;
+  if (aligned <= a->cap - a->off && a->buf) {
     void *p = a->buf + a->off;
     a->off += aligned;
     return p;
   }
-  return malloc(n ? n : 1);
+  if (!a->spill || aligned > a->spill->left) {
+    size_t size = aligned < 16384 ? 16384 : aligned;
+    AeSpill *block = malloc(sizeof(*block) + size);
+    if (!block) abort();
+    block->next = a->spill;
+    block->left = size;
+    a->spill = block;
+  }
+  a->spill->left -= aligned;
+  return a->spill->data + a->spill->left;
 }
+static inline void *ae_arena_copy(AeArena *a, const void *src, size_t n) {
+  void *dst = ae_arena_alloc(a, n);
+  if (n) memcpy(dst, src, n);
+  return dst;
+}
+static inline void *ae_grow(AeArena *a, const void *src, size_t *cap, size_t width) {
+  if (*cap > SIZE_MAX / 2 / width) abort();
+  size_t next = *cap ? *cap * 2 : 4;
+  void *dst = ae_arena_alloc(a, next * width);
+  if (*cap) memcpy(dst, src, *cap * width);
+  *cap = next;
+  return dst;
+}
+#define AE_PUSH(a, xs, item) do { \
+  if ((xs).len == (xs).cap) (xs).data = ae_grow(a, (xs).data, &(xs).cap, sizeof(*(xs).data)); \
+  (xs).data[(xs).len++] = (item); \
+} while (0)
 
 typedef struct { int64_t *data; size_t len; size_t cap; } AeListI64;
 typedef struct { double  *data; size_t len; size_t cap; } AeListF64;
@@ -2972,14 +3398,9 @@ typedef struct { bool ok; AeListI64 val; const char *err; } AeRes_ListI64;
 typedef struct { bool ok; AeListF64 val; const char *err; } AeRes_ListF64;
 typedef struct { bool ok; AeListStr val; const char *err; } AeRes_ListStr;
 
-static inline AeRes_I64  ae_opt_to_res_I64(AeOpt_I64 o, const char *e)   { return o.some ? (AeRes_I64){true, o.val, NULL}  : (AeRes_I64){false, 0, e}; }
-static inline AeRes_F64  ae_opt_to_res_F64(AeOpt_F64 o, const char *e)   { return o.some ? (AeRes_F64){true, o.val, NULL}  : (AeRes_F64){false, 0.0, e}; }
-static inline AeRes_Bool ae_opt_to_res_Bool(AeOpt_Bool o, const char *e) { return o.some ? (AeRes_Bool){true, o.val, NULL} : (AeRes_Bool){false, false, e}; }
-static inline AeRes_Str  ae_opt_to_res_Str(AeOpt_Str o, const char *e)   { return o.some ? (AeRes_Str){true, o.val, NULL}  : (AeRes_Str){false, "", e}; }
-static inline int64_t     ae_opt_unwrap_I64(AeOpt_I64 o, int64_t d)       { return o.some ? o.val : d; }
-static inline double      ae_opt_unwrap_F64(AeOpt_F64 o, double d)        { return o.some ? o.val : d; }
-static inline bool        ae_opt_unwrap_Bool(AeOpt_Bool o, bool d)        { return o.some ? o.val : d; }
-static inline const char *ae_opt_unwrap_Str(AeOpt_Str o, const char *d)   { return o.some ? o.val : d; }
+typedef struct { bool some; AeListI64 val; } AeOpt_ListI64;
+typedef struct { bool some; AeListF64 val; } AeOpt_ListF64;
+typedef struct { bool some; AeListStr val; } AeOpt_ListStr;
 
 static inline const char *ae_arena_strdup(AeArena *a, const char *s) {
   if (!s) return "";
@@ -3007,16 +3428,18 @@ typedef struct {
   const char *raw_hdrs;
   size_t raw_hdrs_len;
   uint32_t peer_ip;
-  AeKv ctx[16];
-  int ctx_len;
-  AeKv res_hdrs[16];
-  int res_hdrs_len;
-  const char *cookies[8];
-  int cookies_len;
+  AeKv *ctx;
+  size_t ctx_len, ctx_cap;
+  bool private_response;
+  AeKv *res_hdrs;
+  size_t res_hdrs_len, res_hdrs_cap;
+  const char **cookies;
+  size_t cookies_len, cookies_cap;
 } AeHttpCtx;
 static _Thread_local AeHttpCtx ae_tls_http;
 
 static inline AeOpt_Str ae_http_header(AeArena *a, const char *name) {
+  ae_tls_http.private_response = true;
   if (!name || !*name || !ae_tls_http.raw_hdrs || ae_tls_http.raw_hdrs_len == 0) {
     return (AeOpt_Str){ false, "" };
   }
@@ -3073,8 +3496,9 @@ static inline AeOpt_Str ae_http_cookie(AeArena *a, const char *name) {
 }
 
 static inline AeOpt_Str ae_http_ctx(const char *key) {
+  ae_tls_http.private_response = true;
   if (!key) return (AeOpt_Str){ false, "" };
-  for (int i = 0; i < ae_tls_http.ctx_len; ++i) {
+  for (size_t i = 0; i < ae_tls_http.ctx_len; ++i) {
     if (strcmp(ae_tls_http.ctx[i].k, key) == 0) {
       return (AeOpt_Str){ true, ae_tls_http.ctx[i].v };
     }
@@ -3085,17 +3509,15 @@ static inline AeOpt_Str ae_http_ctx(const char *key) {
 static inline void ae_http_set_ctx(AeArena *a, const char *key, const char *val) {
   if (!key) return;
   const char *dv = ae_arena_strdup(a, val ? val : "");
-  for (int i = 0; i < ae_tls_http.ctx_len; ++i) {
+  for (size_t i = 0; i < ae_tls_http.ctx_len; ++i) {
     if (strcmp(ae_tls_http.ctx[i].k, key) == 0) {
       ae_tls_http.ctx[i].v = dv;
       return;
     }
   }
-  if (ae_tls_http.ctx_len < 16) {
-    ae_tls_http.ctx[ae_tls_http.ctx_len].k = ae_arena_strdup(a, key);
-    ae_tls_http.ctx[ae_tls_http.ctx_len].v = dv;
-    ae_tls_http.ctx_len++;
-  }
+  if (ae_tls_http.ctx_len == ae_tls_http.ctx_cap)
+    ae_tls_http.ctx = ae_grow(a, ae_tls_http.ctx, &ae_tls_http.ctx_cap, sizeof(*ae_tls_http.ctx));
+  ae_tls_http.ctx[ae_tls_http.ctx_len++] = (AeKv){ ae_arena_strdup(a, key), dv };
 }
 
 static inline const char *ae_http_clean_hdr(AeArena *a, const char *s) {
@@ -3111,25 +3533,27 @@ static inline const char *ae_http_clean_hdr(AeArena *a, const char *s) {
 }
 
 static inline void ae_http_set_response_header(AeArena *a, const char *name, const char *val) {
+  ae_tls_http.private_response = true;
   if (!name || !*name) return;
   const char *ck = ae_http_clean_hdr(a, name);
   const char *cv = ae_http_clean_hdr(a, val ? val : "");
   size_t klen = strlen(ck);
-  for (int i = 0; i < ae_tls_http.res_hdrs_len; ++i) {
+  for (size_t i = 0; i < ae_tls_http.res_hdrs_len; ++i) {
     if (strlen(ae_tls_http.res_hdrs[i].k) == klen && ae_strncaseeq(ae_tls_http.res_hdrs[i].k, ck, klen)) {
       ae_tls_http.res_hdrs[i].v = cv;
       return;
     }
   }
-  if (ae_tls_http.res_hdrs_len < 16) {
-    ae_tls_http.res_hdrs[ae_tls_http.res_hdrs_len].k = ck;
-    ae_tls_http.res_hdrs[ae_tls_http.res_hdrs_len].v = cv;
-    ae_tls_http.res_hdrs_len++;
-  }
+  if (ae_tls_http.res_hdrs_len == ae_tls_http.res_hdrs_cap)
+    ae_tls_http.res_hdrs = ae_grow(a, ae_tls_http.res_hdrs, &ae_tls_http.res_hdrs_cap, sizeof(*ae_tls_http.res_hdrs));
+  ae_tls_http.res_hdrs[ae_tls_http.res_hdrs_len++] = (AeKv){ ck, cv };
 }
 
 static inline void ae_http_set_cookie(AeArena *a, const char *name, const char *val, const char *opts) {
-  if (!name || !*name || ae_tls_http.cookies_len >= 8) return;
+  ae_tls_http.private_response = true;
+  if (!name || !*name) return;
+  if (ae_tls_http.cookies_len == ae_tls_http.cookies_cap)
+    ae_tls_http.cookies = ae_grow(a, ae_tls_http.cookies, &ae_tls_http.cookies_cap, sizeof(*ae_tls_http.cookies));
   const char *cn = ae_http_clean_hdr(a, name);
   const char *cv = ae_http_clean_hdr(a, val ? val : "");
   const char *co = (opts && *opts) ? ae_http_clean_hdr(a, opts) : "Path=/; HttpOnly; SameSite=Lax";
@@ -3148,6 +3572,7 @@ static inline const char *ae_http_path(void) {
 }
 
 static inline const char *ae_http_ip(AeArena *a) {
+  ae_tls_http.private_response = true;
   AeOpt_Str xff = ae_http_header(a, "x-forwarded-for");
   if (xff.some && xff.val[0]) {
     const char *comma = strchr(xff.val, ',');
@@ -3187,6 +3612,27 @@ static inline const char *ae_str_lower(AeArena *a, const char *s) {
   char *out = (char*)ae_arena_alloc(a, len + 1);
   for (size_t i = 0; i < len; ++i) out[i] = (char)tolower((unsigned char)s[i]);
   out[len] = '\0';
+  return out;
+}
+
+static inline const char *ae_str_upper(AeArena *a, const char *s) {
+  char *out = ae_arena_copy(a, s, strlen(s) + 1);
+  for (char *p = out; *p; ++p) *p = (char)toupper((unsigned char)*p);
+  return out;
+}
+static inline const char *ae_str_replace(AeArena *a, const char *s, const char *from, const char *to) {
+  size_t n = strlen(s), x = strlen(from), y = strlen(to), count = 0;
+  if (!x) return s;
+  const char *p = s;
+  while ((p = strstr(p, from))) { ++count; p += x; }
+  if (!count) return s;
+  if (y > x && count > (SIZE_MAX - n - 1) / (y - x)) abort();
+  char *out = ae_arena_alloc(a, n - count*x + count*y + 1), *dst = out;
+  while ((p = strstr(s, from))) {
+    memcpy(dst, s, (size_t)(p-s)); dst += p-s;
+    memcpy(dst, to, y); dst += y; s = p+x;
+  }
+  strcpy(dst, s);
   return out;
 }
 
@@ -3550,6 +3996,16 @@ static const char *ae_json_field(AeArena *a, const char *body, const char *key) 
   }
 }
 
+static const char *ae_option_raw(AeArena *a, const char *raw) {
+  if (!raw || !strcmp(raw, "null")) return NULL;
+  if (*raw == '{') {
+    const char *tag = ae_json_field(a, raw, "_tag");
+    if (tag && !strcmp(tag, "None")) return NULL;
+    if (tag && !strcmp(tag, "Some")) return ae_json_field(a, raw, "value");
+  }
+  return raw;
+}
+
 static const char *ae_json_array_elem(AeArena *a, const char *arr, size_t target_idx, bool *found) {
   if (found) *found = false;
   if (!arr) return NULL;
@@ -3658,8 +4114,6 @@ static struct {
   int (*finalize)(sqlite3_stmt*);
   int (*bind_null)(sqlite3_stmt*, int);
   int (*bind_text)(sqlite3_stmt*, int, const char*, int, ae_sqlite_destructor);
-  int (*bind_int64)(sqlite3_stmt*, int, int64_t);
-  int (*bind_double)(sqlite3_stmt*, int, double);
   int (*column_type)(sqlite3_stmt*, int);
   const unsigned char *(*column_text)(sqlite3_stmt*, int);
   int64_t (*column_int64)(sqlite3_stmt*, int);
@@ -3671,7 +4125,6 @@ static struct {
   PGconn *(*connectdb)(const char*);
   int (*status)(const PGconn*);
   void (*finish)(PGconn*);
-  PGresult *(*exec)(PGconn*, const char*);
   PGresult *(*exec_params)(PGconn*, const char*, int, const unsigned int*, const char *const *, const int*, const int*, int);
   int (*result_status)(const PGresult*);
   int (*ntuples)(const PGresult*);
@@ -3679,13 +4132,55 @@ static struct {
   int (*getisnull)(const PGresult*, int, int);
   char *(*cmd_tuples)(PGresult*);
   void (*clear)(PGresult*);
-  char *(*error_message)(const PGconn*);
+  char *(*result_error_field)(const PGresult*, int);
 } ae_pq;
 
 static sqlite3 *ae_db = NULL;
-static PGconn *ae_pg_conn = NULL;
+#define AE_PG_POOL_SIZE 8
+#define AE_PG_POOL_MAX 128
+static struct {
+  pthread_mutex_t mu;
+  pthread_cond_t available;
+  const char *url;
+  PGconn *idle[AE_PG_POOL_MAX];
+  size_t count;
+} ae_pg_pool = { .mu = PTHREAD_MUTEX_INITIALIZER, .available = PTHREAD_COND_INITIALIZER };
+
+/* Each idle entry is a permit. NULL entries open lazily, outside the lock.
+   A PGresult owns its data independently of the connection. */
+static PGconn *ae_pg_checkout(void) {
+  pthread_mutex_lock(&ae_pg_pool.mu);
+  while (!ae_pg_pool.count) pthread_cond_wait(&ae_pg_pool.available, &ae_pg_pool.mu);
+  PGconn *conn = ae_pg_pool.idle[--ae_pg_pool.count];
+  pthread_mutex_unlock(&ae_pg_pool.mu);
+  if (conn && ae_pq.status(conn) != 0) { ae_pq.finish(conn); conn = NULL; }
+  return conn ? conn : ae_pq.connectdb(ae_pg_pool.url);
+}
+
+static void ae_pg_checkin(PGconn *conn) {
+  if (conn && ae_pq.status(conn) != 0) { ae_pq.finish(conn); conn = NULL; }
+  pthread_mutex_lock(&ae_pg_pool.mu);
+  ae_pg_pool.idle[ae_pg_pool.count++] = conn;
+  pthread_cond_signal(&ae_pg_pool.available);
+  pthread_mutex_unlock(&ae_pg_pool.mu);
+}
+
+static PGresult *ae_pg_query(const char *sql, int n, const char *const *values, bool write) {
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    PGconn *conn = ae_pg_checkout();
+    if (!conn || ae_pq.status(conn) != 0) { ae_pg_checkin(conn); return NULL; }
+    PGresult *r = ae_pq.exec_params(conn, sql, n, NULL, values, NULL, NULL, 0);
+    bool broken = ae_pq.status(conn) != 0;
+    ae_pg_checkin(conn);
+    /* A disconnect after sending a write has an unknown outcome. Never replay it. */
+    if (!broken || write || attempt || (r && ae_pq.result_status(r) == 2)) return r;
+    if (r) ae_pq.clear(r);
+  }
+  return NULL;
+}
+
 static bool ae_db_is_pg = false;
-static pthread_mutex_t ae_db_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t ae_sqlite_mu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t ae_db_seq = 0;
 static char ae_db_path_buf[512];
 static bool ae_db_is_mem = false;
@@ -3727,7 +4222,6 @@ static bool ae_db_open_pg(const char *url) {
   AE_LOAD_SYM(h, ae_pq.connectdb, "PQconnectdb");
   AE_LOAD_SYM(h, ae_pq.status, "PQstatus");
   AE_LOAD_SYM(h, ae_pq.finish, "PQfinish");
-  AE_LOAD_SYM(h, ae_pq.exec, "PQexec");
   AE_LOAD_SYM(h, ae_pq.exec_params, "PQexecParams");
   AE_LOAD_SYM(h, ae_pq.result_status, "PQresultStatus");
   AE_LOAD_SYM(h, ae_pq.ntuples, "PQntuples");
@@ -3735,20 +4229,22 @@ static bool ae_db_open_pg(const char *url) {
   AE_LOAD_SYM(h, ae_pq.getisnull, "PQgetisnull");
   AE_LOAD_SYM(h, ae_pq.cmd_tuples, "PQcmdTuples");
   AE_LOAD_SYM(h, ae_pq.clear, "PQclear");
-  AE_LOAD_SYM(h, ae_pq.error_message, "PQerrorMessage");
-  ae_pg_conn = ae_pq.connectdb(url);
-  if (!ae_pg_conn || ae_pq.status(ae_pg_conn) != 0) {
-    fprintf(stderr, "[orkalio-native-c11] PostgreSQL connection failed: %s\n",
-      ae_pg_conn ? ae_pq.error_message(ae_pg_conn) : "out of memory");
-    if (ae_pg_conn) { ae_pq.finish(ae_pg_conn); ae_pg_conn = NULL; }
-    return false;
-  }
+  AE_LOAD_SYM(h, ae_pq.result_error_field, "PQresultErrorField");
+  const char *env = getenv("ORKALIO_PG_POOL");
+  char *end = NULL;
+  long size = env ? strtol(env, &end, 10) : 0;
+  ae_pg_pool.count = (size > 0 && size <= AE_PG_POOL_MAX && end && !*end) ? (size_t)size : AE_PG_POOL_SIZE;
+  ae_pg_pool.url = url;
+  PGconn *first = ae_pg_checkout();
+  bool ok = first && ae_pq.status(first) == 0;
+  ae_pg_checkin(first);
+  if (!ok) { fprintf(stderr, "[orkalio-native-c11] PostgreSQL connection failed\n"); return false; }
   ae_db_is_pg = true;
   return true;
 }
 
 static bool ae_db_open(void) {
-  if (ae_db || ae_pg_conn) return true;
+  if (ae_db || ae_db_is_pg) return true;
   const char *pg_url = getenv("ORKALIO_POSTGRES_URL");
   if (pg_url && *pg_url) return ae_db_open_pg(pg_url);
 
@@ -3772,8 +4268,6 @@ static bool ae_db_open(void) {
   AE_LOAD_SYM(h, ae_sqlite.finalize, "sqlite3_finalize");
   AE_LOAD_SYM(h, ae_sqlite.bind_null, "sqlite3_bind_null");
   AE_LOAD_SYM(h, ae_sqlite.bind_text, "sqlite3_bind_text");
-  AE_LOAD_SYM(h, ae_sqlite.bind_int64, "sqlite3_bind_int64");
-  AE_LOAD_SYM(h, ae_sqlite.bind_double, "sqlite3_bind_double");
   AE_LOAD_SYM(h, ae_sqlite.column_type, "sqlite3_column_type");
   AE_LOAD_SYM(h, ae_sqlite.column_text, "sqlite3_column_text");
   AE_LOAD_SYM(h, ae_sqlite.column_int64, "sqlite3_column_int64");
@@ -3796,17 +4290,112 @@ static bool ae_db_open(void) {
   return true;
 }
 
+typedef struct {
+  sqlite3_stmt *st;
+  PGresult *pg;
+  int row, rc;
+  bool write, locked;
+} AeQuery;
+
+static inline const char *ae_db_float(AeArena *a, double value) {
+  char *out = ae_arena_alloc(a, 48);
+  snprintf(out, 48, "%.17g", value);
+  return out;
+}
+
+static AeQuery ae_db_query(sqlite3_stmt **cache, const char *sql, bool write, int n, const char *const *values) {
+  AeQuery q = { .row = -1, .write = write };
+  if (ae_db_is_pg) {
+    q.pg = ae_pg_query(sql, n, values, write);
+    if (!q.pg) ae_fail(500);
+    int status = ae_pq.result_status(q.pg);
+    if (status != 1 && status != 2) {
+      const char *state = ae_pq.result_error_field(q.pg, 'C');
+      bool conflict = state && strcmp(state, "23505") == 0;
+      ae_pq.clear(q.pg);
+      ae_fail(conflict ? 409 : 500);
+    }
+    return q;
+  }
+  sqlite3 *db = write ? NULL : ae_db_reader();
+  if (!db) {
+    pthread_mutex_lock(&ae_sqlite_mu);
+    q.locked = true;
+    db = ae_db;
+  }
+  if (!*cache) q.rc = ae_sqlite.prepare_v2(db, sql, -1, cache, NULL);
+  q.st = *cache;
+  for (int i = 0; !q.rc && i < n; ++i) {
+    q.rc = values[i] ? ae_sqlite.bind_text(q.st, i+1, values[i], -1, AE_SQLITE_TRANSIENT)
+                     : ae_sqlite.bind_null(q.st, i+1);
+  }
+  return q;
+}
+
+static inline bool ae_db_next(AeQuery *q) {
+  if (q->pg) return ++q->row < ae_pq.ntuples(q->pg);
+  if (!q->rc || q->rc == 100) q->rc = ae_sqlite.step(q->st);
+  return q->rc == 100;
+}
+
+static inline bool ae_db_null(AeQuery *q, int i) {
+  return q->pg ? ae_pq.getisnull(q->pg, q->row, i) : ae_sqlite.column_type(q->st, i) == 5;
+}
+static inline const char *ae_db_text(AeQuery *q, int i) {
+  return q->pg ? ae_pq.getvalue(q->pg, q->row, i) : (const char*)ae_sqlite.column_text(q->st, i);
+}
+static inline bool ae_db_bool(AeQuery *q, int i) {
+  const char *v = ae_db_text(q, i);
+  return v && (*v == '1' || *v == 't');
+}
+static inline int64_t ae_db_int(AeQuery *q, int i) {
+  return q->pg ? strtoll(ae_db_text(q, i), NULL, 10) : ae_sqlite.column_int64(q->st, i);
+}
+static inline double ae_db_double(AeQuery *q, int i) {
+  return q->pg ? strtod(ae_db_text(q, i), NULL) : ae_sqlite.column_double(q->st, i);
+}
+static bool ae_db_finish(AeQuery *q) {
+  bool changed = false;
+  if (q->pg) {
+    changed = q->write && strtoll(ae_pq.cmd_tuples(q->pg), NULL, 10) > 0;
+    ae_pq.clear(q->pg);
+  } else {
+    /* Finish UPDATE ... RETURNING before releasing the writer lock. */
+    while (!q->rc || q->rc == 100) q->rc = ae_sqlite.step(q->st);
+    if (q->st) { ae_sqlite.reset(q->st); ae_sqlite.clear_bindings(q->st); }
+    changed = q->write && ae_sqlite.changes(ae_db) > 0;
+    if (q->locked) pthread_mutex_unlock(&ae_sqlite_mu);
+    if (q->rc != 101) ae_fail(q->rc == 19 ? 409 : 500);
+  }
+  if (changed) {
+    __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);
+  }
+  return changed;
+}
+static void ae_db_init_table(const char *create, const char *seq) {
+  sqlite3_stmt *st = NULL;
+  AeQuery q = ae_db_query(&st, create, true, 0, NULL);
+  ae_db_finish(&q);
+  if (st) { ae_sqlite.finalize(st); st = NULL; }
+  q = ae_db_query(&st, seq, false, 0, NULL);
+  if (ae_db_next(&q)) {
+    int64_t max = ae_db_int(&q, 0);
+    if (max > ae_db_seq) ae_db_seq = max;
+  }
+  ae_db_finish(&q);
+  if (st) ae_sqlite.finalize(st);
+}
+
 static inline const char *ae_db_driver_name(void) {
   return ae_db_is_pg ? "postgres-libpq" : "sqlite-wal";
 }
 
 static inline bool ae_db_ping(void) {
   if (ae_db_is_pg) {
-    pthread_mutex_lock(&ae_db_mu);
-    PGresult *r = ae_pq.exec(ae_pg_conn, "SELECT 1");
+    PGresult *r = ae_pg_query("SELECT 1", 0, NULL, false);
     bool ok = (r != NULL && (ae_pq.result_status(r) == 1 || ae_pq.result_status(r) == 2));
     if (r) ae_pq.clear(r);
-    pthread_mutex_unlock(&ae_db_mu);
     return ok;
   }
   sqlite3 *rdb = ae_db_reader();
@@ -3819,14 +4408,14 @@ static inline bool ae_db_ping(void) {
     }
     return ok;
   }
-  pthread_mutex_lock(&ae_db_mu);
+  pthread_mutex_lock(&ae_sqlite_mu);
   sqlite3_stmt *st = NULL;
   bool ok = false;
   if (ae_db && ae_sqlite.prepare_v2(ae_db, "SELECT 1", -1, &st, NULL) == 0 && st) {
     ok = (ae_sqlite.step(st) == 100);
     ae_sqlite.finalize(st);
   }
-  pthread_mutex_unlock(&ae_db_mu);
+  pthread_mutex_unlock(&ae_sqlite_mu);
   return ok;
 }
 "#;
@@ -3925,7 +4514,6 @@ __C_STATIC_BLOBS__
 
 static size_t ae_max_req_bytes = 4u * 1024u * 1024u;
 static int64_t ae_idle_timeout_ms = 30000LL;
-static uint64_t ae_req_seq = 0;
 static bool ae_log_json = false;
 static char ae_pid_prefix[32];
 static size_t ae_pid_prefix_len = 0;
@@ -4259,6 +4847,7 @@ __C_HOOK_HELPERS__
 
 static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const char *body, AeRespMeta *meta, AeStrBuf *out) {
   if (strcmp(method, "OPTIONS") == 0) return 204;
+__C_FAILURE_GUARD__
   char *q = strchr(raw_path, '?');
   const char *query = "";
   if (q) { *q = '\0'; query = q + 1; }
@@ -4457,13 +5046,13 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
   ae_sb_dur_ms(resp, meta->dur_ns);
   ae_sb_puts(resp, "\r\nAccess-Control-Expose-Headers: X-Request-Id, Server-Timing\r\n", 62);
 #if AE_HAS_HTTP_CTX
-  for (int hi = 0; hi < ae_tls_http.res_hdrs_len; ++hi) {
+  for (size_t hi = 0; hi < ae_tls_http.res_hdrs_len; ++hi) {
     ae_sb_puts(resp, ae_tls_http.res_hdrs[hi].k, strlen(ae_tls_http.res_hdrs[hi].k));
     ae_sb_puts(resp, ": ", 2);
     ae_sb_puts(resp, ae_tls_http.res_hdrs[hi].v, strlen(ae_tls_http.res_hdrs[hi].v));
     ae_sb_puts(resp, "\r\n", 2);
   }
-  for (int ci = 0; ci < ae_tls_http.cookies_len; ++ci) {
+  for (size_t ci = 0; ci < ae_tls_http.cookies_len; ++ci) {
     ae_sb_puts(resp, "Set-Cookie: ", 12);
     ae_sb_puts(resp, ae_tls_http.cookies[ci], strlen(ae_tls_http.cookies[ci]));
     ae_sb_puts(resp, "\r\n", 2);
@@ -4496,10 +5085,11 @@ typedef struct AeConn {
   bool close_after_write;
   bool write_armed;
   bool tracked;
+  bool closing;
   char *rbuf;
   size_t rlen;
   size_t rcap;
-  char rbuf_inline[8192];
+  char rbuf_inline[1536];
   char *wbuf;
   size_t wlen;
   size_t woff;
@@ -4525,6 +5115,7 @@ static inline AeConn *ae_conn_new(int fd, uint32_t peer_ip, int64_t now_ms) {
   c->close_after_write = false;
   c->write_armed = false;
   c->tracked = false;
+  c->closing = false;
   c->rbuf = c->rbuf_inline;
   c->rlen = 0;
   c->rcap = sizeof(c->rbuf_inline);
@@ -4744,23 +5335,23 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     meta.if_none_match_len = ph.inm_len;
     meta.keep_alive = keep_alive;
     meta.accept_gzip = ph.accept_gzip;
+    uint64_t rseq = __atomic_fetch_add(&ae_stat_requests, 1, __ATOMIC_RELAXED) + 1;
     if (ph.req_id_len > 0) {
       memcpy(meta.req_id, ph.req_id, ph.req_id_len);
       meta.req_id[ph.req_id_len] = '\0';
       meta.req_id_len = ph.req_id_len;
     } else {
-      uint64_t rseq = __atomic_fetch_add(&ae_req_seq, 1, __ATOMIC_RELAXED) + 1;
       meta.req_id_len = ae_fmt_req_id(meta.req_id, rseq);
     }
     struct timespec rt0, rt1;
     clock_gettime(CLOCK_MONOTONIC, &rt0);
     int status = ae_dispatch(arena, req, tstart, body, &meta, json_out);
+    ae_in_request = false;
     clock_gettime(CLOCK_MONOTONIC, &rt1);
     int64_t dsec = (int64_t)(rt1.tv_sec - rt0.tv_sec);
     int64_t dnsec = (int64_t)(rt1.tv_nsec - rt0.tv_nsec);
     int64_t total_ns = dsec * 1000000000LL + dnsec;
     meta.dur_ns = total_ns > 0 ? (uint64_t)total_ns : 0u;
-    __atomic_fetch_add(&ae_stat_requests, 1, __ATOMIC_RELAXED);
     if (status >= 400) __atomic_fetch_add(&ae_stat_errors, 1, __ATOMIC_RELAXED);
     ae_append_http_resp(resp_out, status, &meta, json_out);
     if (ae_log_json) {
@@ -4823,6 +5414,23 @@ static inline void ae_sweep_idle(AeWorker *w, int64_t now_ms) {
   }
 }
 
+/* Both pollers are level triggered. A short read needs no second syscall
+   to discover EAGAIN. Limit a constantly ready pipeline to a fair turn. */
+static inline bool ae_conn_read(AeWorker *w, AeConn *c, AeArena *arena, AeStrBuf *json, AeStrBuf *resp) {
+  for (int batch = 0; batch < 8 && !c->close_after_write; ++batch) {
+    if (c->rlen + 1 >= c->rcap && !ae_conn_grow_read(c, c->rlen + 2)) return false;
+    size_t space = c->rcap - 1 - c->rlen;
+    ssize_t n = recv(c->fd, c->rbuf + c->rlen, space, 0);
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    if (!n) { c->close_after_write = true; break; }
+    c->rlen += (size_t)n;
+    if (!ae_process_conn(w, c, arena, json, resp)) return false;
+    if ((size_t)n < space) break;
+  }
+  return !c->close_after_write || c->wlen != 0;
+}
+
+#define AE_EVENT_BATCH 256
 static void *ae_reactor_worker(void *arg) {
   AeWorker *w = (AeWorker*)arg;
   AeArena arena;
@@ -4836,65 +5444,53 @@ static void *ae_reactor_worker(void *arg) {
   int64_t last_sweep = ae_now_ms();
 
 #if defined(AE_USE_KQUEUE)
-  struct kevent events[128];
+  struct kevent events[AE_EVENT_BATCH];
+  AeConn *closed[AE_EVENT_BATCH];
   struct timespec ts;
   ts.tv_sec = (time_t)(tick_ms / 1000);
   ts.tv_nsec = (long)((tick_ms % 1000) * 1000000L);
   for (;;) {
-    int nev = kevent(w->evfd, NULL, 0, events, 128, &ts);
+    int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, &ts);
+    int nclosed = 0;
     int64_t now = ae_now_ms();
     for (int i = 0; i < nev; ++i) {
       AeConn *c = (AeConn*)events[i].udata;
-      if (!c) continue;
+      if (!c || c->closing) continue;
       c->last_active_ms = now;
-      bool dead = (events[i].flags & EV_EOF) != 0;
+      bool dead = (events[i].flags & EV_ERROR) != 0;
       if (events[i].filter == EVFILT_WRITE) {
         if (!ae_conn_flush_write(w, c)) dead = true;
         if (c->close_after_write && c->wlen == 0) dead = true;
       } else if (events[i].filter == EVFILT_READ) {
-        for (;;) {
-          if (c->rlen + 1 >= c->rcap) {
-            if (!ae_conn_grow_read(c, c->rcap * 2)) { dead = true; break; }
-          }
-          ssize_t n = recv(c->fd, c->rbuf + c->rlen, c->rcap - 1 - c->rlen, 0);
-          if (n > 0) {
-            c->rlen += (size_t)n;
-            if (!ae_process_conn(w, c, &arena, &json_out, &resp_out)) { dead = true; break; }
-            if (c->close_after_write && c->wlen == 0) { dead = true; break; }
-          } else if (n == 0) {
-            dead = true;
-            break;
-          } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            dead = true;
-            break;
-          }
-        }
+        if (!ae_conn_read(w, c, &arena, &json_out, &resp_out)) dead = true;
       }
-      if (dead) ae_conn_close(w, c);
+      /* Read and write filters can both reference this connection in one batch. */
+      if (dead) { c->closing = true; closed[nclosed++] = c; }
     }
+    for (int i = 0; i < nclosed; ++i) ae_conn_close(w, closed[i]);
     if ((now - last_sweep) >= tick_ms) {
       ae_sweep_idle(w, now);
       last_sweep = now;
     }
   }
 #elif defined(AE_USE_EPOLL)
-  struct epoll_event events[128];
+  struct epoll_event events[AE_EVENT_BATCH];
   int one = 1;
   for (;;) {
-    int nev = epoll_wait(w->evfd, events, 128, (int)tick_ms);
+    int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, (int)tick_ms);
     int64_t now = ae_now_ms();
     for (int i = 0; i < nev; ++i) {
       AeConn *c = (AeConn*)events[i].data.ptr;
       if (!c) {
         /* Per-worker SO_REUSEPORT non-blocking accept loop */
-        for (;;) {
+        for (int accepted = 0; accepted < AE_EVENT_BATCH; ++accepted) {
           struct sockaddr_in peer;
           socklen_t plen = sizeof(peer);
-          int cfd = accept(w->listen_fd, (struct sockaddr*)&peer, &plen);
-          if (cfd < 0) break;
-          int fl = fcntl(cfd, F_GETFL, 0);
-          if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+          int cfd = accept4(w->listen_fd, (struct sockaddr*)&peer, &plen, SOCK_NONBLOCK | SOCK_CLOEXEC);
+          if (cfd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            break;
+          }
           setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
           AeConn *nc = ae_conn_new(cfd, (uint32_t)peer.sin_addr.s_addr, now);
           if (!nc) { close(cfd); continue; }
@@ -4906,7 +5502,6 @@ static void *ae_reactor_worker(void *arg) {
         }
         continue;
       }
-      ae_worker_track(w, c);
       c->last_active_ms = now;
       bool dead = (events[i].events & (EPOLLERR | EPOLLHUP)) != 0;
       if (!dead && (events[i].events & EPOLLOUT)) {
@@ -4914,24 +5509,7 @@ static void *ae_reactor_worker(void *arg) {
         if (c->close_after_write && c->wlen == 0) dead = true;
       }
       if (!dead && (events[i].events & EPOLLIN)) {
-        for (;;) {
-          if (c->rlen + 1 >= c->rcap) {
-            if (!ae_conn_grow_read(c, c->rcap * 2)) { dead = true; break; }
-          }
-          ssize_t n = recv(c->fd, c->rbuf + c->rlen, c->rcap - 1 - c->rlen, 0);
-          if (n > 0) {
-            c->rlen += (size_t)n;
-            if (!ae_process_conn(w, c, &arena, &json_out, &resp_out)) { dead = true; break; }
-            if (c->close_after_write && c->wlen == 0) { dead = true; break; }
-          } else if (n == 0) {
-            dead = true;
-            break;
-          } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            dead = true;
-            break;
-          }
-        }
+        if (!ae_conn_read(w, c, &arena, &json_out, &resp_out)) dead = true;
       }
       if (dead) ae_conn_close(w, c);
     }
