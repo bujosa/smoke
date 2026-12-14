@@ -86,7 +86,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("sdk", Project, "Generate a typed client", "Genera un cliente tipado",
             &["--lang ts|python", "--out path"], "sdk --lang python --out sdk"),
         command("deploy", Project, "Generate deployment files locally", "Genera archivos de despliegue locales",
-            &["--out deploy", "--name app", "--json"], "deploy --out deploy"),
+            &["--out deploy", "--name app", "--native", "--json"], "deploy --native --out deploy"),
     ]),
     (["Packages", "Paquetes"], &[
         command("add", Package, "Add a dependency from a folder, Git or a local registry", "Agrega una dependencia desde una carpeta, Git o un registro local",

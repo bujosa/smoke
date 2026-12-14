@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use aether::bench::{format_bench_human, format_bench_json, run_benchmark};
 use aether::context::{build_context_json, build_context_markdown_for};
-use aether::deploy::{format_deploy_json, generate_deploy_bundle};
+use aether::deploy::{format_deploy_json, generate_deploy_bundle_with_options};
 use aether::dev::run_dev;
 use aether::diagnostic::diagnostics_to_json_with_map;
 use aether::fixer::apply_fixes_file;
@@ -1158,6 +1158,7 @@ fn write_new_migration(path: &std::path::Path, sql: &str) -> std::io::Result<()>
 fn cmd_deploy(args: &Args) -> i32 {
     let file_path = args.input.as_str();
     let json_mode = args.has("--json");
+    let native_c = args.has("--native");
     let out_dir = PathBuf::from(args.value("--out").unwrap_or("deploy"));
     let app_name = args.value("--name");
     let res = match analyze_file(file_path) {
@@ -1174,10 +1175,23 @@ fn cmd_deploy(args: &Args) -> i32 {
         );
         return 1;
     }
-    match generate_deploy_bundle(&res.program, &res.files, &out_dir, app_name) {
+    match generate_deploy_bundle_with_options(
+        &res.program,
+        &res.files,
+        &out_dir,
+        app_name,
+        native_c,
+    ) {
         Ok(plan) => {
             if json_mode {
                 println!("{}", format_deploy_json(&plan));
+            } else if plan.native_c {
+                println!(
+                    "Generated native single-binary deploy bundle '{}' ({} files) in '{}':\n  - Dockerfile (multi-stage Alpine native C11 binary ~10 MB + /_aether/health)\n  - docker-compose.yml + fly.toml (Fly.io) + render.yaml (Render)\n  - migrations/0001_sqlite.sql + migrations/0001_postgres.sql\n  - dist/c/main.c (self-contained full-stack native server + embedded Web SPA)",
+                    plan.app_name,
+                    plan.files_written.len(),
+                    plan.out_dir.display()
+                );
             } else {
                 println!(
                     "Generated production deploy bundle '{}' ({} files) in '{}':\n  - Dockerfile + docker-compose.yml (Bun slim + /_aether/health)\n  - fly.toml (Fly.io) + render.yaml (Render) + wrangler.toml (Cloudflare Edge)\n  - migrations/0001_sqlite.sql + migrations/0001_postgres.sql\n  - dist/ (minified Server, Web, Mobile & Edge)",

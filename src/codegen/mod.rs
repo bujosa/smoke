@@ -314,32 +314,31 @@ fn build_program_inner(
     }
     if target == BuildTarget::Auto {
         let has_views = program.items.iter().any(|i| matches!(i, Item::View(_)));
-        if !has_views {
-            if console::is_console(program) && direct_native::can_compile(program) {
-                let path = direct_native::build_bin(program, out_dir)?;
-                return Ok(vec![BuildArtifact {
-                    target: "auto:bin".into(),
-                    path,
-                }]);
-            }
-            if c_backend::can_compile(program) {
-                let paths = c_backend::build_c(program, out_dir)?;
-                return Ok(paths
-                    .into_iter()
-                    .map(|path| BuildArtifact {
-                        target: "auto:c".into(),
-                        path,
-                    })
-                    .collect());
-            }
-            let fallback = if console::is_console(program) {
-                BuildTarget::Console
-            } else {
-                BuildTarget::Server
-            };
-            return build_program_inner(program, files, fallback, out_dir, options);
+        if !has_views && console::is_console(program) && direct_native::can_compile(program) {
+            let path = direct_native::build_bin(program, out_dir)?;
+            return Ok(vec![BuildArtifact {
+                target: "auto:bin".into(),
+                path,
+            }]);
         }
-        return build_program_inner(program, files, BuildTarget::All, out_dir, options);
+        if c_backend::can_compile(program) {
+            let paths = c_backend::build_c(program, out_dir)?;
+            return Ok(paths
+                .into_iter()
+                .map(|path| BuildArtifact {
+                    target: "auto:c".into(),
+                    path,
+                })
+                .collect());
+        }
+        let fallback = if has_views {
+            BuildTarget::All
+        } else if console::is_console(program) {
+            BuildTarget::Console
+        } else {
+            BuildTarget::Server
+        };
+        return build_program_inner(program, files, fallback, out_dir, options);
     }
     if target == BuildTarget::Wasm {
         let paths = wasm::build_wasm(program, out_dir)?;

@@ -897,3 +897,272 @@ service Brain {
     assert!(a3.iter().any(|a| a.target == "server"));
     let _ = fs::remove_dir_all(&d3);
 }
+
+#[test]
+fn direct_native_bin_v2_floats_pe32_and_instant_run() {
+    let src = r#"
+fn hyp(a: Float, b: Float) -> Float {
+  return math.sqrt(a * a + b * b)
+}
+
+fn main() {
+  print(hyp(3.0, 4.0))
+  print(1.05 + 2.0)
+  print(-0.001)
+  print(-17 / 5)
+  print(-17 % 5)
+  print(1000000009 % 1000000007)
+  print(3.5 > 2.5)
+}
+"#;
+    let res = analyze("bin_v2.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    // Validate Windows PE32+ x86_64 executable container structure
+    let pe = aether::codegen::direct_native::emit_executable(
+        &res.program,
+        aether::codegen::direct_native::NativeArch::WindowsX86_64,
+    )
+    .unwrap();
+    assert_eq!(&pe[0..2], b"MZ");
+    assert_eq!(&pe[0x40..0x44], b"PE\0\0");
+    assert_eq!(u16::from_le_bytes([pe[0x44], pe[0x45]]), 0x8664); // AMD64
+    assert!(
+        pe.windows(12).any(|w| w == b"KERNEL32.dll"),
+        "PE32+ should import KERNEL32.dll"
+    );
+
+    if aether::codegen::direct_native::NativeArch::host().is_ok() {
+        let dir = temp_dir("bin-v2");
+        let bin = aether::codegen::direct_native::build_bin(&res.program, &dir).unwrap();
+        let out = Command::new(&bin).output().unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "5\n3.05\n-0.001\n-3.4\n-2\n2\ntrue\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn c_backend_fullstack_single_binary_db_where_hardening_and_native_deploy() {
+    if Command::new("clang").arg("--version").output().is_err()
+        && Command::new("cc").arg("--version").output().is_err()
+    {
+        return;
+    }
+    let src = r#"
+model Tag {
+  label: String
+}
+
+model Task {
+  id: String
+  title: String
+  score: Int
+  done: Bool = false
+}
+
+model BatchReq {
+  tag: Tag
+  scores: List<Int>
+}
+
+service Tasks {
+  fn create(title: String, score: Int) -> Result<Task, String> uses [db.write, net] {
+    let clean = title.trim()
+    if len(clean) == 0 {
+      return err("Title required")
+    }
+    let t = Task(id: uid(), title: clean, score: score, done: false)
+    db.insert("Task", t)
+    ok(t)
+  }
+
+  fn search(q: String, min_score: Int) -> List<Task> uses [db.read, net] {
+    db.where("Task", title_contains: q, score_gte: min_score, order_by: "-score", limit: 10)
+  }
+
+  @get "/api/top"
+  fn top_task() -> Option<Task> uses [db.read] {
+    db.first("Task", order_by: "-score")
+  }
+
+  @post "/api/batch"
+  fn batch(req: BatchReq) -> Int {
+    req.scores.sum() + len(req.tag.label)
+  }
+}
+
+view App {
+  state items: List<Task> = []
+  render {
+    Page(title: "Orkalio Native Fullstack") {
+      Heading("Orkalio Native")
+    }
+  }
+}
+"#;
+    let res = analyze("fullstack_native.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    // 1. Verify `deploy --native` generates tiny multi-stage Alpine C11 Dockerfile
+    let dep_dir = temp_dir("deploy-native");
+    let plan = aether::deploy::generate_deploy_bundle_with_options(
+        &res.program,
+        &res.files,
+        &dep_dir,
+        Some("tasks-app"),
+        true,
+    )
+    .unwrap();
+    assert!(plan.native_c);
+    let df = fs::read_to_string(dep_dir.join("Dockerfile")).unwrap();
+    assert!(df.contains("FROM alpine:3.21 AS builder"));
+    assert!(df.contains("gcc -std=c11 -O3"));
+    assert!(df.contains("sqlite-libs"));
+    assert!(dep_dir.join("dist/c/main.c").exists());
+    let _ = fs::remove_dir_all(&dep_dir);
+
+    // 2. Compile and run live single native full-stack binary!
+    let dir = temp_dir("c-fullstack");
+    let arts = build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::C,
+        &dir,
+        BuildOptions::default(),
+    )
+    .unwrap();
+    let bin = arts
+        .iter()
+        .find(|a| a.path.file_name().and_then(|n| n.to_str()) == Some("main"))
+        .expect("compiled C11 fullstack binary")
+        .path
+        .clone();
+    let db_file = dir.join("tasks.db");
+
+    let mut child = Command::new(&bin)
+        .env("PORT", "0")
+        .env("ORKALIO_DB_PATH", &db_file)
+        .env("ORKALIO_IDLE_TIMEOUT_MS", "250")
+        .env("ORKALIO_MAX_BODY_BYTES", "2048")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+    let port: u16 = line
+        .split("http://127.0.0.1:")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("Failed reading native port from: {line:?}"));
+
+    let probe = Command::new("python3")
+        .arg("-c")
+        .arg(format!(
+            r#"
+import json, socket, urllib.request, urllib.error, time
+
+base = "http://127.0.0.1:{port}"
+
+# 1. Health + OpenAPI + Web SPA + ETag 304
+h = json.loads(urllib.request.urlopen(base + "/_aether/health").read())
+assert h["mode"] == "fullstack" and h["db"] == "sqlite", h
+oa = json.loads(urllib.request.urlopen(base + "/_aether/openapi.json").read())
+assert oa["openapi"].startswith("3.1"), oa
+
+r_html = urllib.request.urlopen(base + "/")
+etag = r_html.headers["ETag"]
+assert "Orkalio Native Fullstack" in r_html.read().decode()
+try:
+    urllib.request.urlopen(urllib.request.Request(base + "/", headers={{"If-None-Match": etag}}))
+    raise AssertionError("expected 304")
+except urllib.error.HTTPError as e:
+    assert e.code == 304
+assert "__ae_rpc" in urllib.request.urlopen(base + "/app.js").read().decode()
+assert len(urllib.request.urlopen(base + "/styles.css").read()) > 50
+
+# 2. Typed RPC + db.where (_contains, _gte, order_by, limit) + db.first
+def rpc(m, args):
+    req = urllib.request.Request(
+        f"{{base}}/_aether/rpc/Tasks/{{m}}",
+        data=json.dumps({{"args": args}}).encode(),
+        headers={{"Content-Type": "application/json"}},
+        method="POST",
+    )
+    return json.loads(urllib.request.urlopen(req).read())
+
+c1 = rpc("create", ["Ship native binary", 95])
+c2 = rpc("create", ["Write docs", 50])
+c3 = rpc("create", ["Ship WASM playground", 80])
+assert c1["result"]["_tag"] == "Ok" and c2["result"]["_tag"] == "Ok" and c3["result"]["_tag"] == "Ok"
+
+sr = rpc("search", ["ship", 70])
+titles = [t["title"] for t in sr["result"]]
+assert titles == ["Ship native binary", "Ship WASM playground"], sr
+
+top = json.loads(urllib.request.urlopen(base + "/api/top").read())
+assert top["title"] == "Ship native binary" and top["score"] == 95, top
+
+# 3. Nested model + List<Int> JSON POST body
+req_b = urllib.request.Request(
+    base + "/api/batch",
+    data=json.dumps({{"req": {{"tag": {{"label": "fast"}}, "scores": [10, 20, 30]}}}}).encode(),
+    headers={{"Content-Type": "application/json"}},
+    method="POST",
+)
+assert json.loads(urllib.request.urlopen(req_b).read()) == 64
+
+# 4. OPTIONS CORS 204 + Connection: close + 413 Payload Too Large
+req_opt = urllib.request.Request(base + "/api/batch", method="OPTIONS")
+assert urllib.request.urlopen(req_opt).status == 204
+
+s = socket.create_connection(("127.0.0.1", {port}), timeout=2)
+s.sendall(b"GET /_aether/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+raw = b""
+while True:
+    c = s.recv(4096)
+    if not c: break
+    raw += c
+s.close()
+assert b"Connection: close\r\n" in raw
+
+s2 = socket.create_connection(("127.0.0.1", {port}), timeout=2)
+s2.sendall(b"POST /api/batch HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999\r\n\r\n")
+r413 = s2.recv(4096)
+s2.close()
+assert b"413 Payload Too Large" in r413, r413
+
+# 5. Slowloris 0-byte idle connection reaper
+slow = socket.create_connection(("127.0.0.1", {port}), timeout=2)
+slow.settimeout(2.0)
+assert slow.recv(16) == b""
+slow.close()
+
+m = json.loads(urllib.request.urlopen(base + "/_aether/metrics").read())
+assert m["idle_closed_total"] >= 1, m
+print("C_FULLSTACK_HARDENED_OK")
+"#
+        ))
+        .output()
+        .unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        probe.status.success(),
+        "C fullstack probe failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&probe.stdout),
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    assert!(String::from_utf8_lossy(&probe.stdout).contains("C_FULLSTACK_HARDENED_OK"));
+    let _ = fs::remove_dir_all(&dir);
+}

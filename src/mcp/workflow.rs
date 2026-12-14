@@ -48,8 +48,9 @@ pub(super) fn build_schema(brand: Brand, verify: bool) -> Json {
                 "target",
                 choices(
                     [
-                        "all", "web", "server", "mobile", "edge", "console", "native", "desktop",
-                        "html", "postgres", "backend", "frontend",
+                        "auto", "all", "web", "server", "mobile", "edge", "console", "bin", "c",
+                        "native", "zig", "wasm", "desktop", "html", "postgres", "backend",
+                        "frontend",
                     ]
                     .into_iter(),
                 ),

@@ -132,6 +132,16 @@ pub fn run(program: &Program) -> Result<i32, String> {
         }
         return Ok(0);
     }
+    // Ultra-fast native path: compile directly to machine code in ~1-2 ms with zero JS runtime.
+    if std::env::var_os("ORKALIO_RUN_JS").is_none() {
+        if let Ok(arch) = super::direct_native::NativeArch::host() {
+            if let Ok(bytes) = super::direct_native::emit_executable(program, arch) {
+                if let Ok(code) = run_native_bytes(&bytes, arch.exe_name()) {
+                    return Ok(code);
+                }
+            }
+        }
+    }
     let source = emit(program, true)?;
     let mut cmd = if Command::new("node")
         .arg("--version")
@@ -159,5 +169,37 @@ pub fn run(program: &Program) -> Result<i32, String> {
     if status.success() {
         sent.map_err(|e| e.to_string())?;
     }
+    Ok(status.code().unwrap_or(1))
+}
+
+fn run_native_bytes(bytes: &[u8], exe_name: &str) -> Result<i32, String> {
+    // Content-addressed cache avoids macOS amfid re-verification (~100ms) on repeated runs.
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in bytes {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ (b as u64);
+    }
+    let cache_dir = std::env::temp_dir().join("orkalio-run-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let ext = if exe_name.ends_with(".exe") {
+        ".exe"
+    } else {
+        ""
+    };
+    let path = cache_dir.join(format!("bin_{h1:016x}_{h2:016x}{ext}"));
+    if !path.exists() {
+        let tmp = cache_dir.join(format!("tmp_{}_{h1:016x}{ext}", std::process::id()));
+        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::rename(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let status = Command::new(&path).status().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }

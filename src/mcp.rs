@@ -23,7 +23,7 @@ use crate::brand::Brand;
 use crate::codegen::test_runner;
 mod workflow;
 use crate::context::build_context_json;
-use crate::deploy::{format_deploy_json, generate_deploy_bundle};
+use crate::deploy::{format_deploy_json, generate_deploy_bundle_with_options};
 use crate::diagnostic::diagnostics_to_json_with_map;
 use crate::fixer::apply_fixes_file;
 use crate::fmt::format_file;
@@ -310,11 +310,12 @@ fn tools_manifest(brand: Brand) -> Json {
         ),
         tool_schema(brand,
             "aether_deploy",
-            "Generate a complete zero-dependency production deployment bundle (Dockerfile, docker-compose.yml, fly.toml, render.yaml, wrangler.toml, SQLite+PostgreSQL migrations, and minified Server/Web/Mobile/Edge builds).",
+            "Generate a complete zero-dependency production deployment bundle (Dockerfile, docker-compose.yml, fly.toml, render.yaml, wrangler.toml, SQLite+PostgreSQL migrations, and minified builds). Set native=true for a ~10 MB single-binary Alpine C11 container.",
             vec![
-                ("file", str_prop("Path to the entry .ae file")),
+                ("file", str_prop("Path to the entry .oki/.ae file")),
                 ("out", str_prop("Output directory (default: 'deploy')")),
                 ("name", str_prop("Optional application slug override")),
+                ("native", bool_prop("Build a ~10 MB single-binary Alpine native C11 container instead of Bun/JS (default false)")),
             ],
             vec!["file"],
         ),
@@ -575,7 +576,14 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>, brand: Brand) -> Result<Str
                     file
                 ));
             }
-            let plan = generate_deploy_bundle(&res.program, &res.files, &out, app_name)?;
+            let native_c = workflow::flag(args, "native")?;
+            let plan = generate_deploy_bundle_with_options(
+                &res.program,
+                &res.files,
+                &out,
+                app_name,
+                native_c,
+            )?;
             Ok(format_deploy_json(&plan))
         }
         "aether_sdk" => {

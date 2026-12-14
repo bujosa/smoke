@@ -115,4 +115,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --test native_console
+      - run: |
+          cargo test --test native_console
+          cargo test --test high_perf_backends_tests direct_native_bin

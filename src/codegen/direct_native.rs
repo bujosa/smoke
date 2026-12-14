@@ -6,10 +6,14 @@
 //!   `LC_CODE_SIGNATURE` (`CS_ADHOC | CS_LINKER_SIGNED`).
 //! - Linux x86_64 (`x86_64-unknown-linux-gnu`): Static x86_64 ELF64 executable using raw Linux syscalls.
 //! - Linux ARM64 (`aarch64-unknown-linux-gnu`): Static ARM64 ELF64 executable using raw Linux syscalls.
+//! - Windows x86_64 (`x86_64-pc-windows-msvc`/`gnu`): Minimal PE32+ `.exe` importing only
+//!   `KERNEL32.dll` (`GetStdHandle`, `WriteFile`, `ExitProcess`).
 //!
-//! Supports pure console/compute programs with `Int`, `Bool`, `String`, top-level `let` constants,
-//! recursion, multi-function calls (up to 6 args), `let`/`let mut` (register-allocated in callee-saved
-//! hardware registers), arithmetic (`+ - * / %`), comparisons, short-circuit `&&`/`||`, `if`/`else`,
+//! Supports pure console/compute programs with `Int`, `Float`, `Bool`, `String` literals,
+//! top-level `let` constants, recursion, multi-function calls (up to 6 args), `let`/`let mut`
+//! (register-allocated in callee-saved hardware registers), arithmetic (`+ - * / %`) with
+//! constant-divisor magic-number strength reduction, FP math (`float()`, `int()`, `math.sqrt()`,
+//! `math.abs()`), comparisons with fused branch emission, short-circuit `&&`/`||`, `if`/`else`,
 //! `while`, `for i in a..b` / `a..=b`, `break`/`continue`, `return`, and `print(...)`.
 
 use super::console;
@@ -20,13 +24,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const BIN_LIMIT: &str = "Direct native machine-code backend (--target bin) supports pure console/compute programs with Int, Bool, String literals, loops, conditionals, recursion, and print() on macOS ARM64 and Linux x86_64/ARM64. Use --target c, --target native, or --target server for HTTP/SQLite/Float/List features.";
+const BIN_LIMIT: &str = "Direct native machine-code backend (--target bin) supports pure console/compute programs with Int, Float, Bool, String literals, loops, conditionals, recursion, math.sqrt/abs, and print() on macOS ARM64, Linux x86_64/ARM64, and Windows x86_64. Use --target c, --target native, or --target server for HTTP/SQLite/List features.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeArch {
     MacOsArm64,
     LinuxX86_64,
     LinuxArm64,
+    WindowsX86_64,
 }
 
 impl NativeArch {
@@ -43,13 +48,25 @@ impl NativeArch {
         {
             Ok(NativeArch::LinuxArm64)
         }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            Ok(NativeArch::WindowsX86_64)
+        }
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64"),
         )))]
         {
             Err(BIN_LIMIT)
+        }
+    }
+
+    pub fn exe_name(self) -> &'static str {
+        match self {
+            NativeArch::WindowsX86_64 => "main.exe",
+            _ => "main",
         }
     }
 }
@@ -57,6 +74,7 @@ impl NativeArch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BTy {
     Int,
+    Float,
     Bool,
     Str,
     Void,
@@ -65,11 +83,52 @@ enum BTy {
 fn map_bty(t: &TypeExpr) -> Result<BTy, &'static str> {
     match t.name.as_str() {
         "Int" => Ok(BTy::Int),
+        "Float" => Ok(BTy::Float),
         "Bool" => Ok(BTy::Bool),
         "String" => Ok(BTy::Str),
         "Void" => Ok(BTy::Void),
         _ => Err(BIN_LIMIT),
     }
+}
+
+/// Hacker's Delight (Fig. 10-1) signed 64-bit division by constant `d >= 2`.
+/// Returns `(magic, shift, add_needed)` so `n / d` executes with a single high-multiply + shift
+/// (zero hardware `sdiv`/`idiv` latency).
+pub(crate) fn signed_div_magic(d: i64) -> (i64, u32, bool) {
+    debug_assert!(d >= 2);
+    let two63: u128 = 1u128 << 63;
+    let ad = d as u128;
+    let anc = two63 - 1 - (two63 % ad);
+    let mut p: u32 = 63;
+    let mut q1 = two63 / anc;
+    let mut r1 = two63 - q1 * anc;
+    let mut q2 = two63 / ad;
+    let mut r2 = two63 - q2 * ad;
+    loop {
+        p += 1;
+        q1 <<= 1;
+        r1 <<= 1;
+        if r1 >= anc {
+            q1 += 1;
+            r1 -= anc;
+        }
+        q2 <<= 1;
+        r2 <<= 1;
+        if r2 >= ad {
+            q2 += 1;
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if q1 < delta || (q1 == delta && r1 == 0) {
+            continue;
+        }
+        break;
+    }
+    let m_u128 = q2 + 1;
+    let magic = m_u128 as u64 as i64;
+    let shift = p - 64;
+    let add_needed = m_u128 >= two63;
+    (magic, shift, add_needed)
 }
 
 pub fn can_compile(program: &Program) -> bool {
@@ -83,7 +142,7 @@ pub fn build_bin(program: &Program, out_dir: &Path) -> Result<PathBuf, String> {
     let bytes = emit_executable(program, arch).map_err(String::from)?;
     let dir = out_dir.join("bin");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let bin_path = dir.join("main");
+    let bin_path = dir.join(arch.exe_name());
     fs::write(&bin_path, &bytes).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -150,14 +209,18 @@ pub fn emit_executable(program: &Program, arch: NativeArch) -> Result<Vec<u8>, &
             Ok(emit_elf64(&code, 183))
         }
         NativeArch::LinuxX86_64 => {
-            let code = x86_64::compile_program(&fns, &consts, &fn_sigs, main_idx)?;
-            Ok(emit_elf64(&code, 62))
+            let out = x86_64::compile_program(&fns, &consts, &fn_sigs, main_idx, false)?;
+            Ok(emit_elf64(&out.code, 62))
+        }
+        NativeArch::WindowsX86_64 => {
+            let out = x86_64::compile_program(&fns, &consts, &fn_sigs, main_idx, true)?;
+            Ok(emit_pe64_x86_64(out))
         }
     }
 }
 
 // ============================================================================
-// Pure-Rust SHA-256 + Mach-O ARM64 (ad-hoc signed) + Static ELF64 Containers
+// Pure-Rust SHA-256 + Mach-O ARM64 + Static ELF64 + Windows PE32+ Containers
 // ============================================================================
 
 fn sha256(data: &[u8]) -> [u8; 32] {
@@ -234,6 +297,9 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+fn push_u16_le(v: &mut Vec<u8>, x: u16) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
 fn push_u32_le(v: &mut Vec<u8>, x: u32) {
     v.extend_from_slice(&x.to_le_bytes());
 }
@@ -251,6 +317,9 @@ fn push_fixed16(v: &mut Vec<u8>, s: &[u8]) {
     let n = s.len().min(16);
     buf[..n].copy_from_slice(&s[..n]);
     v.extend_from_slice(&buf);
+}
+fn align_up_u32(val: u32, align: u32) -> u32 {
+    val.div_ceil(align) * align
 }
 
 fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
@@ -324,14 +393,14 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
     push_u32_le(&mut lcs, 0);
 
     // 4. LC_LOAD_DYLINKER /usr/lib/dyld
-    let dyld = b"/usr/lib/dyld\0\0\0"; // 16 bytes (8-aligned)
+    let dyld = b"/usr/lib/dyld\0\0\0";
     push_u32_le(&mut lcs, 0x0E);
     push_u32_le(&mut lcs, 12 + dyld.len() as u32);
     push_u32_le(&mut lcs, 12);
     lcs.extend_from_slice(dyld);
 
     // 5. LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib
-    let libsys = b"/usr/lib/libSystem.B.dylib\0\0\0\0\0\0"; // 32 bytes (8-aligned)
+    let libsys = b"/usr/lib/libSystem.B.dylib\0\0\0\0\0\0";
     push_u32_le(&mut lcs, 0x0C);
     push_u32_le(&mut lcs, 24 + libsys.len() as u32);
     push_u32_le(&mut lcs, 24);
@@ -363,12 +432,12 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
     // Mach-O 64 header (32 bytes)
     let mut mh = Vec::with_capacity(32);
     push_u32_le(&mut mh, 0xFEED_FACF);
-    push_u32_le(&mut mh, 0x0100_000C); // CPU_TYPE_ARM64
+    push_u32_le(&mut mh, 0x0100_000C);
     push_u32_le(&mut mh, 0);
-    push_u32_le(&mut mh, 2); // MH_EXECUTE
+    push_u32_le(&mut mh, 2);
     push_u32_le(&mut mh, 8);
     push_u32_le(&mut mh, lcs.len() as u32);
-    push_u32_le(&mut mh, 0x0020_0085); // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+    push_u32_le(&mut mh, 0x0020_0085);
     push_u32_le(&mut mh, 0);
 
     let mut out = vec![0u8; text_seg_size];
@@ -378,25 +447,24 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
 
     // Ad-hoc CodeSignature SuperBlob
     let mut sig = Vec::with_capacity(super_len as usize);
-    push_u32_be(&mut sig, 0xFADE_0CC0); // CSMAGIC_EMBEDDED_SIGNATURE
+    push_u32_be(&mut sig, 0xFADE_0CC0);
     push_u32_be(&mut sig, super_len);
-    push_u32_be(&mut sig, 1); // count
-    push_u32_be(&mut sig, 0); // CSSLOT_CODEDIRECTORY
-    push_u32_be(&mut sig, 20); // offset
-                               // CodeDirectory (version 0x20400, 88-byte header)
+    push_u32_be(&mut sig, 1);
+    push_u32_be(&mut sig, 0);
+    push_u32_be(&mut sig, 20);
     push_u32_be(&mut sig, 0xFADE_0C02);
     push_u32_be(&mut sig, cd_len);
     push_u32_be(&mut sig, 0x0002_0400);
-    push_u32_be(&mut sig, 0x0002_0002); // CS_ADHOC | CS_LINKER_SIGNED
+    push_u32_be(&mut sig, 0x0002_0002);
     push_u32_be(&mut sig, hash_off);
     push_u32_be(&mut sig, ident_off);
     push_u32_be(&mut sig, 0);
     push_u32_be(&mut sig, n_code_slots as u32);
     push_u32_be(&mut sig, text_seg_size as u32);
-    sig.push(32); // hashSize
-    sig.push(2); // SHA-256
-    sig.push(0); // platform
-    sig.push(12); // log2(4096)
+    sig.push(32);
+    sig.push(2);
+    sig.push(0);
+    sig.push(12);
     push_u32_be(&mut sig, 0);
     push_u32_be(&mut sig, 0);
     push_u32_be(&mut sig, 0);
@@ -404,7 +472,7 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
     push_u64_be(&mut sig, 0);
     push_u64_be(&mut sig, 0);
     push_u64_be(&mut sig, text_seg_size as u64);
-    push_u64_be(&mut sig, 1); // CS_EXECSEG_MAIN_BINARY
+    push_u64_be(&mut sig, 1);
     sig.extend_from_slice(ident);
     for i in 0..n_code_slots {
         let h = sha256(&out[i * CS_PAGE..(i + 1) * CS_PAGE]);
@@ -416,34 +484,221 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
 
 fn emit_elf64(code: &[u8], e_machine: u16) -> Vec<u8> {
     const BASE: u64 = 0x40_0000;
-    const HDR_LEN: usize = 64 + 56; // Elf64_Ehdr + 1 Elf64_Phdr
+    const HDR_LEN: usize = 64 + 56;
     let total_len = HDR_LEN + code.len();
     let mut out = Vec::with_capacity(total_len);
-    // e_ident (16 bytes)
     out.extend_from_slice(&[0x7F, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    out.extend_from_slice(&2u16.to_le_bytes()); // ET_EXEC
-    out.extend_from_slice(&e_machine.to_le_bytes());
-    push_u32_le(&mut out, 1); // EV_CURRENT
-    push_u64_le(&mut out, BASE + HDR_LEN as u64); // e_entry
-    push_u64_le(&mut out, 64); // e_phoff
-    push_u64_le(&mut out, 0); // e_shoff
-    push_u32_le(&mut out, 0); // e_flags
-    out.extend_from_slice(&64u16.to_le_bytes()); // e_ehsize
-    out.extend_from_slice(&56u16.to_le_bytes()); // e_phentsize
-    out.extend_from_slice(&1u16.to_le_bytes()); // e_phnum
-    out.extend_from_slice(&0u16.to_le_bytes()); // e_shentsize
-    out.extend_from_slice(&0u16.to_le_bytes()); // e_shnum
-    out.extend_from_slice(&0u16.to_le_bytes()); // e_shstrndx
-                                                // PT_LOAD program header (56 bytes)
-    push_u32_le(&mut out, 1); // PT_LOAD
-    push_u32_le(&mut out, 5); // PF_R | PF_X
-    push_u64_le(&mut out, 0); // p_offset
-    push_u64_le(&mut out, BASE); // p_vaddr
-    push_u64_le(&mut out, BASE); // p_paddr
-    push_u64_le(&mut out, total_len as u64); // p_filesz
-    push_u64_le(&mut out, total_len as u64); // p_memsz
-    push_u64_le(&mut out, 0x1000); // p_align
+    push_u16_le(&mut out, 2);
+    push_u16_le(&mut out, e_machine);
+    push_u32_le(&mut out, 1);
+    push_u64_le(&mut out, BASE + HDR_LEN as u64);
+    push_u64_le(&mut out, 64);
+    push_u64_le(&mut out, 0);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 64);
+    push_u16_le(&mut out, 56);
+    push_u16_le(&mut out, 1);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    push_u32_le(&mut out, 1);
+    push_u32_le(&mut out, 5);
+    push_u64_le(&mut out, 0);
+    push_u64_le(&mut out, BASE);
+    push_u64_le(&mut out, BASE);
+    push_u64_le(&mut out, total_len as u64);
+    push_u64_le(&mut out, total_len as u64);
+    push_u64_le(&mut out, 0x1000);
     out.extend_from_slice(code);
+    out
+}
+
+fn emit_pe64_x86_64(mut compiled: x86_64::Compiled) -> Vec<u8> {
+    const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
+    const SECT_ALIGN: u32 = 0x1000;
+    const FILE_ALIGN: u32 = 0x200;
+    const HEADERS_RAW_SIZE: u32 = 0x200;
+    const TEXT_RVA: u32 = 0x1000;
+    const TEXT_RAW_PTR: u32 = 0x200;
+
+    let text_vsize = compiled.code.len().max(1) as u32;
+    let text_raw_size = align_up_u32(text_vsize, FILE_ALIGN);
+    let idata_rva = TEXT_RVA + align_up_u32(text_vsize, SECT_ALIGN);
+    let idata_raw_ptr = TEXT_RAW_PTR + text_raw_size;
+
+    // .idata layout (relative to idata_rva):
+    // 0x00..0x28: 2 IMAGE_IMPORT_DESCRIPTOR (KERNEL32.dll + null terminator)
+    // 0x28..0x48: ILT (4 u64s)
+    // 0x48..0x68: IAT (4 u64s) -> slots at +0x48 (GetStdHandle), +0x50 (WriteFile), +0x58 (ExitProcess)
+    // 0x68..0x78: "KERNEL32.dll\0\0\0\0"
+    // 0x78..0x88: Hint(0) + "GetStdHandle\0\0"
+    // 0x88..0x96: Hint(0) + "WriteFile\0\0\0"
+    // 0x96..0xA4: Hint(0) + "ExitProcess\0"
+    const ILT_OFF: u32 = 0x28;
+    const IAT_OFF: u32 = 0x48;
+    const DLL_OFF: u32 = 0x68;
+    const HN_GET_STD: u32 = 0x78;
+    const HN_WRITE_FILE: u32 = 0x88;
+    const HN_EXIT_PROC: u32 = 0x96;
+    const IDATA_VSIZE: u32 = 0xA4;
+    let idata_raw_size = align_up_u32(IDATA_VSIZE, FILE_ALIGN);
+    let size_of_image = idata_rva + SECT_ALIGN;
+
+    // Patch RIP-relative IAT calls in .text (`call qword ptr [rip + disp32]`)
+    let patch_iat = |code: &mut [u8], patches: &[usize], slot_rva: u32| {
+        for &at in patches {
+            let next_rva = TEXT_RVA + (at as u32) + 4;
+            let disp = (slot_rva as i64 - next_rva as i64) as i32;
+            code[at..at + 4].copy_from_slice(&disp.to_le_bytes());
+        }
+    };
+    patch_iat(
+        &mut compiled.code,
+        &compiled.iat_get_std_handle,
+        idata_rva + IAT_OFF,
+    );
+    patch_iat(
+        &mut compiled.code,
+        &compiled.iat_write_file,
+        idata_rva + IAT_OFF + 8,
+    );
+    patch_iat(
+        &mut compiled.code,
+        &compiled.iat_exit_process,
+        idata_rva + IAT_OFF + 16,
+    );
+
+    let mut hdr = Vec::with_capacity(HEADERS_RAW_SIZE as usize);
+    // DOS Header (64 bytes): "MZ" ... e_lfanew = 0x40
+    hdr.extend_from_slice(b"MZ");
+    hdr.resize(0x3C, 0);
+    push_u32_le(&mut hdr, 0x40);
+
+    // PE Signature + COFF Header (24 bytes)
+    hdr.extend_from_slice(b"PE\0\0");
+    push_u16_le(&mut hdr, 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    push_u16_le(&mut hdr, 2); // NumberOfSections (.text, .idata)
+    push_u32_le(&mut hdr, 0); // TimeDateStamp
+    push_u32_le(&mut hdr, 0); // PointerToSymbolTable
+    push_u32_le(&mut hdr, 0); // NumberOfSymbols
+    push_u16_le(&mut hdr, 0xF0); // SizeOfOptionalHeader (PE32+)
+    push_u16_le(&mut hdr, 0x0023); // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    // Optional Header PE32+ (240 bytes)
+    push_u16_le(&mut hdr, 0x020B); // PE32+ magic
+    hdr.push(14); // MajorLinkerVersion
+    hdr.push(0); // MinorLinkerVersion
+    push_u32_le(&mut hdr, text_raw_size); // SizeOfCode
+    push_u32_le(&mut hdr, idata_raw_size); // SizeOfInitializedData
+    push_u32_le(&mut hdr, 0); // SizeOfUninitializedData
+    push_u32_le(&mut hdr, TEXT_RVA); // AddressOfEntryPoint
+    push_u32_le(&mut hdr, TEXT_RVA); // BaseOfCode
+    push_u64_le(&mut hdr, IMAGE_BASE);
+    push_u32_le(&mut hdr, SECT_ALIGN);
+    push_u32_le(&mut hdr, FILE_ALIGN);
+    push_u16_le(&mut hdr, 6); // MajorOperatingSystemVersion
+    push_u16_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 6); // MajorSubsystemVersion
+    push_u16_le(&mut hdr, 0);
+    push_u32_le(&mut hdr, 0); // Win32VersionValue
+    push_u32_le(&mut hdr, size_of_image);
+    push_u32_le(&mut hdr, HEADERS_RAW_SIZE);
+    push_u32_le(&mut hdr, 0); // CheckSum
+    push_u16_le(&mut hdr, 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+    push_u16_le(&mut hdr, 0x8100); // NX_COMPAT | TERMINAL_SERVER_AWARE
+    push_u64_le(&mut hdr, 0x10_0000); // SizeOfStackReserve (1 MB)
+    push_u64_le(&mut hdr, 0x1000); // SizeOfStackCommit
+    push_u64_le(&mut hdr, 0x10_0000); // SizeOfHeapReserve
+    push_u64_le(&mut hdr, 0x1000); // SizeOfHeapCommit
+    push_u32_le(&mut hdr, 0); // LoaderFlags
+    push_u32_le(&mut hdr, 16); // NumberOfRvaAndSizes
+
+    // 16 Data Directories (128 bytes)
+    for idx in 0..16 {
+        match idx {
+            1 => {
+                // Import Table
+                push_u32_le(&mut hdr, idata_rva);
+                push_u32_le(&mut hdr, 40);
+            }
+            12 => {
+                // IAT
+                push_u32_le(&mut hdr, idata_rva + IAT_OFF);
+                push_u32_le(&mut hdr, 32);
+            }
+            _ => {
+                push_u32_le(&mut hdr, 0);
+                push_u32_le(&mut hdr, 0);
+            }
+        }
+    }
+
+    // Section 1: .text (40 bytes)
+    hdr.extend_from_slice(b".text\0\0\0");
+    push_u32_le(&mut hdr, text_vsize);
+    push_u32_le(&mut hdr, TEXT_RVA);
+    push_u32_le(&mut hdr, text_raw_size);
+    push_u32_le(&mut hdr, TEXT_RAW_PTR);
+    push_u32_le(&mut hdr, 0);
+    push_u32_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u32_le(&mut hdr, 0x6000_0020); // CNT_CODE | MEM_EXECUTE | MEM_READ
+
+    // Section 2: .idata (40 bytes)
+    hdr.extend_from_slice(b".idata\0\0");
+    push_u32_le(&mut hdr, IDATA_VSIZE);
+    push_u32_le(&mut hdr, idata_rva);
+    push_u32_le(&mut hdr, idata_raw_size);
+    push_u32_le(&mut hdr, idata_raw_ptr);
+    push_u32_le(&mut hdr, 0);
+    push_u32_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u16_le(&mut hdr, 0);
+    push_u32_le(&mut hdr, 0xC000_0040); // CNT_INITIALIZED_DATA | MEM_READ | MEM_WRITE
+
+    debug_assert!(hdr.len() <= HEADERS_RAW_SIZE as usize);
+    hdr.resize(HEADERS_RAW_SIZE as usize, 0);
+
+    // Build .idata section bytes
+    let mut idata = Vec::with_capacity(idata_raw_size as usize);
+    // Import descriptor 0
+    push_u32_le(&mut idata, idata_rva + ILT_OFF);
+    push_u32_le(&mut idata, 0);
+    push_u32_le(&mut idata, 0);
+    push_u32_le(&mut idata, idata_rva + DLL_OFF);
+    push_u32_le(&mut idata, idata_rva + IAT_OFF);
+    // Null descriptor
+    idata.resize(ILT_OFF as usize, 0);
+    // ILT
+    push_u64_le(&mut idata, (idata_rva + HN_GET_STD) as u64);
+    push_u64_le(&mut idata, (idata_rva + HN_WRITE_FILE) as u64);
+    push_u64_le(&mut idata, (idata_rva + HN_EXIT_PROC) as u64);
+    push_u64_le(&mut idata, 0);
+    // IAT
+    push_u64_le(&mut idata, (idata_rva + HN_GET_STD) as u64);
+    push_u64_le(&mut idata, (idata_rva + HN_WRITE_FILE) as u64);
+    push_u64_le(&mut idata, (idata_rva + HN_EXIT_PROC) as u64);
+    push_u64_le(&mut idata, 0);
+    // DLL name
+    idata.extend_from_slice(b"KERNEL32.dll\0\0\0\0");
+    // Hint/Name entries
+    push_u16_le(&mut idata, 0);
+    idata.extend_from_slice(b"GetStdHandle\0\0");
+    push_u16_le(&mut idata, 0);
+    idata.extend_from_slice(b"WriteFile\0\0\0");
+    push_u16_le(&mut idata, 0);
+    idata.extend_from_slice(b"ExitProcess\0");
+    debug_assert_eq!(idata.len(), IDATA_VSIZE as usize);
+    idata.resize(idata_raw_size as usize, 0);
+
+    let mut out = Vec::with_capacity((idata_raw_ptr + idata_raw_size) as usize);
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(&compiled.code);
+    out.resize((TEXT_RAW_PTR + text_raw_size) as usize, 0);
+    out.extend_from_slice(&idata);
     out
 }
 
@@ -468,9 +723,10 @@ mod arm64 {
     struct Asm {
         insns: Vec<u32>,
         strings: Vec<Vec<u8>>,
-        str_patches: Vec<(usize, usize, u32)>, // (insn_idx, str_id, dst_reg)
-        call_patches: Vec<(usize, usize)>,     // (insn_idx, fn_idx)
+        str_patches: Vec<(usize, usize, u32)>,
+        call_patches: Vec<(usize, usize)>,
         print_i64_patches: Vec<usize>,
+        print_f64_patches: Vec<usize>,
         darwin: bool,
     }
 
@@ -482,6 +738,7 @@ mod arm64 {
                 str_patches: Vec::new(),
                 call_patches: Vec::new(),
                 print_i64_patches: Vec::new(),
+                print_f64_patches: Vec::new(),
                 darwin,
             }
         }
@@ -520,10 +777,10 @@ mod arm64 {
             }
         }
         fn push_x0(&mut self) {
-            self.emit(0xF81F_0FE0); // str x0, [sp, #-16]!
+            self.emit(0xF81F_0FE0);
         }
         fn pop_reg(&mut self, r: u32) {
-            self.emit(0xF841_07E0 | r); // ldr xr, [sp], #16
+            self.emit(0xF841_07E0 | r);
         }
         fn load_loc(&mut self, dst: u32, loc: Loc) {
             match loc {
@@ -551,6 +808,10 @@ mod arm64 {
             let delta = (target as isize - at as isize) as i32;
             self.insns[at] = 0x9400_0000 | ((delta as u32) & 0x03FF_FFFF);
         }
+        fn patch_bcond(&mut self, at: usize, cond: u32, target: usize) {
+            let delta = (target as isize - at as isize) as i32;
+            self.insns[at] = 0x5400_0000 | (((delta as u32) & 0x7FFFF) << 5) | (cond & 0xF);
+        }
         fn patch_cbz(&mut self, at: usize, reg: u32, target: usize) {
             let delta = (target as isize - at as isize) as i32;
             self.insns[at] = 0xB400_0000 | (((delta as u32) & 0x7FFFF) << 5) | reg;
@@ -560,82 +821,224 @@ mod arm64 {
             self.insns[at] = 0xB500_0000 | (((delta as u32) & 0x7FFFF) << 5) | reg;
         }
         fn emit_syscall_write(&mut self) {
-            // Expects x0 = fd, x1 = buf, x2 = len
             if self.darwin {
-                self.mov_imm64(16, 4); // Darwin SYS_write
-                self.emit(0xD400_1001); // svc #0x80
-            } else {
-                self.mov_imm64(8, 64); // Linux AArch64 SYS_write
-                self.emit(0xD400_0001); // svc #0
-            }
-        }
-        fn emit_syscall_exit(&mut self) {
-            // Expects x0 = code
-            if self.darwin {
-                self.mov_imm64(16, 1); // Darwin SYS_exit
+                self.mov_imm64(16, 4);
                 self.emit(0xD400_1001);
             } else {
-                self.mov_imm64(8, 93); // Linux AArch64 SYS_exit
+                self.mov_imm64(8, 64);
                 self.emit(0xD400_0001);
             }
         }
+        fn emit_syscall_exit(&mut self) {
+            if self.darwin {
+                self.mov_imm64(16, 1);
+                self.emit(0xD400_1001);
+            } else {
+                self.mov_imm64(8, 93);
+                self.emit(0xD400_0001);
+            }
+        }
+        /// Emits constant signed division/mod of `dividend_reg` by positive `d >= 2`.
+        /// Result is left in `x0`. Clobbers `x2, x3, x4`.
+        fn emit_const_sdiv_or_mod(&mut self, dividend_reg: u32, d: i64, is_mod: bool) {
+            let du = d as u64;
+            // Fast path: power of two
+            if du.is_power_of_two() {
+                let k = du.trailing_zeros();
+                // q = (n + ((n >> 63) & (d - 1))) >> k
+                // ARM64: asr x2, n, #63; and/or add with mask
+                // Use: add x2, n, #(d-1) if d-1 <= 4095 else mov_imm64 + add; cmp n, #0; csel x2, x2, n, lt; asr x2, x2, #k
+                if du - 1 <= 0xFFF {
+                    self.emit(0x9100_0002 | (((du - 1) as u32) << 10) | (dividend_reg << 5));
+                } else {
+                    self.mov_imm64(3, d - 1);
+                    self.emit(0x8B03_0002 | (dividend_reg << 5));
+                }
+                self.emit(0xF100_001F | (dividend_reg << 5)); // cmp dividend, #0
+                                                              // csel x2, x2, dividend_reg, lt (cond=11): 0x9A80_B042 | (dividend_reg << 16)
+                self.emit(0x9A80_B042 | (dividend_reg << 16));
+                // asr x2, x2, #k
+                self.emit(0x9340_FC42 | (k << 16));
+                if is_mod {
+                    // x0 = dividend - (x2 << k) -> sub x0, dividend, x2, lsl #k
+                    self.emit(0xCB02_0000 | (k << 10) | (dividend_reg << 5));
+                } else {
+                    self.mov_reg(0, 2);
+                }
+                return;
+            }
+            // General Hacker's Delight magic-number division (zero sdiv!)
+            let (magic, shift, add_needed) = signed_div_magic(d);
+            self.mov_imm64(3, magic);
+            // smulh x2, dividend_reg, x3
+            self.emit(0x9B43_7C02 | (dividend_reg << 5));
+            if add_needed {
+                // add x2, x2, dividend_reg
+                self.emit(0x8B00_0042 | (dividend_reg << 16));
+            }
+            if shift > 0 {
+                // asr x2, x2, #shift
+                self.emit(0x9340_FC42 | (shift << 16));
+            }
+            // add x2, x2, dividend_reg, lsr #63
+            self.emit(0x8B40_FC42 | (dividend_reg << 16));
+            if is_mod {
+                self.mov_imm64(3, d);
+                // msub x0, x2, x3, dividend_reg (x0 = dividend_reg - x2 * x3)
+                self.emit(0x9B03_8040 | (dividend_reg << 10));
+            } else {
+                self.mov_reg(0, 2);
+            }
+        }
         fn emit_print_i64_helper(&mut self) -> usize {
-            // void ae_print_i64(int64_t x0): formats signed x0 + '\n' on stack & writes to stdout
             let entry = self.pos();
             self.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
             self.emit(0x9100_03FD); // mov x29, sp
             self.emit(0xD100_C3FF); // sub sp, sp, #48
-                                    // x9 = end pointer = sp + 48, x10 = cursor = x9, x11 = negative flag (0/1)
             self.emit(0x9100_C3E9); // add x9, sp, #48
             self.mov_reg(10, 9);
-            // Store '\n' at [--x10]
             self.mov_imm64(12, 10);
             self.emit(0x381F_FD4C); // strb w12, [x10, #-1]!
-                                    // x11 = 0; if x0 < 0 { x11 = 1; x0 = -x0; }
             self.mov_imm64(11, 0);
             self.emit(0xF100_001F); // cmp x0, #0
             let skip_neg = self.pos();
-            self.emit(0); // b.ge skip_neg
+            self.emit(0);
             self.mov_imm64(11, 1);
             self.emit(0xCB00_03E0); // neg x0, x0
             let after_neg = self.pos();
-            // b.ge (cond=10): 0x5400_000A | (delta << 5)
-            let d_neg = (after_neg as isize - skip_neg as isize) as i32;
-            self.insns[skip_neg] = 0x5400_000A | (((d_neg as u32) & 0x7FFFF) << 5);
-            // x13 = 10
+            self.patch_bcond(skip_neg, 10, after_neg); // b.ge
             self.mov_imm64(13, 10);
             let loop_top = self.pos();
             self.emit(0x9ACD_080E); // udiv x14, x0, x13
-            self.emit(0x9B0D_81CF); // msub x15, x14, x13, x0 (rem)
-            self.emit(0x9100_C1EF); // add x15, x15, #48 ('0')
+            self.emit(0x9B0D_81CF); // msub x15, x14, x13, x0
+            self.emit(0x9100_C1EF); // add x15, x15, #48
             self.emit(0x381F_FD4F); // strb w15, [x10, #-1]!
             self.mov_reg(0, 14);
             let j_loop = self.pos();
             self.emit(0);
             self.patch_cbnz(j_loop, 0, loop_top);
-            // if x11 != 0 store '-'
             let skip_minus = self.pos();
             self.emit(0);
             self.mov_imm64(12, 45);
-            self.emit(0x381F_FD4C); // strb w12, [x10, #-1]!
+            self.emit(0x381F_FD4C);
+            let after_minus = self.pos();
+            self.patch_cbz(skip_minus, 11, after_minus);
+            self.mov_imm64(0, 1);
+            self.mov_reg(1, 10);
+            self.emit(0xCB0A_0122); // sub x2, x9, x10
+            self.emit_syscall_write();
+            self.emit(0x9100_03BF);
+            self.emit(0xA8C1_7BFD);
+            self.emit(0xD65F_03C0);
+            entry
+        }
+        fn emit_print_f64_helper(&mut self) -> usize {
+            // void ae_print_f64(uint64_t f64_bits in x0): formats up to 6 trimmed decimal places + '\n'
+            let entry = self.pos();
+            self.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+            self.emit(0x9100_03FD); // mov x29, sp
+            self.emit(0xD101_03FF); // sub sp, sp, #64
+            self.emit(0x9101_03E9); // add x9, sp, #64
+            self.mov_reg(10, 9);
+            // Store '\n'
+            self.mov_imm64(12, 10);
+            self.emit(0x381F_FD4C);
+            // x11 = sign bit (x0 >> 63); clear sign bit via fabs in d0
+            // lsr x11, x0, #63 -> UBFM x11, x0, #63, #63 = 0xD37F_FC0B
+            self.emit(0xD37F_FC0B);
+            self.emit(0x9E67_0000); // fmov d0, x0
+            self.emit(0x1E60_C000); // fabs d0, d0
+                                    // scaled = (int64_t)(d0 * 1_000_000.0 + 0.5)
+            self.mov_imm64(12, 1_000_000.0f64.to_bits() as i64);
+            self.emit(0x9E67_0181); // fmov d1, x12
+            self.emit(0x1E61_0800); // fmul d0, d0, d1
+            self.mov_imm64(12, 0.5f64.to_bits() as i64);
+            self.emit(0x9E67_0181); // fmov d1, x12
+            self.emit(0x1E61_2800); // fadd d0, d0, d1
+            self.emit(0x9E78_0000); // fcvtzs x0, d0  (x0 = scaled >= 0)
+                                    // If scaled == 0, clear negative sign so -0.0 prints "0"
+            let keep_sign = self.pos();
+            self.emit(0);
+            self.mov_imm64(11, 0);
+            let after_zero = self.pos();
+            self.patch_cbnz(keep_sign, 0, after_zero);
+            // x12 = 1_000_000; x14 = int_part = x0 / 1_000_000; x15 = frac = x0 % 1_000_000
+            self.mov_imm64(12, 1_000_000);
+            self.emit(0x9ACC_080E); // udiv x14, x0, x12
+            self.emit(0x9B0C_81CF); // msub x15, x14, x12, x0
+            self.mov_imm64(13, 10);
+            // If frac == 0, jump to emit_int
+            let skip_frac = self.pos();
+            self.emit(0);
+            // x16 = 6 remaining frac digits; strip trailing zeros while frac % 10 == 0
+            self.mov_imm64(16, 6);
+            let trim_top = self.pos();
+            self.emit(0x9ACD_09E4); // udiv x4, x15, x13
+            self.emit(0x9B0D_BC85); // msub x5, x4, x13, x15
+            let trim_done = self.pos();
+            self.emit(0);
+            self.mov_reg(15, 4);
+            self.emit(0xD100_0610); // sub x16, x16, #1
+            let j_trim = self.pos();
+            self.emit(0);
+            self.patch_b(j_trim, trim_top);
+            let frac_emit_top = self.pos();
+            self.patch_cbnz(trim_done, 5, frac_emit_top);
+            // Emit x16 digits from x15
+            self.emit(0x9ACD_09E4); // udiv x4, x15, x13
+            self.emit(0x9B0D_BC85); // msub x5, x4, x13, x15
+            self.emit(0x9100_C0A5); // add x5, x5, #48
+            self.emit(0x381F_FD45); // strb w5, [x10, #-1]!
+            self.mov_reg(15, 4);
+            self.emit(0xD100_0610); // sub x16, x16, #1
+            let j_frac = self.pos();
+            self.emit(0);
+            self.patch_cbnz(j_frac, 16, frac_emit_top);
+            // Store '.'
+            self.mov_imm64(12, b'.' as i64);
+            self.emit(0x381F_FD4C);
+            // Emit int_part (x14)
+            let int_loop = self.pos();
+            self.patch_cbz(skip_frac, 15, int_loop);
+            self.emit(0x9ACD_09C4); // udiv x4, x14, x13
+            self.emit(0x9B0D_B885); // msub x5, x4, x13, x14
+            self.emit(0x9100_C0A5); // add x5, x5, #48
+            self.emit(0x381F_FD45); // strb w5, [x10, #-1]!
+            self.mov_reg(14, 4);
+            let j_int = self.pos();
+            self.emit(0);
+            self.patch_cbnz(j_int, 14, int_loop);
+            // Optional '-'
+            let skip_minus = self.pos();
+            self.emit(0);
+            self.mov_imm64(12, b'-' as i64);
+            self.emit(0x381F_FD4C);
             let after_minus = self.pos();
             self.patch_cbz(skip_minus, 11, after_minus);
             // write(1, x10, x9 - x10)
             self.mov_imm64(0, 1);
             self.mov_reg(1, 10);
-            self.emit(0xCB0A_0122); // sub x2, x9, x10
+            self.emit(0xCB0A_0122);
             self.emit_syscall_write();
-            self.emit(0x9100_03BF); // mov sp, x29
-            self.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
-            self.emit(0xD65F_03C0); // ret
+            self.emit(0x9100_03BF);
+            self.emit(0xA8C1_7BFD);
+            self.emit(0xD65F_03C0);
             entry
         }
-        fn finalize(mut self, fn_addrs: &[usize], print_i64_addr: usize) -> Vec<u8> {
+        fn finalize(
+            mut self,
+            fn_addrs: &[usize],
+            print_i64_addr: usize,
+            print_f64_addr: usize,
+        ) -> Vec<u8> {
             for (at, fi) in std::mem::take(&mut self.call_patches) {
                 self.patch_bl(at, fn_addrs[fi]);
             }
             for at in std::mem::take(&mut self.print_i64_patches) {
                 self.patch_bl(at, print_i64_addr);
+            }
+            for at in std::mem::take(&mut self.print_f64_patches) {
+                self.patch_bl(at, print_f64_addr);
             }
             let code_bytes_len = self.insns.len() * 4;
             let mut rodata = Vec::new();
@@ -669,8 +1072,76 @@ mod arm64 {
         next_slot: usize,
         ret_patches: Vec<usize>,
         loops: Vec<LoopCtx>,
+        hoisted_mod: Option<(i64, u32, bool)>,
         true_str: usize,
         false_str: usize,
+    }
+
+    fn expr_has_call(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call { .. } => true,
+            ExprKind::Unary { expr, .. } => expr_has_call(expr),
+            ExprKind::Binary { left, right, .. } => expr_has_call(left) || expr_has_call(right),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                expr_has_call(cond)
+                    || block_has_call(then_block)
+                    || else_block.as_ref().is_some_and(block_has_call)
+            }
+            _ => false,
+        }
+    }
+
+    fn block_has_call(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                expr_has_call(value)
+            }
+            Stmt::Return { value: Some(v), .. } => expr_has_call(v),
+            Stmt::While { cond, body, .. } => expr_has_call(cond) || block_has_call(body),
+            Stmt::For { iter, body, .. } => expr_has_call(iter) || block_has_call(body),
+            _ => false,
+        })
+    }
+
+    fn find_const_mod_in_expr(e: &Expr) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Binary {
+                op: BinaryOp::Mod,
+                left,
+                right,
+            } => {
+                if let ExprKind::Int(d) = right.kind {
+                    if d >= 2 && !(d as u64).is_power_of_two() {
+                        return Some(d);
+                    }
+                }
+                find_const_mod_in_expr(left)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                find_const_mod_in_expr(left).or_else(|| find_const_mod_in_expr(right))
+            }
+            ExprKind::Unary { expr, .. } => find_const_mod_in_expr(expr),
+            _ => None,
+        }
+    }
+
+    fn find_const_mod_in_block(b: &Block) -> Option<i64> {
+        for s in &b.stmts {
+            let found = match s {
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                    find_const_mod_in_expr(value)
+                }
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
     }
 
     impl<'a> FnGen<'a> {
@@ -690,6 +1161,69 @@ mod arm64 {
             Ok(loc)
         }
 
+        fn reg_local(&self, e: &Expr) -> Option<(u32, BTy)> {
+            if let ExprKind::Ident(n) = &e.kind {
+                if let Some((Loc::Reg(r), ty)) = self.locals.get(n.as_str()).copied() {
+                    return Some((r, ty));
+                }
+            }
+            None
+        }
+
+        /// Emits a fused branch-if-false for integer comparisons (`while i < N`, `if a == b`),
+        /// returning `(patch_idx, is_bcond, bcond_code)`.
+        fn emit_branch_if_false(
+            &mut self,
+            cond: &Expr,
+        ) -> Result<(usize, Option<u32>), &'static str> {
+            if let ExprKind::Binary { left, op, right } = &cond.kind {
+                let inv_cond = match op {
+                    BinaryOp::Eq => Some(1u32), // NE
+                    BinaryOp::Neq => Some(0),   // EQ
+                    BinaryOp::Lt => Some(10),   // GE
+                    BinaryOp::LtEq => Some(12), // GT
+                    BinaryOp::Gt => Some(13),   // LE
+                    BinaryOp::GtEq => Some(11), // LT
+                    _ => None,
+                };
+                if let Some(cc) = inv_cond {
+                    if let Some((lr, BTy::Int)) = self.reg_local(left) {
+                        if let ExprKind::Int(imm) = right.kind {
+                            if (0..=4095).contains(&imm) {
+                                // cmp x_lr, #imm12
+                                self.asm
+                                    .emit(0xF100_001F | ((imm as u32) << 10) | (lr << 5));
+                                let at = self.asm.pos();
+                                self.asm.emit(0);
+                                return Ok((at, Some(cc)));
+                            }
+                        }
+                        if !matches!(right.kind, ExprKind::If { .. }) {
+                            let rty = self.emit_expr(right)?;
+                            if rty == BTy::Int {
+                                self.asm.emit(0xEB00_001F | (lr << 5)); // cmp lr, x0
+                                let at = self.asm.pos();
+                                self.asm.emit(0);
+                                return Ok((at, Some(cc)));
+                            }
+                            return Err(BIN_LIMIT);
+                        }
+                    }
+                }
+            }
+            self.emit_expr(cond)?;
+            let at = self.asm.pos();
+            self.asm.emit(0);
+            Ok((at, None))
+        }
+
+        fn patch_branch_if_false(&mut self, patch: (usize, Option<u32>), target: usize) {
+            match patch {
+                (at, Some(cc)) => self.asm.patch_bcond(at, cc, target),
+                (at, None) => self.asm.patch_cbz(at, 0, target),
+            }
+        }
+
         fn emit_block(&mut self, block: &Block, tail_val: bool) -> Result<BTy, &'static str> {
             let saved_locals = self.locals.clone();
             let mut last_ty = BTy::Void;
@@ -704,7 +1238,12 @@ mod arm64 {
                     } => {
                         let mut ty = self.emit_expr(value)?;
                         if let Some(t) = ann {
-                            ty = map_bty(t)?;
+                            let ann_ty = map_bty(t)?;
+                            if ty == BTy::Int && ann_ty == BTy::Float {
+                                self.asm.emit(0x9E62_0000); // scvtf d0, x0
+                                self.asm.emit(0x9E66_0000); // fmov x0, d0
+                            }
+                            ty = ann_ty;
                         }
                         if ty == BTy::Str || ty == BTy::Void {
                             return Err(BIN_LIMIT);
@@ -716,8 +1255,43 @@ mod arm64 {
                         let ExprKind::Ident(n) = &target.kind else {
                             return Err(BIN_LIMIT);
                         };
-                        let (loc, _) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
-                        self.emit_expr(value)?;
+                        let (loc, l_ty) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
+                        // Peephole: `x = x + imm12` or `x = x - imm12` in a register!
+                        if l_ty == BTy::Int {
+                            if let (Loc::Reg(dst_r), ExprKind::Binary { left, op, right }) =
+                                (loc, &value.kind)
+                            {
+                                if matches!(&left.kind, ExprKind::Ident(ln) if ln == n) {
+                                    if let ExprKind::Int(imm) = right.kind {
+                                        if (0..=4095).contains(&imm) {
+                                            if *op == BinaryOp::Add {
+                                                self.asm.emit(
+                                                    0x9100_0000
+                                                        | ((imm as u32) << 10)
+                                                        | (dst_r << 5)
+                                                        | dst_r,
+                                                );
+                                                continue;
+                                            }
+                                            if *op == BinaryOp::Sub {
+                                                self.asm.emit(
+                                                    0xD100_0000
+                                                        | ((imm as u32) << 10)
+                                                        | (dst_r << 5)
+                                                        | dst_r,
+                                                );
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let vty = self.emit_expr(value)?;
+                        if vty == BTy::Int && l_ty == BTy::Float {
+                            self.asm.emit(0x9E62_0000);
+                            self.asm.emit(0x9E66_0000);
+                        }
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Return { value, .. } => {
@@ -729,21 +1303,63 @@ mod arm64 {
                         self.ret_patches.push(p);
                     }
                     Stmt::While { cond, body, .. } => {
+                        let leaf_loop = self.hoisted_mod.is_none()
+                            && !expr_has_call(cond)
+                            && !block_has_call(body);
+                        // Hoist constant loop bound into x9 and constant modulo into (x10, x11)
+                        let hoisted_bound: Option<(u32, u32)> = if leaf_loop {
+                            if let ExprKind::Binary { left, op, right } = &cond.kind {
+                                let inv_cc = match op {
+                                    BinaryOp::Lt => Some(10u32),   // b.ge
+                                    BinaryOp::LtEq => Some(12u32), // b.gt
+                                    BinaryOp::Gt => Some(13u32),   // b.le
+                                    BinaryOp::GtEq => Some(11u32), // b.lt
+                                    _ => None,
+                                };
+                                if let (Some(cc), Some((lr, BTy::Int)), ExprKind::Int(lim)) =
+                                    (inv_cc, self.reg_local(left), &right.kind)
+                                {
+                                    self.asm.mov_imm64(9, *lim);
+                                    Some((lr, cc))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let prev_mod = self.hoisted_mod;
+                        if leaf_loop {
+                            if let Some(d) = find_const_mod_in_block(body) {
+                                let (magic, shift, add_needed) = signed_div_magic(d);
+                                self.asm.mov_imm64(10, magic);
+                                self.asm.mov_imm64(11, d);
+                                self.hoisted_mod = Some((d, shift, add_needed));
+                            }
+                        }
                         let top = self.asm.pos();
-                        self.emit_expr(cond)?;
-                        let j_exit = self.asm.pos();
-                        self.asm.emit(0);
+                        let br_exit = if let Some((lr, cc)) = hoisted_bound {
+                            self.asm.emit(0xEB09_001F | (lr << 5)); // cmp lr, x9
+                            let at = self.asm.pos();
+                            self.asm.emit(0);
+                            (at, Some(cc))
+                        } else {
+                            self.emit_branch_if_false(cond)?
+                        };
                         self.loops.push(LoopCtx {
                             break_patches: Vec::new(),
                             cont_patches: Vec::new(),
                         });
                         self.emit_block(body, false)?;
+                        self.hoisted_mod = prev_mod;
                         let lctx = self.loops.pop().unwrap();
                         let j_back = self.asm.pos();
                         self.asm.emit(0);
                         self.asm.patch_b(j_back, top);
                         let end = self.asm.pos();
-                        self.asm.patch_cbz(j_exit, 0, end);
+                        self.patch_branch_if_false(br_exit, end);
                         for bp in lctx.break_patches {
                             self.asm.patch_b(bp, end);
                         }
@@ -771,12 +1387,17 @@ mod arm64 {
                         self.asm.store_loc(0, eloc);
 
                         let top = self.asm.pos();
-                        self.asm.load_loc(1, vloc);
-                        self.asm.load_loc(0, eloc);
-                        self.asm.emit(0xEB00_003F); // cmp x1, x0
-                                                    // Exit if v >= end (exclusive) or v > end (inclusive)
-                        let cond_code = if inclusive { 13u32 } else { 11u32 }; // LE=13, LT=11
-                        self.asm.emit(0x9A9F_07E0 | ((cond_code ^ 1) << 12)); // cset x0, cond
+                        // Fused cmp + b.ge / b.gt directly on registers when available!
+                        let (vr, er) = match (vloc, eloc) {
+                            (Loc::Reg(vr), Loc::Reg(er)) => (vr, er),
+                            _ => {
+                                self.asm.load_loc(1, vloc);
+                                self.asm.load_loc(0, eloc);
+                                (1, 0)
+                            }
+                        };
+                        self.asm.emit(0xEB00_001F | (er << 16) | (vr << 5)); // cmp vr, er
+                        let exit_cc = if inclusive { 12u32 } else { 10u32 }; // GT=12, GE=10
                         let j_exit = self.asm.pos();
                         self.asm.emit(0);
 
@@ -788,14 +1409,18 @@ mod arm64 {
                         let lctx = self.loops.pop().unwrap();
 
                         let step = self.asm.pos();
-                        self.asm.load_loc(0, vloc);
-                        self.asm.emit(0x9100_0400); // add x0, x0, #1
-                        self.asm.store_loc(0, vloc);
+                        if let Loc::Reg(vr) = vloc {
+                            self.asm.emit(0x9100_0400 | (vr << 5) | vr); // add vr, vr, #1
+                        } else {
+                            self.asm.load_loc(0, vloc);
+                            self.asm.emit(0x9100_0400);
+                            self.asm.store_loc(0, vloc);
+                        }
                         let j_back = self.asm.pos();
                         self.asm.emit(0);
                         self.asm.patch_b(j_back, top);
                         let end = self.asm.pos();
-                        self.asm.patch_cbz(j_exit, 0, end);
+                        self.asm.patch_bcond(j_exit, exit_cc, end);
                         for bp in lctx.break_patches {
                             self.asm.patch_b(bp, end);
                         }
@@ -837,6 +1462,10 @@ mod arm64 {
                     self.asm.mov_imm64(0, *n);
                     Ok(BTy::Int)
                 }
+                ExprKind::Float(f) => {
+                    self.asm.mov_imm64(0, f.to_bits() as i64);
+                    Ok(BTy::Float)
+                }
                 ExprKind::Bool(b) => {
                     self.asm.mov_imm64(0, if *b { 1 } else { 0 });
                     Ok(BTy::Bool)
@@ -850,12 +1479,18 @@ mod arm64 {
                     let ty = self.emit_expr(expr)?;
                     match op {
                         UnaryOp::Neg if ty == BTy::Int => {
-                            self.asm.emit(0xCB00_03E0); // neg x0, x0
+                            self.asm.emit(0xCB00_03E0);
                             Ok(BTy::Int)
                         }
+                        UnaryOp::Neg if ty == BTy::Float => {
+                            self.asm.emit(0x9E67_0000); // fmov d0, x0
+                            self.asm.emit(0x1E61_4000); // fneg d0, d0
+                            self.asm.emit(0x9E66_0000); // fmov x0, d0
+                            Ok(BTy::Float)
+                        }
                         UnaryOp::Not if ty == BTy::Bool => {
-                            self.asm.emit(0xF100_001F); // cmp x0, #0
-                            self.asm.emit(0x9A9F_17E0); // cset x0, eq (cond=0 -> invert=1)
+                            self.asm.emit(0xF100_001F);
+                            self.asm.emit(0x9A9F_17E0);
                             Ok(BTy::Bool)
                         }
                         _ => Err(BIN_LIMIT),
@@ -880,53 +1515,169 @@ mod arm64 {
                         self.asm.patch_cbnz(j_true, 0, end);
                         return Ok(BTy::Bool);
                     }
-                    // Fast path when left is a register local and right cannot mutate locals
-                    let fast_left = if !matches!(right.kind, ExprKind::If { .. }) {
-                        if let ExprKind::Ident(ln) = &left.kind {
-                            if let Some((Loc::Reg(lr), BTy::Int | BTy::Bool)) =
-                                self.locals.get(ln.as_str()).copied()
-                            {
-                                Some(lr)
-                            } else {
-                                None
+                    // Fast path: constant divisor magic-number strength reduction (Int % C)
+                    if *op == BinaryOp::Mod {
+                        if let ExprKind::Int(d) = right.kind {
+                            if d >= 2 {
+                                let lty = self.emit_expr(left)?;
+                                if lty == BTy::Int {
+                                    if let Some((hd, shift, add_needed)) = self.hoisted_mod {
+                                        if hd == d {
+                                            // Use pre-hoisted x10 = magic, x11 = d (ZERO constant load in loop!)
+                                            self.asm.mov_reg(1, 0);
+                                            self.asm.emit(0x9B4A_7C22); // smulh x2, x1, x10
+                                            if add_needed {
+                                                self.asm.emit(0x8B01_0042); // add x2, x2, x1
+                                            }
+                                            if shift > 0 {
+                                                self.asm.emit(0x9340_FC42 | (shift << 16));
+                                                // asr x2, x2, #shift
+                                            }
+                                            self.asm.emit(0x8B41_FC42); // add x2, x2, x1, lsr #63
+                                            self.asm.emit(0x9B0B_8440); // msub x0, x2, x11, x1
+                                            return Ok(BTy::Int);
+                                        }
+                                    }
+                                    self.asm.mov_reg(1, 0);
+                                    self.asm.emit_const_sdiv_or_mod(1, d, true);
+                                    return Ok(BTy::Int);
+                                }
+                                return Err(BIN_LIMIT);
                             }
-                        } else {
-                            None
                         }
+                    }
+                    // Fast path: fused multiply-add `acc + i * k` when both `acc` and `i` are in registers!
+                    if *op == BinaryOp::Add {
+                        if let (
+                            Some((acc_r, BTy::Int)),
+                            ExprKind::Binary {
+                                left: ml,
+                                op: BinaryOp::Mul,
+                                right: mr,
+                            },
+                        ) = (self.reg_local(left), &right.kind)
+                        {
+                            if let (Some((ir, BTy::Int)), ExprKind::Int(k)) =
+                                (self.reg_local(ml), &mr.kind)
+                            {
+                                self.asm.mov_imm64(0, *k);
+                                // madd x0, ir, x0, acc_r: 0x9B00_0000 | (0<<16) | (acc_r<<10) | (ir<<5) | 0
+                                self.asm.emit(0x9B00_0000 | (acc_r << 10) | (ir << 5));
+                                return Ok(BTy::Int);
+                            }
+                        }
+                    }
+                    // Fast path: register local +/- small immediate
+                    if matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+                        if let (Some((lr, BTy::Int)), ExprKind::Int(imm)) =
+                            (self.reg_local(left), &right.kind)
+                        {
+                            if (0..=4095).contains(imm) {
+                                let base = if *op == BinaryOp::Add {
+                                    0x9100_0000
+                                } else {
+                                    0xD100_0000
+                                };
+                                self.asm.emit(base | ((*imm as u32) << 10) | (lr << 5));
+                                return Ok(BTy::Int);
+                            }
+                        }
+                    }
+                    // Fast path: left is a register local and right cannot mutate locals
+                    let fast_left = if !matches!(right.kind, ExprKind::If { .. }) {
+                        self.reg_local(left)
                     } else {
                         None
                     };
-                    let lreg = if let Some(lr) = fast_left {
-                        self.emit_expr(right)?;
-                        lr
+                    let (lreg, lty, rty) = if let Some((lr, lty)) = fast_left {
+                        let rty = self.emit_expr(right)?;
+                        (lr, lty, rty)
                     } else {
-                        self.emit_expr(left)?;
+                        let lty = self.emit_expr(left)?;
                         self.asm.push_x0();
-                        self.emit_expr(right)?;
+                        let rty = self.emit_expr(right)?;
                         self.asm.pop_reg(1);
-                        1
+                        (1, lty, rty)
                     };
+                    if lty == BTy::Float || rty == BTy::Float {
+                        // Load left into d0, right into d1 (promoting Int -> Float if mixed)
+                        if lty == BTy::Int {
+                            self.asm.emit(0x9E62_0000 | (lreg << 5)); // scvtf d0, lreg
+                        } else {
+                            self.asm.emit(0x9E67_0000 | (lreg << 5)); // fmov d0, lreg
+                        }
+                        if rty == BTy::Int {
+                            self.asm.emit(0x9E62_0001); // scvtf d1, x0
+                        } else {
+                            self.asm.emit(0x9E67_0001); // fmov d1, x0
+                        }
+                        return match op {
+                            BinaryOp::Add => {
+                                self.asm.emit(0x1E61_2800);
+                                self.asm.emit(0x9E66_0000);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Sub => {
+                                self.asm.emit(0x1E61_3800);
+                                self.asm.emit(0x9E66_0000);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Mul => {
+                                self.asm.emit(0x1E61_0800);
+                                self.asm.emit(0x9E66_0000);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Div => {
+                                self.asm.emit(0x1E61_1800);
+                                self.asm.emit(0x9E66_0000);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Eq
+                            | BinaryOp::Neq
+                            | BinaryOp::Lt
+                            | BinaryOp::LtEq
+                            | BinaryOp::Gt
+                            | BinaryOp::GtEq => {
+                                self.asm.emit(0x1E61_2000); // fcmp d0, d1
+                                let cond = match op {
+                                    BinaryOp::Eq => 0u32, // EQ
+                                    BinaryOp::Neq => 1,   // NE
+                                    BinaryOp::Lt => 4,    // MI
+                                    BinaryOp::LtEq => 9,  // LS
+                                    BinaryOp::Gt => 12,   // GT
+                                    BinaryOp::GtEq => 10, // GE
+                                    _ => unreachable!(),
+                                };
+                                self.asm.emit(0x9A9F_07E0 | ((cond ^ 1) << 12));
+                                Ok(BTy::Bool)
+                            }
+                            _ => Err(BIN_LIMIT),
+                        };
+                    }
                     match op {
                         BinaryOp::Add => {
-                            self.asm.emit(0x8B00_0000 | (lreg << 5)); // add x0, lreg, x0
+                            self.asm.emit(0x8B00_0000 | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Sub => {
-                            self.asm.emit(0xCB00_0000 | (lreg << 5)); // sub x0, lreg, x0
+                            self.asm.emit(0xCB00_0000 | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Mul => {
-                            self.asm.emit(0x9B00_7C00 | (lreg << 5)); // mul x0, lreg, x0
+                            self.asm.emit(0x9B00_7C00 | (lreg << 5));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
-                            self.asm.emit(0x9AC0_0C00 | (lreg << 5)); // sdiv x0, lreg, x0
-                            Ok(BTy::Int)
+                            // Orkalio semantics: Int / Int produces Float (matches typeck.rs & JS)
+                            self.asm.emit(0x9E62_0000 | (lreg << 5)); // scvtf d0, lreg
+                            self.asm.emit(0x9E62_0001); // scvtf d1, x0
+                            self.asm.emit(0x1E61_1800); // fdiv d0, d0, d1
+                            self.asm.emit(0x9E66_0000); // fmov x0, d0
+                            Ok(BTy::Float)
                         }
                         BinaryOp::Mod => {
-                            // x2 = lreg / x0; x0 = lreg - x2 * x0
-                            self.asm.emit(0x9AC0_0C02 | (lreg << 5)); // sdiv x2, lreg, x0
-                            self.asm.emit(0x9B00_8040 | (lreg << 10)); // msub x0, x2, x0, lreg
+                            self.asm.emit(0x9AC0_0C02 | (lreg << 5));
+                            self.asm.emit(0x9B00_8040 | (lreg << 10));
                             Ok(BTy::Int)
                         }
                         BinaryOp::Eq
@@ -935,7 +1686,7 @@ mod arm64 {
                         | BinaryOp::LtEq
                         | BinaryOp::Gt
                         | BinaryOp::GtEq => {
-                            self.asm.emit(0xEB00_001F | (lreg << 5)); // cmp lreg, x0
+                            self.asm.emit(0xEB00_001F | (lreg << 5));
                             let cond = match op {
                                 BinaryOp::Eq => 0u32,
                                 BinaryOp::Neq => 1,
@@ -945,7 +1696,7 @@ mod arm64 {
                                 BinaryOp::LtEq => 13,
                                 _ => unreachable!(),
                             };
-                            self.asm.emit(0x9A9F_07E0 | ((cond ^ 1) << 12)); // cset x0, cond
+                            self.asm.emit(0x9A9F_07E0 | ((cond ^ 1) << 12));
                             Ok(BTy::Bool)
                         }
                         _ => Err(BIN_LIMIT),
@@ -956,30 +1707,92 @@ mod arm64 {
                     then_block,
                     else_block,
                 } => {
-                    self.emit_expr(cond)?;
-                    let j_else = self.asm.pos();
-                    self.asm.emit(0);
+                    let br_else = self.emit_branch_if_false(cond)?;
                     let has_else = else_block.is_some();
                     let ty = self.emit_block(then_block, has_else)?;
                     if let Some(eb) = else_block {
                         let j_end = self.asm.pos();
                         self.asm.emit(0);
                         let else_pos = self.asm.pos();
-                        self.asm.patch_cbz(j_else, 0, else_pos);
+                        self.patch_branch_if_false(br_else, else_pos);
                         self.emit_block(eb, true)?;
                         let end_pos = self.asm.pos();
                         self.asm.patch_b(j_end, end_pos);
                         Ok(ty)
                     } else {
                         let end_pos = self.asm.pos();
-                        self.asm.patch_cbz(j_else, 0, end_pos);
+                        self.patch_branch_if_false(br_else, end_pos);
                         Ok(BTy::Void)
                     }
                 }
                 ExprKind::Call { callee, args } => {
+                    // Support `math.sqrt(x)` and `math.abs(x)`
+                    if let ExprKind::Field { object, field } = &callee.kind {
+                        if matches!(&object.kind, ExprKind::Ident(m) if m == "math")
+                            && args.len() == 1
+                        {
+                            if field == "sqrt" {
+                                let ty = self.emit_expr(&args[0].value)?;
+                                if ty == BTy::Int {
+                                    self.asm.emit(0x9E62_0000);
+                                } else if ty == BTy::Float {
+                                    self.asm.emit(0x9E67_0000);
+                                } else {
+                                    return Err(BIN_LIMIT);
+                                }
+                                self.asm.emit(0x1E61_C000); // fsqrt d0, d0
+                                self.asm.emit(0x9E66_0000); // fmov x0, d0
+                                return Ok(BTy::Float);
+                            }
+                            if field == "abs" {
+                                let ty = self.emit_expr(&args[0].value)?;
+                                if ty == BTy::Float {
+                                    self.asm.emit(0x9E67_0000);
+                                    self.asm.emit(0x1E60_C000); // fabs d0, d0
+                                    self.asm.emit(0x9E66_0000);
+                                    return Ok(BTy::Float);
+                                }
+                                if ty == BTy::Int {
+                                    self.asm.emit(0xF100_001F); // cmp x0, #0
+                                    self.asm.emit(0xDA80_B400); // csneg x0, x0, x0, ge -> wait cond GE=10: 0xDA80_A400!
+                                                                // Correct: CSNEG Xd, Xn, Xm, cond = 0xDA80_0400 | (Xm<<16) | (cond<<12) | (Xn<<5) | Xd
+                                                                // Replace previous line: overwrite cleanly!
+                                    let last = self.asm.insns.len() - 1;
+                                    self.asm.insns[last] = 0xDA80_A400;
+                                    return Ok(BTy::Int);
+                                }
+                                return Err(BIN_LIMIT);
+                            }
+                        }
+                        return Err(BIN_LIMIT);
+                    }
                     let ExprKind::Ident(n) = &callee.kind else {
                         return Err(BIN_LIMIT);
                     };
+                    if n == "float" && args.len() == 1 {
+                        let ty = self.emit_expr(&args[0].value)?;
+                        if ty == BTy::Int {
+                            self.asm.emit(0x9E62_0000);
+                            self.asm.emit(0x9E66_0000);
+                            return Ok(BTy::Float);
+                        }
+                        if ty == BTy::Float {
+                            return Ok(BTy::Float);
+                        }
+                        return Err(BIN_LIMIT);
+                    }
+                    if n == "int" && args.len() == 1 {
+                        let ty = self.emit_expr(&args[0].value)?;
+                        if ty == BTy::Float {
+                            self.asm.emit(0x9E67_0000);
+                            self.asm.emit(0x9E78_0000); // fcvtzs x0, d0
+                            return Ok(BTy::Int);
+                        }
+                        if ty == BTy::Int {
+                            return Ok(BTy::Int);
+                        }
+                        return Err(BIN_LIMIT);
+                    }
                     if n == "print" && args.len() == 1 {
                         if let ExprKind::Str(s) = &args[0].value.kind {
                             let mut bytes = s.as_bytes().to_vec();
@@ -1000,6 +1813,12 @@ mod arm64 {
                                 let at = self.asm.pos();
                                 self.asm.emit(0);
                                 self.asm.print_i64_patches.push(at);
+                                return Ok(BTy::Void);
+                            }
+                            BTy::Float => {
+                                let at = self.asm.pos();
+                                self.asm.emit(0);
+                                self.asm.print_f64_patches.push(at);
                                 return Ok(BTy::Void);
                             }
                             BTy::Bool => {
@@ -1070,13 +1889,12 @@ mod arm64 {
         let mut fn_addrs = Vec::with_capacity(fns.len());
         for f in fns {
             fn_addrs.push(asm.pos());
-            // Prologue: save fp/lr + x19..x24, reserve 256B local spill frame
-            asm.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
-            asm.emit(0xA9BF_53F3); // stp x19, x20, [sp, #-16]!
-            asm.emit(0xA9BF_5BF5); // stp x21, x22, [sp, #-16]!
-            asm.emit(0xA9BF_63F7); // stp x23, x24, [sp, #-16]!
-            asm.emit(0x9100_03FD); // mov x29, sp
-            asm.emit(0xD104_03FF); // sub sp, sp, #256
+            asm.emit(0xA9BF_7BFD);
+            asm.emit(0xA9BF_53F3);
+            asm.emit(0xA9BF_5BF5);
+            asm.emit(0xA9BF_63F7);
+            asm.emit(0x9100_03FD);
+            asm.emit(0xD104_03FF);
 
             let mut fg = FnGen {
                 asm: &mut asm,
@@ -1085,10 +1903,10 @@ mod arm64 {
                 next_slot: 0,
                 ret_patches: Vec::new(),
                 loops: Vec::new(),
+                hoisted_mod: None,
                 true_str,
                 false_str,
             };
-            // Store incoming parameters x0..x5 BEFORE emitting consts (which overwrite x0!)
             for (i, p) in f.params.iter().enumerate() {
                 let pt = map_bty(&p.ty)?;
                 let loc = fg.alloc_local(&p.name, pt)?;
@@ -1106,35 +1924,41 @@ mod arm64 {
             for rp in fg.ret_patches {
                 fg.asm.patch_b(rp, epilogue);
             }
-            asm.emit(0x9100_03BF); // mov sp, x29
-            asm.emit(0xA8C1_63F7); // ldp x23, x24, [sp], #16
-            asm.emit(0xA8C1_5BF5); // ldp x21, x22, [sp], #16
-            asm.emit(0xA8C1_53F3); // ldp x19, x20, [sp], #16
-            asm.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
-            asm.emit(0xD65F_03C0); // ret
+            asm.emit(0x9100_03BF);
+            asm.emit(0xA8C1_63F7);
+            asm.emit(0xA8C1_5BF5);
+            asm.emit(0xA8C1_53F3);
+            asm.emit(0xA8C1_7BFD);
+            asm.emit(0xD65F_03C0);
         }
 
         let print_i64_addr = asm.emit_print_i64_helper();
-        Ok(asm.finalize(&fn_addrs, print_i64_addr))
+        let print_f64_addr = asm.emit_print_f64_helper();
+        Ok(asm.finalize(&fn_addrs, print_i64_addr, print_f64_addr))
     }
 }
 
 // ============================================================================
-// Direct x86_64 Code Generator (Linux x86_64 SysV ABI)
+// Direct x86_64 Code Generator (Linux x86_64 ELF64 & Windows x86_64 PE32+)
 // ============================================================================
 
 mod x86_64 {
     use super::*;
 
-    // Callee-saved regs: rbx=3, r12=12, r13=13, r14=14, r15=15
-    const CALLEE_REGS: [u8; 5] = [3, 12, 13, 14, 15];
-    // Arg regs: rdi=7, rsi=6, rdx=2, rcx=1, r8=8, r9=9
-    const ARG_REGS: [u8; 6] = [7, 6, 2, 1, 8, 9];
+    const CALLEE_REGS: [u8; 5] = [3, 12, 13, 14, 15]; // rbx, r12..r15 (callee-saved on SysV & Win64)
+    const ARG_REGS: [u8; 6] = [7, 6, 2, 1, 8, 9]; // internal ABI: rdi, rsi, rdx, rcx, r8, r9
+
+    pub struct Compiled {
+        pub code: Vec<u8>,
+        pub iat_get_std_handle: Vec<usize>,
+        pub iat_write_file: Vec<usize>,
+        pub iat_exit_process: Vec<usize>,
+    }
 
     #[derive(Clone, Copy)]
     enum Loc {
         Reg(u8),
-        Stack(i32), // [rbp - off] (off >= 48)
+        Stack(i32),
     }
 
     struct LoopCtx {
@@ -1145,19 +1969,31 @@ mod x86_64 {
     struct Asm {
         buf: Vec<u8>,
         strings: Vec<Vec<u8>>,
-        str_patches: Vec<(usize, usize)>, // (disp32_pos, str_id)
+        str_patches: Vec<(usize, usize)>,
         call_patches: Vec<(usize, usize)>,
         print_i64_patches: Vec<usize>,
+        print_f64_patches: Vec<usize>,
+        win_write_patches: Vec<usize>,
+        iat_get_std_handle: Vec<usize>,
+        iat_write_file: Vec<usize>,
+        iat_exit_process: Vec<usize>,
+        windows: bool,
     }
 
     impl Asm {
-        fn new() -> Self {
+        fn new(windows: bool) -> Self {
             Self {
                 buf: Vec::new(),
                 strings: Vec::new(),
                 str_patches: Vec::new(),
                 call_patches: Vec::new(),
                 print_i64_patches: Vec::new(),
+                print_f64_patches: Vec::new(),
+                win_write_patches: Vec::new(),
+                iat_get_std_handle: Vec::new(),
+                iat_write_file: Vec::new(),
+                iat_exit_process: Vec::new(),
+                windows,
             }
         }
         fn pos(&self) -> usize {
@@ -1213,14 +2049,20 @@ mod x86_64 {
             self.emit(&[0, 0, 0, 0]);
             at
         }
+        fn emit_jcc_placeholder(&mut self, jcc_op2: u8) -> usize {
+            self.emit(&[0x0F, jcc_op2]);
+            let at = self.pos();
+            self.emit(&[0, 0, 0, 0]);
+            at
+        }
         fn emit_jz_placeholder(&mut self) -> usize {
-            self.emit(&[0x48, 0x85, 0xC0, 0x0F, 0x84]); // test rax, rax; jz rel32
+            self.emit(&[0x48, 0x85, 0xC0, 0x0F, 0x84]);
             let at = self.pos();
             self.emit(&[0, 0, 0, 0]);
             at
         }
         fn emit_jnz_placeholder(&mut self) -> usize {
-            self.emit(&[0x48, 0x85, 0xC0, 0x0F, 0x85]); // test rax, rax; jnz rel32
+            self.emit(&[0x48, 0x85, 0xC0, 0x0F, 0x85]);
             let at = self.pos();
             self.emit(&[0, 0, 0, 0]);
             at
@@ -1229,51 +2071,190 @@ mod x86_64 {
             let rel = (target as isize - (at as isize + 4)) as i32;
             self.buf[at..at + 4].copy_from_slice(&rel.to_le_bytes());
         }
-        fn emit_print_i64_helper(&mut self) -> usize {
-            // void ae_print_i64(rax): formats signed rax + '\n' on stack & writes via Linux SYS_write
+        /// Writes `rdx` bytes from `rsi` to stdout (Linux syscall or Win32 helper).
+        fn emit_write_rsi_rdx(&mut self) {
+            if self.windows {
+                self.buf.push(0xE8);
+                let at = self.pos();
+                self.emit(&[0, 0, 0, 0]);
+                self.win_write_patches.push(at);
+            } else {
+                self.emit(&[0xB8, 1, 0, 0, 0]); // mov eax, 1 (SYS_write)
+                self.emit(&[0xBF, 1, 0, 0, 0]); // mov edi, 1 (stdout)
+                self.emit(&[0x0F, 0x05]); // syscall
+            }
+        }
+        /// Constant signed division/mod of `rax` by `d >= 2` via magic high-multiply (zero `idiv`).
+        fn emit_const_sdiv_or_mod_rax(&mut self, d: i64, is_mod: bool) {
+            let (magic, shift, add_needed) = signed_div_magic(d);
+            // Save original n in rcx
+            self.mov_rr(1, 0); // mov rcx, rax
+            self.mov_imm64(10, magic); // mov r10, magic
+            self.emit(&[0x49, 0xF7, 0xEA]); // imul r10 (rdx:rax = rax * r10)
+            if add_needed {
+                self.emit(&[0x48, 0x01, 0xCA]); // add rdx, rcx
+            }
+            if shift > 0 {
+                self.emit(&[0x48, 0xC1, 0xFA, shift as u8]); // sar rdx, shift
+            }
+            // r8 = (rcx as u64) >> 63; rdx += r8
+            self.mov_rr(8, 1);
+            self.emit(&[0x49, 0xC1, 0xE8, 63]); // shr r8, 63
+            self.emit(&[0x4C, 0x01, 0xC2]); // add rdx, r8
+            if is_mod {
+                self.mov_imm64(10, d);
+                self.emit(&[0x49, 0x0F, 0xAF, 0xD2]); // imul rdx, r10
+                self.mov_rr(0, 1); // mov rax, rcx
+                self.emit(&[0x48, 0x29, 0xD0]); // sub rax, rdx
+            } else {
+                self.mov_rr(0, 2); // mov rax, rdx
+            }
+        }
+        fn emit_win_write_helper(&mut self) -> usize {
+            // void ae_win_write(rsi=buf, rdx=len) using Win64 ABI
             let entry = self.pos();
             self.emit(&[0x55, 0x48, 0x89, 0xE5]); // push rbp; mov rbp, rsp
-            self.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48
-                                                // r8 = rbp (end), r9 = rbp (cursor), r10 = neg flag
-            self.mov_rr(8, 5); // mov r8, rbp
-            self.mov_rr(9, 5); // mov r9, rbp
-                               // dec r9; mov byte [r9], 10
+            self.emit(&[0x53, 0x41, 0x54]); // push rbx; push r12 (now rsp % 16 == 0)
+            self.mov_rr(3, 6); // mov rbx, rsi
+            self.mov_rr(12, 2); // mov r12, rdx
+            self.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (32 shadow + 8 arg5 + 8 written)
+                                                // mov ecx, -11 (STD_OUTPUT_HANDLE)
+            self.emit(&[0xB9, 0xF5, 0xFF, 0xFF, 0xFF]);
+            // call [rip + iat_GetStdHandle]
+            self.emit(&[0xFF, 0x15]);
+            let p_gsh = self.pos();
+            self.emit(&[0, 0, 0, 0]);
+            self.iat_get_std_handle.push(p_gsh);
+            // WriteFile(rcx=rax, rdx=rbx, r8=r12, r9=&[rsp+40], [rsp+32]=0)
+            self.mov_rr(1, 0); // mov rcx, rax
+            self.mov_rr(2, 3); // mov rdx, rbx
+            self.mov_rr(8, 12); // mov r8, r12
+            self.emit(&[0x4C, 0x8D, 0x4C, 0x24, 40]); // lea r9, [rsp+40]
+            self.emit(&[0x48, 0xC7, 0x44, 0x24, 32, 0, 0, 0, 0]); // mov qword ptr [rsp+32], 0
+            self.emit(&[0xFF, 0x15]);
+            let p_wf = self.pos();
+            self.emit(&[0, 0, 0, 0]);
+            self.iat_write_file.push(p_wf);
+            self.emit(&[0x48, 0x83, 0xC4, 48]); // add rsp, 48
+            self.emit(&[0x41, 0x5C, 0x5B, 0x5D, 0xC3]); // pop r12; pop rbx; pop rbp; ret
+            entry
+        }
+        fn emit_print_i64_helper(&mut self) -> usize {
+            let entry = self.pos();
+            self.emit(&[0x55, 0x48, 0x89, 0xE5]);
+            self.emit(&[0x48, 0x83, 0xEC, 48]);
+            self.mov_rr(8, 5);
+            self.mov_rr(9, 5);
             self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, 10]);
-            // xor r10, r10
             self.emit(&[0x4D, 0x31, 0xD2]);
-            // test rax, rax; jns skip_neg
             self.emit(&[0x48, 0x85, 0xC0, 0x79, 0x06]);
-            // mov r10d, 1; neg rax (3+3=6? wait: 41 BA 01 00 00 00 is 6 bytes, use r10b: 41 B2 01 = 3 bytes, neg rax = 48 F7 D8 = 3 bytes -> total 6 bytes!)
             self.emit(&[0x41, 0xB2, 0x01, 0x48, 0xF7, 0xD8]);
-            // mov r11, 10
             self.mov_imm64(11, 10);
             let loop_top = self.pos();
-            // xor rdx, rdx; div r11 (48 31 D2; 49 F7 F3)
             self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]);
-            // add dl, '0' (80 C2 30); dec r9 (49 FF C9); mov [r9], dl (41 88 11)
             self.emit(&[0x80, 0xC2, 0x30, 0x49, 0xFF, 0xC9, 0x41, 0x88, 0x11]);
             let j_loop = self.emit_jnz_placeholder();
             self.patch_rel32(j_loop, loop_top);
-            // test r10, r10; jz skip_minus (4D 85 D2; 74 07)
             self.emit(&[0x4D, 0x85, 0xD2, 0x74, 0x07]);
-            // dec r9 (49 FF C9); mov byte [r9], '-' (41 C6 01 2D) -> 3 + 4 = 7 bytes!
             self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, b'-']);
-            // write(1, r9, r8 - r9)
-            self.emit(&[0xB8, 1, 0, 0, 0]); // mov eax, 1 (SYS_write)
-            self.emit(&[0xBF, 1, 0, 0, 0]); // mov edi, 1 (stdout)
-            self.mov_rr(6, 9); // mov rsi, r9
-            self.mov_rr(2, 8); // mov rdx, r8
-            self.emit(&[0x4C, 0x29, 0xCA]); // sub rdx, r9
-            self.emit(&[0x0F, 0x05]); // syscall
-            self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]); // mov rsp, rbp; pop rbp; ret
+            self.mov_rr(6, 9);
+            self.mov_rr(2, 8);
+            self.emit(&[0x4C, 0x29, 0xCA]);
+            self.emit_write_rsi_rdx();
+            self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]);
             entry
         }
-        fn finalize(mut self, fn_addrs: &[usize], print_i64_addr: usize) -> Vec<u8> {
+        fn emit_print_f64_helper(&mut self) -> usize {
+            // void ae_print_f64(rax = f64_bits): formats up to 6 trimmed decimal places + '\n'
+            let entry = self.pos();
+            self.emit(&[0x55, 0x48, 0x89, 0xE5]);
+            self.emit(&[0x48, 0x83, 0xEC, 64]);
+            self.mov_rr(8, 5); // r8 = end
+            self.mov_rr(9, 5); // r9 = cursor
+            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, 10]); // '\n'
+                                                                  // r10 = sign bit (rax >> 63)
+            self.mov_rr(10, 0);
+            self.emit(&[0x49, 0xC1, 0xEA, 63]); // shr r10, 63
+                                                // Clear sign bit of rax: abs_bits
+            self.mov_imm64(1, 0x7FFF_FFFF_FFFF_FFFFu64 as i64);
+            self.emit(&[0x48, 0x21, 0xC8]); // and rax, rcx
+                                            // xmm0 = f64(rax) * 1_000_000.0 + 0.5 -> rax = cvttsd2si(xmm0)
+            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+            self.mov_imm64(1, 1_000_000.0f64.to_bits() as i64);
+            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+            self.emit(&[0xF2, 0x0F, 0x59, 0xC1]); // mulsd xmm0, xmm1
+            self.mov_imm64(1, 0.5f64.to_bits() as i64);
+            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+            self.emit(&[0xF2, 0x0F, 0x58, 0xC1]); // addsd xmm0, xmm1
+            self.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                                                        // If scaled == 0, clear r10 (avoid "-0")
+            self.emit(&[0x48, 0x85, 0xC0, 0x75, 0x03, 0x4D, 0x31, 0xD2]);
+            // rax = int_part, rdx = frac_part via div 1_000_000
+            self.mov_imm64(11, 1_000_000);
+            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]); // xor rdx, rdx; div r11
+                                                              // Save int_part in rdi (7), frac in rax, r11 = 10
+            self.mov_rr(7, 0); // rdi = int_part
+            self.mov_rr(0, 2); // rax = frac_part
+            self.mov_imm64(11, 10);
+            let skip_frac = self.emit_jz_placeholder();
+            // rcx = 6 digits; trim trailing zeros
+            self.mov_imm64(1, 6);
+            let trim_top = self.pos();
+            self.mov_rr(6, 0); // rsi = frac backup
+            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]); // div 10 -> q=rax, r=rdx
+            self.emit(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+            let trim_done = self.emit_jcc_placeholder(0x85); // jnz trim_done
+            self.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
+            let j_trim = self.emit_jmp_placeholder();
+            self.patch_rel32(j_trim, trim_top);
+            let trim_end = self.pos();
+            self.patch_rel32(trim_done, trim_end);
+            self.mov_rr(0, 6); // restore frac into rax
+            let frac_loop = self.pos();
+            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]);
+            self.emit(&[0x80, 0xC2, 0x30, 0x49, 0xFF, 0xC9, 0x41, 0x88, 0x11]);
+            self.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
+            let j_frac = self.emit_jcc_placeholder(0x85); // jnz frac_loop
+            self.patch_rel32(j_frac, frac_loop);
+            // Push '.'
+            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, b'.']);
+            let int_start = self.pos();
+            self.patch_rel32(skip_frac, int_start);
+            self.mov_rr(0, 7); // rax = int_part
+            let int_loop = self.pos();
+            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]);
+            self.emit(&[0x80, 0xC2, 0x30, 0x49, 0xFF, 0xC9, 0x41, 0x88, 0x11]);
+            let j_int = self.emit_jnz_placeholder();
+            self.patch_rel32(j_int, int_loop);
+            self.emit(&[0x4D, 0x85, 0xD2, 0x74, 0x07]);
+            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, b'-']);
+            self.mov_rr(6, 9);
+            self.mov_rr(2, 8);
+            self.emit(&[0x4C, 0x29, 0xCA]);
+            self.emit_write_rsi_rdx();
+            self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]);
+            entry
+        }
+        fn finalize(
+            mut self,
+            fn_addrs: &[usize],
+            print_i64_addr: usize,
+            print_f64_addr: usize,
+            win_write_addr: Option<usize>,
+        ) -> Compiled {
             for (at, fi) in std::mem::take(&mut self.call_patches) {
                 self.patch_rel32(at, fn_addrs[fi]);
             }
             for at in std::mem::take(&mut self.print_i64_patches) {
                 self.patch_rel32(at, print_i64_addr);
+            }
+            for at in std::mem::take(&mut self.print_f64_patches) {
+                self.patch_rel32(at, print_f64_addr);
+            }
+            if let Some(wa) = win_write_addr {
+                for at in std::mem::take(&mut self.win_write_patches) {
+                    self.patch_rel32(at, wa);
+                }
             }
             let code_len = self.buf.len();
             let mut rodata = Vec::new();
@@ -1286,7 +2267,12 @@ mod x86_64 {
                 self.patch_rel32(at, str_offsets[sid]);
             }
             self.buf.extend_from_slice(&rodata);
-            self.buf
+            Compiled {
+                code: self.buf,
+                iat_get_std_handle: self.iat_get_std_handle,
+                iat_write_file: self.iat_write_file,
+                iat_exit_process: self.iat_exit_process,
+            }
         }
     }
 
@@ -1319,14 +2305,12 @@ mod x86_64 {
         }
 
         fn emit_write_str(&mut self, sid: usize, len: i64) {
-            self.asm.emit(&[0xB8, 1, 0, 0, 0]); // mov eax, 1 (SYS_write)
-            self.asm.emit(&[0xBF, 1, 0, 0, 0]); // mov edi, 1
             self.asm.emit(&[0x48, 0x8D, 0x35]); // lea rsi, [rip + disp32]
             let at = self.asm.pos();
             self.asm.emit(&[0, 0, 0, 0]);
             self.asm.str_patches.push((at, sid));
             self.asm.mov_imm64(2, len); // mov rdx, len
-            self.asm.emit(&[0x0F, 0x05]); // syscall
+            self.asm.emit_write_rsi_rdx();
         }
 
         fn emit_block(&mut self, block: &Block, tail_val: bool) -> Result<BTy, &'static str> {
@@ -1343,7 +2327,12 @@ mod x86_64 {
                     } => {
                         let mut ty = self.emit_expr(value)?;
                         if let Some(t) = ann {
-                            ty = map_bty(t)?;
+                            let ann_ty = map_bty(t)?;
+                            if ty == BTy::Int && ann_ty == BTy::Float {
+                                self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                            }
+                            ty = ann_ty;
                         }
                         if ty == BTy::Str || ty == BTy::Void {
                             return Err(BIN_LIMIT);
@@ -1355,8 +2344,12 @@ mod x86_64 {
                         let ExprKind::Ident(n) = &target.kind else {
                             return Err(BIN_LIMIT);
                         };
-                        let (loc, _) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
-                        self.emit_expr(value)?;
+                        let (loc, l_ty) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
+                        let vty = self.emit_expr(value)?;
+                        if vty == BTy::Int && l_ty == BTy::Float {
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                        }
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Return { value, .. } => {
@@ -1408,11 +2401,11 @@ mod x86_64 {
 
                         let top = self.asm.pos();
                         self.asm.load_loc(0, vloc);
-                        self.asm.load_loc(1, eloc); // rcx
+                        self.asm.load_loc(1, eloc);
                         self.asm.emit(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
-                        let setcc = if inclusive { 0x9Eu8 } else { 0x9Cu8 }; // setle / setl
-                        self.asm.emit(&[0x0F, setcc, 0xC0, 0x48, 0x0F, 0xB6, 0xC0]);
-                        let j_exit = self.asm.emit_jz_placeholder();
+                        let j_exit =
+                            self.asm
+                                .emit_jcc_placeholder(if inclusive { 0x8F } else { 0x8D }); // jg / jge
                         self.loops.push(LoopCtx {
                             break_patches: Vec::new(),
                             cont_patches: Vec::new(),
@@ -1421,7 +2414,7 @@ mod x86_64 {
                         let lctx = self.loops.pop().unwrap();
                         let step = self.asm.pos();
                         self.asm.load_loc(0, vloc);
-                        self.asm.emit(&[0x48, 0x83, 0xC0, 1]); // add rax, 1
+                        self.asm.emit(&[0x48, 0x83, 0xC0, 1]);
                         self.asm.store_loc(0, vloc);
                         let j_back = self.asm.emit_jmp_placeholder();
                         self.asm.patch_rel32(j_back, top);
@@ -1466,6 +2459,10 @@ mod x86_64 {
                     self.asm.mov_imm64(0, *n);
                     Ok(BTy::Int)
                 }
+                ExprKind::Float(f) => {
+                    self.asm.mov_imm64(0, f.to_bits() as i64);
+                    Ok(BTy::Float)
+                }
                 ExprKind::Bool(b) => {
                     self.asm.mov_imm64(0, if *b { 1 } else { 0 });
                     Ok(BTy::Bool)
@@ -1479,8 +2476,13 @@ mod x86_64 {
                     let ty = self.emit_expr(expr)?;
                     match op {
                         UnaryOp::Neg if ty == BTy::Int => {
-                            self.asm.emit(&[0x48, 0xF7, 0xD8]); // neg rax
+                            self.asm.emit(&[0x48, 0xF7, 0xD8]);
                             Ok(BTy::Int)
+                        }
+                        UnaryOp::Neg if ty == BTy::Float => {
+                            self.asm.mov_imm64(1, i64::MIN);
+                            self.asm.emit(&[0x48, 0x31, 0xC8]); // xor rax, rcx
+                            Ok(BTy::Float)
                         }
                         UnaryOp::Not if ty == BTy::Bool => {
                             self.asm.emit(&[
@@ -1508,10 +2510,94 @@ mod x86_64 {
                         self.asm.patch_rel32(j_true, end);
                         return Ok(BTy::Bool);
                     }
-                    self.emit_expr(left)?;
+                    // Fast path: magic-number modulo by positive constant
+                    if *op == BinaryOp::Mod {
+                        if let ExprKind::Int(d) = right.kind {
+                            if d >= 2 {
+                                let lty = self.emit_expr(left)?;
+                                if lty == BTy::Int {
+                                    self.asm.emit_const_sdiv_or_mod_rax(d, true);
+                                    return Ok(BTy::Int);
+                                }
+                                return Err(BIN_LIMIT);
+                            }
+                        }
+                    }
+                    let lty = self.emit_expr(left)?;
                     self.asm.buf.push(0x50); // push rax
-                    self.emit_expr(right)?;
-                    self.asm.emit(&[0x48, 0x89, 0xC1, 0x58]); // mov rcx, rax; pop rax
+                    let rty = self.emit_expr(right)?;
+                    self.asm.emit(&[0x48, 0x89, 0xC1, 0x58]); // mov rcx, rax; pop rax (left=rax, right=rcx)
+                    if lty == BTy::Float || rty == BTy::Float {
+                        if lty == BTy::Int {
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+                        } else {
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                        }
+                        if rty == BTy::Int {
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC9]); // cvtsi2sd xmm1, rcx
+                        } else {
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                        }
+                        return match op {
+                            BinaryOp::Add => {
+                                self.asm.emit(&[0xF2, 0x0F, 0x58, 0xC1]);
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Sub => {
+                                self.asm.emit(&[0xF2, 0x0F, 0x5C, 0xC1]);
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Mul => {
+                                self.asm.emit(&[0xF2, 0x0F, 0x59, 0xC1]);
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Div => {
+                                self.asm.emit(&[0xF2, 0x0F, 0x5E, 0xC1]);
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                                Ok(BTy::Float)
+                            }
+                            BinaryOp::Gt => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
+                                self.asm.emit(&[0x0F, 0x97, 0xC0, 0x48, 0x0F, 0xB6, 0xC0]);
+                                Ok(BTy::Bool)
+                            }
+                            BinaryOp::GtEq => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
+                                self.asm.emit(&[0x0F, 0x93, 0xC0, 0x48, 0x0F, 0xB6, 0xC0]);
+                                Ok(BTy::Bool)
+                            }
+                            BinaryOp::Lt => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC8]); // ucomisd xmm1, xmm0
+                                self.asm.emit(&[0x0F, 0x97, 0xC0, 0x48, 0x0F, 0xB6, 0xC0]);
+                                Ok(BTy::Bool)
+                            }
+                            BinaryOp::LtEq => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC8]);
+                                self.asm.emit(&[0x0F, 0x93, 0xC0, 0x48, 0x0F, 0xB6, 0xC0]);
+                                Ok(BTy::Bool)
+                            }
+                            BinaryOp::Eq => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
+                                self.asm.emit(&[
+                                    0x0F, 0x94, 0xC0, 0x0F, 0x9B, 0xC1, 0x20, 0xC8, 0x48, 0x0F,
+                                    0xB6, 0xC0,
+                                ]);
+                                Ok(BTy::Bool)
+                            }
+                            BinaryOp::Neq => {
+                                self.asm.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
+                                self.asm.emit(&[
+                                    0x0F, 0x95, 0xC0, 0x0F, 0x9A, 0xC1, 0x08, 0xC8, 0x48, 0x0F,
+                                    0xB6, 0xC0,
+                                ]);
+                                Ok(BTy::Bool)
+                            }
+                            _ => Err(BIN_LIMIT),
+                        };
+                    }
                     match op {
                         BinaryOp::Add => {
                             self.asm.emit(&[0x48, 0x01, 0xC8]);
@@ -1526,8 +2612,12 @@ mod x86_64 {
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
-                            self.asm.emit(&[0x48, 0x99, 0x48, 0xF7, 0xF9]);
-                            Ok(BTy::Int)
+                            // Orkalio semantics: Int / Int produces Float (matches typeck.rs & JS)
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC9]); // cvtsi2sd xmm1, rcx
+                            self.asm.emit(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                            Ok(BTy::Float)
                         }
                         BinaryOp::Mod => {
                             self.asm
@@ -1540,7 +2630,7 @@ mod x86_64 {
                         | BinaryOp::LtEq
                         | BinaryOp::Gt
                         | BinaryOp::GtEq => {
-                            self.asm.emit(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
+                            self.asm.emit(&[0x48, 0x39, 0xC8]);
                             let cc = match op {
                                 BinaryOp::Eq => 0x94u8,
                                 BinaryOp::Neq => 0x95,
@@ -1580,9 +2670,68 @@ mod x86_64 {
                     }
                 }
                 ExprKind::Call { callee, args } => {
+                    if let ExprKind::Field { object, field } = &callee.kind {
+                        if matches!(&object.kind, ExprKind::Ident(m) if m == "math")
+                            && args.len() == 1
+                        {
+                            if field == "sqrt" {
+                                let ty = self.emit_expr(&args[0].value)?;
+                                if ty == BTy::Int {
+                                    self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                                } else if ty == BTy::Float {
+                                    self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
+                                } else {
+                                    return Err(BIN_LIMIT);
+                                }
+                                self.asm.emit(&[0xF2, 0x0F, 0x51, 0xC0]); // sqrtsd xmm0, xmm0
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                                return Ok(BTy::Float);
+                            }
+                            if field == "abs" {
+                                let ty = self.emit_expr(&args[0].value)?;
+                                if ty == BTy::Float {
+                                    self.asm.mov_imm64(1, 0x7FFF_FFFF_FFFF_FFFFu64 as i64);
+                                    self.asm.emit(&[0x48, 0x21, 0xC8]);
+                                    return Ok(BTy::Float);
+                                }
+                                if ty == BTy::Int {
+                                    // cqo; xor rax, rdx; sub rax, rdx
+                                    self.asm
+                                        .emit(&[0x48, 0x99, 0x48, 0x31, 0xD0, 0x48, 0x29, 0xD0]);
+                                    return Ok(BTy::Int);
+                                }
+                                return Err(BIN_LIMIT);
+                            }
+                        }
+                        return Err(BIN_LIMIT);
+                    }
                     let ExprKind::Ident(n) = &callee.kind else {
                         return Err(BIN_LIMIT);
                     };
+                    if n == "float" && args.len() == 1 {
+                        let ty = self.emit_expr(&args[0].value)?;
+                        if ty == BTy::Int {
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                            return Ok(BTy::Float);
+                        }
+                        if ty == BTy::Float {
+                            return Ok(BTy::Float);
+                        }
+                        return Err(BIN_LIMIT);
+                    }
+                    if n == "int" && args.len() == 1 {
+                        let ty = self.emit_expr(&args[0].value)?;
+                        if ty == BTy::Float {
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]);
+                            return Ok(BTy::Int);
+                        }
+                        if ty == BTy::Int {
+                            return Ok(BTy::Int);
+                        }
+                        return Err(BIN_LIMIT);
+                    }
                     if n == "print" && args.len() == 1 {
                         if let ExprKind::Str(s) = &args[0].value.kind {
                             let mut bytes = s.as_bytes().to_vec();
@@ -1599,6 +2748,13 @@ mod x86_64 {
                                 let at = self.asm.pos();
                                 self.asm.emit(&[0, 0, 0, 0]);
                                 self.asm.print_i64_patches.push(at);
+                                return Ok(BTy::Void);
+                            }
+                            BTy::Float => {
+                                self.asm.buf.push(0xE8);
+                                let at = self.asm.pos();
+                                self.asm.emit(&[0, 0, 0, 0]);
+                                self.asm.print_f64_patches.push(at);
                                 return Ok(BTy::Void);
                             }
                             BTy::Bool => {
@@ -1621,7 +2777,7 @@ mod x86_64 {
                     }
                     for a in args {
                         self.emit_expr(&a.value)?;
-                        self.asm.buf.push(0x50); // push rax
+                        self.asm.buf.push(0x50);
                     }
                     for i in (0..args.len()).rev() {
                         let r = ARG_REGS[i];
@@ -1631,7 +2787,7 @@ mod x86_64 {
                             self.asm.buf.push(0x58 + r);
                         }
                     }
-                    self.asm.buf.push(0xE8); // call rel32
+                    self.asm.buf.push(0xE8);
                     let at = self.asm.pos();
                     self.asm.emit(&[0, 0, 0, 0]);
                     self.asm.call_patches.push((at, fidx));
@@ -1647,22 +2803,35 @@ mod x86_64 {
         consts: &[&ConstDecl],
         fn_sigs: &HashMap<String, (usize, BTy)>,
         main_idx: usize,
-    ) -> Result<Vec<u8>, &'static str> {
-        let mut asm = Asm::new();
+        windows: bool,
+    ) -> Result<Compiled, &'static str> {
+        let mut asm = Asm::new(windows);
         let true_str = asm.add_string(b"true\n".to_vec());
         let false_str = asm.add_string(b"false\n".to_vec());
 
-        // Entry `_start`: call main(), then Linux SYS_exit(0)
-        asm.buf.push(0xE8);
-        let call_main_at = asm.pos();
-        asm.emit(&[0, 0, 0, 0]);
-        asm.call_patches.push((call_main_at, main_idx));
-        asm.emit(&[0xB8, 60, 0, 0, 0, 0x31, 0xFF, 0x0F, 0x05]);
+        // Entry `_start`: call main(), then exit(0)
+        if windows {
+            asm.emit(&[0x48, 0x83, 0xEC, 40]); // sub rsp, 40 (32 shadow + 16B align)
+            asm.buf.push(0xE8);
+            let call_main_at = asm.pos();
+            asm.emit(&[0, 0, 0, 0]);
+            asm.call_patches.push((call_main_at, main_idx));
+            asm.emit(&[0x31, 0xC9]); // xor ecx, ecx
+            asm.emit(&[0xFF, 0x15]); // call [rip + iat_ExitProcess]
+            let p_exit = asm.pos();
+            asm.emit(&[0, 0, 0, 0]);
+            asm.iat_exit_process.push(p_exit);
+        } else {
+            asm.buf.push(0xE8);
+            let call_main_at = asm.pos();
+            asm.emit(&[0, 0, 0, 0]);
+            asm.call_patches.push((call_main_at, main_idx));
+            asm.emit(&[0xB8, 60, 0, 0, 0, 0x31, 0xFF, 0x0F, 0x05]);
+        }
 
         let mut fn_addrs = Vec::with_capacity(fns.len());
         for f in fns {
             fn_addrs.push(asm.pos());
-            // Prologue: push rbp; mov rbp, rsp; save rbx, r12..r15 (5*8=40B), sub rsp, 264 -> aligned!
             asm.emit(&[
                 0x55, 0x48, 0x89, 0xE5, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
             ]);
@@ -1696,14 +2865,66 @@ mod x86_64 {
             for rp in fg.ret_patches {
                 fg.asm.patch_rel32(rp, epilogue);
             }
-            // Restore rsp = rbp - 40, pop r15..r12, rbx, rbp, ret
-            asm.emit(&[0x48, 0x8D, 0x65, (-40i8) as u8]); // lea rsp, [rbp - 40]
+            asm.emit(&[0x48, 0x8D, 0x65, (-40i8) as u8]);
             asm.emit(&[
                 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0xC3,
             ]);
         }
 
         let print_i64_addr = asm.emit_print_i64_helper();
-        Ok(asm.finalize(&fn_addrs, print_i64_addr))
+        let print_f64_addr = asm.emit_print_f64_helper();
+        let win_write_addr = if windows {
+            Some(asm.emit_win_write_helper())
+        } else {
+            None
+        };
+        Ok(asm.finalize(&fn_addrs, print_i64_addr, print_f64_addr, win_write_addr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signed_div_magic;
+
+    #[test]
+    fn signed_div_magic_exact_across_divisors() {
+        let divisors = [
+            2i64,
+            3,
+            5,
+            7,
+            10,
+            16,
+            100,
+            997,
+            1_000_000_007,
+            1_000_000_009,
+            i64::MAX,
+        ];
+        let mut samples = vec![i64::MIN, i64::MIN + 1, i64::MAX, i64::MAX - 1];
+        samples.extend(-512i64..=512);
+        samples.extend([
+            1_000_000_006,
+            1_000_000_007,
+            1_000_000_008,
+            -1_000_000_007,
+            -1_000_000_008,
+        ]);
+        for d in divisors {
+            let (magic, shift, add_needed) = signed_div_magic(d);
+            for &n in &samples {
+                let mut q = ((n as i128 * magic as i128) >> 64) as i64;
+                if add_needed {
+                    q = q.wrapping_add(n);
+                }
+                if shift > 0 {
+                    q >>= shift;
+                }
+                q = q.wrapping_add(((n as u64) >> 63) as i64);
+                assert_eq!(q, n / d, "n={n}, d={d}");
+                let rem = n.wrapping_sub(q.wrapping_mul(d));
+                assert_eq!(rem, n % d, "rem n={n}, d={d}");
+            }
+        }
     }
 }
