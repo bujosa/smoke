@@ -19,6 +19,7 @@ pub mod minify;
 pub mod mobile;
 pub mod native;
 pub mod optimize;
+pub mod sourcemap;
 pub mod test_runner;
 mod themes;
 pub mod wasm;
@@ -199,6 +200,31 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
         }
     }
     fs::write(path, contents).map_err(|e| e.to_string())
+}
+
+/// Write `ssr.mjs`, the page renderer that a generated `server.mjs` loads from
+/// its own directory. A program with no view has none, and a stale one is removed.
+fn write_ssr_module(program: &Program, dir: &Path, minify: bool) -> Result<(), String> {
+    let path = dir.join("ssr.mjs");
+    match web::emit_ssr_module(program) {
+        Some(code) if minify => write_if_changed(&path, &minify::minify_js(&code)),
+        Some(code) => write_if_changed(&path, &code),
+        None => {
+            let _ = fs::remove_file(&path);
+            Ok(())
+        }
+    }
+}
+
+/// Write or remove the map that belongs to a generated file.
+fn write_source_map(path: &Path, map: Option<String>) -> Result<(), String> {
+    match map {
+        Some(json) => write_if_changed(path, &json),
+        None => {
+            let _ = fs::remove_file(path);
+            Ok(())
+        }
+    }
 }
 
 fn build_program_inner(
@@ -402,6 +428,7 @@ fn build_program_inner(
                 path,
             });
         }
+        write_ssr_module(program, &dir, options.minify)?;
         copy_extern_modules(program, files, &dir, "postgres", &mut artifacts)?;
     }
     if target == BuildTarget::Mysql {
@@ -430,6 +457,7 @@ fn build_program_inner(
                 path,
             });
         }
+        write_ssr_module(program, &dir, options.minify)?;
         copy_extern_modules(program, files, &dir, "mysql", &mut artifacts)?;
     }
     if target == BuildTarget::Mongo {
@@ -454,17 +482,17 @@ fn build_program_inner(
                 path,
             });
         }
+        write_ssr_module(program, &dir, options.minify)?;
         copy_extern_modules(program, files, &dir, "mongo", &mut artifacts)?;
     }
     if matches!(target, BuildTarget::All | BuildTarget::Server) {
         let server_dir = out_dir.join("server");
         fs::create_dir_all(&server_dir).map_err(|e| e.to_string())?;
         let server_path = server_dir.join("server.mjs");
-        let mut code = backend::emit_server(program);
-        if options.minify {
-            code = minify::minify_js(&code);
-        }
+        let (code, map) = backend::emit_server_mapped(program, options.minify, files, &server_dir);
         write_if_changed(&server_path, &code)?;
+        write_source_map(&server_dir.join("server.mjs.map"), map)?;
+        write_ssr_module(program, &server_dir, options.minify)?;
         artifacts.push(BuildArtifact {
             target: "server".to_string(),
             path: server_path,
@@ -475,12 +503,13 @@ fn build_program_inner(
     if matches!(target, BuildTarget::All | BuildTarget::Web) {
         let web_dir = out_dir.join("web");
         fs::create_dir_all(&web_dir).map_err(|e| e.to_string())?;
-        let bundle = web::emit_bundle(program, options.minify);
+        let (bundle, map) = web::emit_bundle_mapped(program, options.minify, files, &web_dir);
         let html_path = web_dir.join("index.html");
         let js_path = web_dir.join("app.js");
         let css_path = web_dir.join("styles.css");
         write_if_changed(&html_path, &bundle.html)?;
         write_if_changed(&js_path, &bundle.js)?;
+        write_source_map(&web_dir.join("app.js.map"), map)?;
         write_if_changed(&css_path, &bundle.css)?;
         artifacts.push(BuildArtifact {
             target: "web".to_string(),

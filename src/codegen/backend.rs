@@ -1973,11 +1973,22 @@ function __ae_redactRpc(val) {
 }
 
 pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
-    let mut out = String::new();
+    emit_services_marked(program, ctx, false)
+}
+
+/// The services, optionally with source map markers on each service, method
+/// and statement line.
+fn emit_services_marked(program: &Program, ctx: &EmitCtx, mark: bool) -> String {
+    use super::sourcemap;
+    let mut all = String::new();
     for item in &program.items {
         if let Item::Service(s) = item {
-            out.push_str(&format!("const {} = {{\n", s.name));
+            if mark {
+                all.push_str(&sourcemap::mark(s.name_span.start));
+            }
+            all.push_str(&format!("const {} = {{\n", s.name));
             for m in &s.methods {
+                let mut out = String::new();
                 let params: Vec<String> = m.params.iter().map(|p| p.name.clone()).collect();
                 let needs_admin = m.uses.iter().any(|u| u.name == "auth.admin");
                 let needs_user = needs_admin || m.uses.iter().any(|u| u.name == "auth.user");
@@ -2009,11 +2020,15 @@ pub fn emit_services_js(program: &Program, ctx: &EmitCtx) -> String {
                 }
                 out.push_str(&emit_fn_body(m, ctx, "    ", Some(&s.name)));
                 out.push_str("  },\n");
+                if mark {
+                    out = sourcemap::annotate_fn(&out, m, ctx);
+                }
+                all.push_str(&out);
             }
-            out.push_str("};\n\n");
+            all.push_str("};\n\n");
         }
     }
-    out
+    all
 }
 
 /// Typed RPC argument decoders: every `POST /_aether/rpc/Service/method` payload is validated
@@ -2403,6 +2418,32 @@ pub fn emit_server(program: &Program) -> String {
         program,
         EmitCtx::from_program(program),
         ServerDbDriver::Sqlite,
+        false,
+    )
+}
+
+/// The server with a Source Map v3 for `server.mjs`, written next to it in
+/// `map_dir`. Without the project files there are no positions to map and the
+/// code is the same as [`emit_server`], minified if asked.
+pub(super) fn emit_server_mapped(
+    program: &Program,
+    minify: bool,
+    files: Option<&crate::span::FileMap>,
+    map_dir: &std::path::Path,
+) -> (String, Option<String>) {
+    let marked = emit_server_with(
+        program,
+        EmitCtx::from_program(program),
+        ServerDbDriver::Sqlite,
+        files.is_some(),
+    );
+    super::sourcemap::finish(
+        &marked,
+        minify,
+        "server.mjs",
+        files,
+        map_dir,
+        super::sourcemap::Content::Server,
     )
 }
 
@@ -2411,6 +2452,7 @@ pub fn emit_postgres_server(program: &Program) -> String {
         program,
         EmitCtx::for_async_db(program),
         ServerDbDriver::Postgres,
+        false,
     )
 }
 
@@ -2419,6 +2461,7 @@ pub fn emit_mysql_server(program: &Program) -> String {
         program,
         EmitCtx::for_async_db(program),
         ServerDbDriver::Mysql,
+        false,
     )
 }
 
@@ -2427,10 +2470,11 @@ pub fn emit_mongo_server(program: &Program) -> String {
         program,
         EmitCtx::for_async_db(program),
         ServerDbDriver::Mongo,
+        false,
     )
 }
 
-fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> String {
+fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver, mark: bool) -> String {
     let brand = crate::brand::Brand::for_program(program).title();
 
     // Service dispatch table and auth requirement metadata
@@ -2528,8 +2572,17 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
     }
     body.push_str(&emit_enums_js(program));
     body.push_str(&emit_models_js(program, &ctx));
-    body.push_str(&emit_server_fns_js(program, &ctx));
-    body.push_str(&emit_services_js(program, &ctx));
+    let server_fns = emit_server_fns_js(program, &ctx);
+    if mark {
+        body.push_str(&super::sourcemap::annotate_decls(
+            &server_fns,
+            program,
+            &ctx,
+        ));
+    } else {
+        body.push_str(&server_fns);
+    }
+    body.push_str(&emit_services_marked(program, &ctx, mark));
     body.push_str(&emit_db_schema_js(program, &ctx));
     if needs_db {
         body.push_str(
@@ -2569,6 +2622,8 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
         "const __aeUseHookPipeline = {use_hook_pipeline};\n"
     ));
     body.push_str(&format!("const __aeCompilerName = \"{brand}\";\n"));
+    let has_views = program.items.iter().any(|i| matches!(i, Item::View(_)));
+    body.push_str(&format!("const __aeHasViews = {has_views};\n"));
     let out = &mut body;
     out.push_str(
         r#"const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2597,6 +2652,7 @@ const MIME = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -2795,7 +2851,7 @@ const __aeOpenApiBuf = Buffer.from(__aetherOpenApiJson, "utf8");
 const __aeOpenApiGzip = __aeNodeZlib.gzipSync(__aeOpenApiBuf, { level: 6 });
 const __aeOpenApiEtag = `W/"oa-${crypto.createHash("sha1").update(__aeOpenApiBuf).digest("hex").slice(0, 12)}"`;
 const __aeStaticCache = new Map();
-const __aeCompressibleExts = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".md"]);
+const __aeCompressibleExts = new Set([".html", ".js", ".mjs", ".css", ".json", ".map", ".svg", ".txt", ".md"]);
 function __ae_getStaticAsset(filePath) {
   let cached = __aeStaticCache.get(filePath);
   if (cached) return cached;
@@ -2810,6 +2866,41 @@ function __ae_getStaticAsset(filePath) {
   cached = { raw, gzip, etag, mime, ext };
   if (__aeStaticCache.size < 256) __aeStaticCache.set(filePath, cached);
   return cached;
+}
+
+// Page routes are rendered on the server. `ssr.mjs`, next to this file, holds
+// every routed view as a pure function from its starting state to HTML. It is
+// loaded on the first page request, and again under `dev` when it is rebuilt.
+// A missing or failing renderer only costs the prerender: the static shell is
+// sent and the browser renders the page.
+const __aeWebIndex = path.join(WEB_DIR, "index.html");
+const __aeSsr = { on: __aeHasViews && process.env.AETHER_SSR !== "0", file: path.join(__dirname, "ssr.mjs"), stamp: null, mod: null, warned: false };
+function __ae_wantsPage(req, pathname) {
+  return String(req.headers.accept || "").includes("text/html") || !/\.[A-Za-z0-9]{1,8}$/.test(pathname);
+}
+async function __ae_ssrPage(doc, pathname) {
+  if (!__aeSsr.on) return null;
+  try {
+    if (!__aeSsr.mod || __aeDevHook) {
+      if (!__aeNodeFs.existsSync(__aeSsr.file)) {
+        __aeSsr.mod = null;
+        __aeSsr.on = Boolean(__aeDevHook);
+        return null;
+      }
+      const stamp = __aeNodeFs.statSync(__aeSsr.file).mtimeMs;
+      if (__aeSsr.stamp !== stamp) {
+        __aeSsr.mod = await import(new URL("./ssr.mjs?v=" + stamp, import.meta.url).href);
+        __aeSsr.stamp = stamp;
+      }
+    }
+    return __aeSsr.mod.page(doc, pathname);
+  } catch (e) {
+    if (!__aeSsr.warned) {
+      __aeSsr.warned = true;
+      console.error("[aether] Server rendering is off, pages fall back to the static shell:", e && e.message ? e.message : e);
+    }
+    return null;
+  }
 }
 "#,
     );
@@ -3823,15 +3914,49 @@ const __aeHandleHttp = async (req, res) => {
   }
   if (__aeNodeFs.existsSync(filePath)) {
     const ext = path.extname(filePath);
+    // A page request: send the route rendered inside the document, not the empty shell.
+    let ssrHtml = null;
+    if (__aeSsr.on && filePath === __aeWebIndex && __ae_wantsPage(req, pathname)) {
+      ssrHtml = await __ae_ssrPage(__aeNodeFs.readFileSync(filePath, "utf8"), pathname);
+    }
     if (__aeDevHook) {
       if (ext === ".html" && typeof __aeDevHook.transformHtml === "function") {
-        const html = __aeDevHook.transformHtml(__aeNodeFs.readFileSync(filePath, "utf8"));
+        const html = __aeDevHook.transformHtml(ssrHtml ?? __aeNodeFs.readFileSync(filePath, "utf8"));
         writeHead(200, { "Content-Type": MIME[ext] || "text/html; charset=utf-8" });
         res.end(html);
         return;
       }
-      writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-      __aeNodeFs.createReadStream(filePath).pipe(res);
+      if (ssrHtml == null) {
+        writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+        __aeNodeFs.createReadStream(filePath).pipe(res);
+        return;
+      }
+    }
+    if (ssrHtml != null) {
+      const raw = Buffer.from(ssrHtml, "utf8");
+      const etag = `W/"ssr-${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
+      if (req.headers["if-none-match"] === etag) {
+        writeHead(304, { ETag: etag });
+        res.end();
+        return;
+      }
+      const useGzip = raw.length >= 1024 && __aeAcceptsGzip(res.__aeAcceptEnc);
+      const body = useGzip ? __aeNodeZlib.gzipSync(raw, { level: 4 }) : raw;
+      const hdrs = {
+        "Content-Type": MIME[".html"],
+        "Content-Length": String(body.length),
+        "ETag": etag,
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "X-Aether-Render": "server",
+      };
+      if (useGzip) {
+        hdrs["Content-Encoding"] = "gzip";
+        hdrs["Vary"] = "Accept-Encoding";
+      }
+      writeHead(200, hdrs);
+      res.end(body);
       return;
     }
     const asset = __ae_getStaticAsset(filePath);

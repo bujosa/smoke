@@ -140,6 +140,8 @@ pub fn emit_edge_worker(program: &Program) -> String {
         ));
     }
 
+    // Page routes render in the worker. A program with no view has no renderer.
+    body.push_str(&super::web::emit_ssr_inline(program));
     body.push_str(EDGE_FETCH_HANDLER_JS);
 
     let core = emit_core_runtime_pruned(program, true, &body);
@@ -742,6 +744,23 @@ export default {
         const error = failure?.message || (code === 500 ? "Internal RPC error" : e.message);
         return finishEdgeErr(code, error);
       }
+    }
+
+    // Page routes: the view rendered into the document. A worker has no files, so the
+    // stylesheet and the script it links are served by the static host beside it.
+    if (__ae_ssr && (request.method === "GET" || request.method === "HEAD") && !url.pathname.startsWith("/_aether/")
+        && ((headers["accept"] || "").includes("text/html") || __ae_ssr.declares(url.pathname))) {
+      const html = __ae_ssr.page(url.pathname);
+      return done(new Response(request.method === "HEAD" ? null : (html ?? __ae_ssr.document), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "strict-origin-when-cross-origin",
+          "X-Aether-Render": html == null ? "shell" : "server",
+        },
+      }));
     }
 
     return done(__aeEdgeJson(404, { error: "Not Found" }));
