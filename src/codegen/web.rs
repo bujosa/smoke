@@ -4,7 +4,9 @@ use crate::ast::*;
 use crate::checker::route_param_names;
 use crate::codegen::find_root_view;
 use crate::codegen::js_expr::*;
+use crate::codegen::sourcemap::{self, Content};
 use crate::json::escape_str;
+use crate::span::{FileMap, Span};
 
 pub struct WebBundle {
     pub html: String,
@@ -84,6 +86,49 @@ pub fn emit_web(program: &Program) -> WebBundle {
 }
 
 pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
+    let root_view = find_root_view(program);
+    let js = emit_web_js(program, root_view, false);
+    WebBundle {
+        html: emit_html(program),
+        js: if minify {
+            super::minify::minify_js(&js)
+        } else {
+            js
+        },
+        css: emit_styles(program, minify),
+    }
+}
+
+/// The same bundle with a Source Map v3 for `app.js`, written next to it in
+/// `map_dir`. Without the project files there are no positions to map and the
+/// bundle is identical to [`emit_bundle`].
+pub(super) fn emit_bundle_mapped(
+    program: &Program,
+    minify: bool,
+    files: Option<&FileMap>,
+    map_dir: &std::path::Path,
+) -> (WebBundle, Option<String>) {
+    let root_view = find_root_view(program);
+    let marked = emit_web_js(program, root_view, files.is_some());
+    let (js, map) = sourcemap::finish(
+        &marked,
+        minify,
+        "app.js",
+        files,
+        map_dir,
+        Content::Browser(program),
+    );
+    let bundle = WebBundle {
+        html: emit_html(program),
+        js,
+        css: emit_styles(program, minify),
+    };
+    (bundle, map)
+}
+
+/// The static document. A server that renders the route replaces the shell
+/// inside `#app`; any other host serves this file unchanged.
+pub(super) fn emit_html(program: &Program) -> String {
     let format = crate::brand::Brand::for_program(program);
     let root_view = find_root_view(program);
     let mut seo = StaticSeoMeta::default();
@@ -153,7 +198,7 @@ pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
     };
 
     let lang_esc = html_escape(seo.lang.as_deref().unwrap_or("en"));
-    let html = format!(
+    format!(
         r#"<!DOCTYPE html>
 <html lang="{lang}" data-theme="{theme}" data-ae-theme="{theme}" data-ae-scheme="{scheme}">
 <head>
@@ -188,16 +233,7 @@ pub(super) fn emit_bundle(program: &Program, minify: bool) -> WebBundle {
         boot_fg = boot_fg,
         prefix = asset_prefix,
         heading = heading_esc,
-    );
-
-    let css = emit_styles(program, minify);
-    let js = emit_web_js(program, root_view);
-    let js = if minify {
-        super::minify::minify_js(&js)
-    } else {
-        js
-    };
-    WebBundle { html, js, css }
+    )
 }
 
 /// Encode UTF-8 bytes, including delimiters and percent signs, so arbitrary
@@ -357,7 +393,41 @@ pub(crate) fn emit_styles(program: &Program, minify: bool) -> String {
     css
 }
 
-fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
+/// How a `render` tree is being emitted.
+#[derive(Clone, Copy, Default)]
+pub(super) struct UiMode {
+    /// Inside a reusable view, whose instance keys extend the caller's.
+    in_component: bool,
+    /// Rendering to HTML on a server: there is no document and the engines
+    /// that need a browser leave a placeholder.
+    ssr: bool,
+    /// Leave a source map marker in front of each node.
+    mark: bool,
+}
+
+fn mark_at(mark: bool, span: Span) -> String {
+    if mark {
+        sourcemap::mark(span.start)
+    } else {
+        String::new()
+    }
+}
+
+fn routed_views<'a>(program: &'a Program, routes: &[&RouteDecl]) -> Vec<&'a ViewDecl> {
+    let mut seen = HashSet::new();
+    routes
+        .iter()
+        .filter(|r| seen.insert(r.view_name.as_str()))
+        .filter_map(|r| {
+            program.items.iter().find_map(|it| match it {
+                Item::View(v) if v.name == r.view_name => Some(&**v),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>, mark: bool) -> String {
     let mut base_ctx = EmitCtx::from_program(program);
     base_ctx.async_service_calls = true;
 
@@ -437,6 +507,9 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         WEB_VDOM_CREATE_HTML_JS
     });
     body.push_str(WEB_VDOM_PATCH_JS);
+    if root_view.is_some() {
+        body.push_str(WEB_HYDRATE_JS);
+    }
     if super::uses_ui(program, &["CodeBlock"]) {
         body.push_str(WEB_CODEBLOCK_HL_JS);
     }
@@ -474,7 +547,12 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         &base_ctx,
         needs_client_decoders,
     ));
-    body.push_str(&emit_client_fns_js(program, &base_ctx));
+    let client_fns = emit_client_fns_js(program, &base_ctx);
+    if mark {
+        body.push_str(&sourcemap::annotate_decls(&client_fns, program, &base_ctx));
+    } else {
+        body.push_str(&client_fns);
+    }
 
     for item in &program.items {
         if let Item::Service(s) = item {
@@ -512,7 +590,12 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
     for item in &program.items {
         if let Item::View(v) = item {
             if referenced_children.contains(&v.name) {
-                body.push_str(&emit_component_web(v, &base_ctx));
+                let mode = UiMode {
+                    in_component: true,
+                    ssr: false,
+                    mark,
+                };
+                body.push_str(&emit_component_web(v, &base_ctx, mode));
                 body.push('\n');
             }
         }
@@ -520,17 +603,9 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
 
     if multi_route {
         body.push_str(include_str!("routes.js"));
-        let mut emitted_mounts = HashSet::new();
-        for r in &routes {
-            if emitted_mounts.insert(r.view_name.clone()) {
-                if let Some(v) = program.items.iter().find_map(|it| match it {
-                    Item::View(vd) if vd.name == r.view_name => Some(vd),
-                    _ => None,
-                }) {
-                    body.push_str(&emit_view_web(v, &base_ctx, uses_modal, uses_ui_core));
-                    body.push('\n');
-                }
-            }
+        for v in routed_views(program, &routes) {
+            body.push_str(&emit_view_web(v, &base_ctx, uses_modal, uses_ui_core, mark));
+            body.push('\n');
         }
         body.push_str("const __ae_routes = __ae_routeTable([\n");
         for r in &routes {
@@ -546,7 +621,10 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         body.push_str("  const root = document.getElementById(\"app\");\n");
         body.push_str("  if (!root) return;\n");
         body.push_str("  if (typeof __ae_cleanup === \"function\") { __ae_cleanup(); __ae_cleanup = null; }\n");
-        body.push_str("  root.innerHTML = \"\";\n");
+        // The first call finds the page the server rendered and takes it over.
+        body.push_str(
+            "  if (!(root.getAttribute && root.getAttribute(\"data-ae-ssr\"))) root.innerHTML = \"\";\n",
+        );
         body.push_str("  const pathname = typeof window !== \"undefined\" ? window.location.pathname : \"/\";\n");
         body.push_str("  const matched = __ae_matchRoute(__ae_routes, pathname);\n");
         body.push_str("  if (matched) {\n");
@@ -559,7 +637,13 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
         body.push_str("}\n");
         body.push_str("__ae_mountCurrentRoute();\n");
     } else if let Some(view) = root_view {
-        body.push_str(&emit_view_web(view, &base_ctx, uses_modal, uses_ui_core));
+        body.push_str(&emit_view_web(
+            view,
+            &base_ctx,
+            uses_modal,
+            uses_ui_core,
+            mark,
+        ));
         body.push_str(&format!(
             "\nmount_{}(document.getElementById(\"app\"));\n",
             view.name
@@ -578,7 +662,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>) -> String {
     out
 }
 
-fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
+fn view_ctx(view: &ViewDecl, base_ctx: &EmitCtx) -> EmitCtx {
     let mut ctx = base_ctx.clone();
     ctx.state_prefix = "state".to_string();
     ctx.schedule_fn = "__ae_schedule".to_string();
@@ -593,6 +677,34 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     for m in &view.methods {
         ctx.async_fns.insert(m.name.clone());
     }
+    ctx
+}
+
+fn emit_method(m: &FnDecl, ctx: &EmitCtx, mark: bool) -> String {
+    let text = indent_block(&emit_fn_js(m, ctx, true), "  ");
+    if mark {
+        sourcemap::annotate_fn(&text, m, ctx)
+    } else {
+        text
+    }
+}
+
+fn emit_hook_body(block: &Block, ctx: &EmitCtx, indent: &str, mark: bool) -> String {
+    let text = emit_block_body(block, ctx, false, indent);
+    if mark {
+        format!(
+            "{}{}",
+            sourcemap::mark(block.span.start),
+            sourcemap::annotate_block(&text, 0, block, ctx)
+        )
+    } else {
+        text
+    }
+}
+
+fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx, mode: UiMode) -> String {
+    let ctx = view_ctx(view, base_ctx);
+    let here = mark_at(mode.mark, view.name_span);
 
     let has_lifecycle = !view.states.is_empty()
         || view.on_mount.is_some()
@@ -602,7 +714,7 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
 
     let mut out = String::new();
     out.push_str(&format!(
-        "function __view_{}(__p, __instKey, __compCtx) {{\n",
+        "{here}function __view_{}(__p, __instKey, __compCtx) {{\n",
         view.name
     ));
     out.push_str("  const __p_safe = __p || {};\n");
@@ -624,12 +736,15 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
         out.push_str("    state = {};\n");
         for s in &view.states {
             out.push_str(&format!(
-                "    state.{} = {};\n",
+                "{}    state.{} = {};\n",
+                mark_at(mode.mark, s.span),
                 s.name,
                 emit_expr(&s.init, &ctx)
             ));
         }
-        out.push_str("    if (__compCtx) __compCtx.states.set(__ck, state);\n");
+        out.push_str(&format!(
+            "{here}    if (__compCtx) __compCtx.states.set(__ck, state);\n"
+        ));
         out.push_str("  }\n");
         out.push_str("  const __ae_schedule = __compCtx ? __compCtx.schedule : () => {};\n");
         out.push_str("  const __ae_snapshotState = () => Object.fromEntries(Object.entries(state).map(([k, v]) => [k, Array.isArray(v) ? v.slice() : v]));\n");
@@ -637,21 +752,28 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     }
     for d in &view.deriveds {
         out.push_str(&format!(
-            "  const derived_{} = () => ({});\n",
+            "{}  const derived_{} = () => ({});\n",
+            mark_at(mode.mark, d.span),
             d.name,
             emit_expr(&d.expr, &ctx)
         ));
     }
     for m in &view.methods {
-        out.push_str(&indent_block(&emit_fn_js(m, &ctx, true), "  "));
+        out.push_str(&emit_method(m, &ctx, mode.mark));
     }
-    if view.on_mount.is_some() || !view.on_live.is_empty() || !view.on_channel.is_empty() {
-        out.push_str("  if (__compCtx && !__compCtx.mounted.has(__ck)) {\n");
+    // Hooks start when the browser mounts the instance. A server render has no
+    // instance to mount.
+    let has_hooks =
+        view.on_mount.is_some() || !view.on_live.is_empty() || !view.on_channel.is_empty();
+    if has_hooks && !mode.ssr {
+        out.push_str(&format!(
+            "{here}  if (__compCtx && !__compCtx.mounted.has(__ck)) {{\n"
+        ));
         out.push_str("    __compCtx.mounted.add(__ck);\n");
         out.push_str("    __compCtx.queueMount(() => {\n");
         if let Some(on_mount) = &view.on_mount {
             out.push_str("      (async () => {\n");
-            out.push_str(&emit_block_body(on_mount, &ctx, false, "        "));
+            out.push_str(&emit_hook_body(on_mount, &ctx, "        ", mode.mark));
             out.push_str("      })();\n");
         }
         for hook in &view.on_live {
@@ -660,7 +782,7 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
                 "      __compCtx.addCleanup(__ck, __ae_subscribeLive([{}], async () => {{\n",
                 models_js.join(", ")
             ));
-            out.push_str(&emit_block_body(&hook.body, &ctx, false, "        "));
+            out.push_str(&emit_hook_body(&hook.body, &ctx, "        ", mode.mark));
             out.push_str("      }));\n");
         }
         for ch in &view.on_channel {
@@ -672,13 +794,13 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
                 escape_str(&ch.channel),
                 ch.param
             ));
-            out.push_str(&emit_block_body(&ch.body, &ch_ctx, false, "        "));
+            out.push_str(&emit_hook_body(&ch.body, &ch_ctx, "        ", mode.mark));
             out.push_str("      }));\n");
         }
         out.push_str("    });\n");
         out.push_str("  }\n");
     }
-    out.push_str("  const __children = [];\n");
+    out.push_str(&format!("{here}  const __children = [];\n"));
     let mut counter = 0usize;
     let empty_loops: Vec<String> = Vec::new();
     for node in &view.render {
@@ -689,13 +811,16 @@ fn emit_component_web(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
             "  ",
             &mut counter,
             &empty_loops,
-            true,
+            mode,
         ));
     }
-    out.push_str("  const __root = __children.length === 1 ? __children[0] : __ae_h(\"div\", { className: \"ae-root\" }, __children);\n");
+    out.push_str(&format!("{here}  const __root = __children.length === 1 ? __children[0] : __ae_h(\"div\", {{ className: \"ae-root\" }}, __children);\n"));
     out.push_str("  if (__p_safe.key != null && __root && typeof __root === \"object\") __root.key = __p_safe.key;\n");
     out.push_str("  return __root;\n");
     out.push_str("}\n");
+    if mode.mark {
+        out.push_str(&sourcemap::mark_end());
+    }
     out
 }
 
@@ -704,27 +829,21 @@ fn emit_view_web(
     base_ctx: &EmitCtx,
     uses_modal: bool,
     uses_ui_core: bool,
+    mark: bool,
 ) -> String {
-    let mut ctx = base_ctx.clone();
-    ctx.state_prefix = "state".to_string();
-    ctx.schedule_fn = "__ae_schedule".to_string();
-    ctx.state_setter_mode = StateMode::SyncState;
-    ctx.async_service_calls = true;
-
-    for s in &view.states {
-        ctx.state_vars.insert(s.name.clone());
-    }
-    for d in &view.deriveds {
-        ctx.derived_vars.insert(d.name.clone());
-    }
-    for m in &view.methods {
-        ctx.async_fns.insert(m.name.clone());
-    }
+    let ctx = view_ctx(view, base_ctx);
+    let here = mark_at(mark, view.name_span);
+    let mode = UiMode {
+        in_component: false,
+        ssr: false,
+        mark,
+    };
 
     let mut out = String::new();
     out.push_str(&format!(
-        "function mount_{}(root, __routeParams = {{}}) {{\n  if (root && root.getAttribute && root.getAttribute(\"data-ae-ssr\")) {{ root.innerHTML = \"\"; root.removeAttribute(\"data-ae-ssr\"); }}\n",
-        view.name
+        "{here}function mount_{}(root, __routeParams = {{}}) {{\n  const __ssr = __ae_ssrTake(root, {});\n",
+        view.name,
+        escape_str(&view.name)
     ));
     if !view.params.is_empty() {
         let pnames: Vec<String> = view.params.iter().map(|p| p.name.clone()).collect();
@@ -736,7 +855,8 @@ fn emit_view_web(
     out.push_str("  const state = {};\n");
     for s in &view.states {
         out.push_str(&format!(
-            "  state.{} = {};\n",
+            "{}  state.{} = {};\n",
+            mark_at(mark, s.span),
             s.name,
             emit_expr(&s.init, &ctx)
         ));
@@ -745,14 +865,15 @@ fn emit_view_web(
 
     for d in &view.deriveds {
         out.push_str(&format!(
-            "  const derived_{} = () => ({});\n",
+            "{}  const derived_{} = () => ({});\n",
+            mark_at(mark, d.span),
             d.name,
             emit_expr(&d.expr, &ctx)
         ));
     }
     out.push('\n');
 
-    out.push_str("  const __ae_snapshotState = () => Object.fromEntries(Object.entries(state).map(([k, v]) => [k, Array.isArray(v) ? v.slice() : v]));\n");
+    out.push_str(&format!("{here}  const __ae_snapshotState = () => Object.fromEntries(Object.entries(state).map(([k, v]) => [k, Array.isArray(v) ? v.slice() : v]));\n"));
     out.push_str(
         "  const __ae_restoreState = (snap) => { Object.assign(state, snap); __ae_schedule(); };\n",
     );
@@ -793,18 +914,14 @@ fn emit_view_web(
     out.push_str("  }\n\n");
 
     for m in &view.methods {
-        out.push_str(&indent_block(&emit_fn_js(m, &ctx, true), "  "));
+        out.push_str(&emit_method(m, &ctx, mark));
         out.push('\n');
     }
 
-    out.push_str("  function renderView() {\n");
+    out.push_str(&format!("{here}  function renderView() {{\n"));
     // A route can render a fragment without Page. Do not carry over the
     // preceding screen's palette or motion defaults in that case.
-    if !view
-        .render
-        .iter()
-        .any(|node| matches!(node, UiNode::Element { tag, .. } if tag == "Page"))
-    {
+    if !has_page(view) {
         out.push_str("    __ae_useTheme(\"dark\");\n");
     }
     if uses_modal {
@@ -822,10 +939,12 @@ fn emit_view_web(
             "    ",
             &mut counter,
             &empty_loops,
-            false,
+            mode,
         ));
     }
-    out.push_str("    for (const __ck of Array.from(__compStates.keys())) {\n");
+    out.push_str(&format!(
+        "{here}    for (const __ck of Array.from(__compStates.keys())) {{\n"
+    ));
     out.push_str("      if (!__compCtx.active.has(__ck)) {\n");
     out.push_str("        __compStates.delete(__ck);\n");
     out.push_str("        __compMounted.delete(__ck);\n");
@@ -836,7 +955,9 @@ fn emit_view_web(
     out.push_str("    return __children.length === 1 ? __children[0] : __ae_h(\"div\", { className: \"ae-root\" }, __children);\n");
     out.push_str("  }\n\n");
 
-    out.push_str("  __prevVNode = __ae_patch(root, null, renderView());\n");
+    // A page rendered by the server for this view is taken over in place. Any
+    // other content of the root is replaced in one step, with no empty frame.
+    out.push_str("  __prevVNode = __ae_mount(root, renderView(), __ssr);\n");
     if uses_ui_core {
         out.push_str("  __ae_flushFocus();\n");
     }
@@ -844,7 +965,7 @@ fn emit_view_web(
 
     if let Some(on_mount) = &view.on_mount {
         out.push_str("  (async () => {\n");
-        out.push_str(&emit_block_body(on_mount, &ctx, false, "    "));
+        out.push_str(&emit_hook_body(on_mount, &ctx, "    ", mark));
         out.push_str("  })();\n");
     }
 
@@ -854,7 +975,7 @@ fn emit_view_web(
             "  __liveCleanups.push(__ae_subscribeLive([{}], async () => {{\n    if (__disposed) return;\n",
             models_js.join(", ")
         ));
-        out.push_str(&emit_block_body(&hook.body, &ctx, false, "    "));
+        out.push_str(&emit_hook_body(&hook.body, &ctx, "    ", mark));
         out.push_str("  }));\n");
     }
 
@@ -867,11 +988,11 @@ fn emit_view_web(
             escape_str(&ch.channel),
             ch.param
         ));
-        out.push_str(&emit_block_body(&ch.body, &ch_ctx, false, "    "));
+        out.push_str(&emit_hook_body(&ch.body, &ch_ctx, "    ", mark));
         out.push_str("  }));\n");
     }
 
-    out.push_str("  return () => {\n");
+    out.push_str(&format!("{here}  return () => {{\n"));
     out.push_str("    __disposed = true;\n");
     out.push_str("    for (const __fn of __liveCleanups) { try { __fn(); } catch (_) {} }\n");
     out.push_str("    __liveCleanups.length = 0;\n");
@@ -881,7 +1002,282 @@ fn emit_view_web(
     out.push_str("    __compMounted.clear();\n");
     out.push_str("  };\n");
     out.push_str("}\n");
+    if mark {
+        out.push_str(&sourcemap::mark_end());
+    }
     out
+}
+
+fn has_page(view: &ViewDecl) -> bool {
+    view.render
+        .iter()
+        .any(|node| matches!(node, UiNode::Element { tag, .. } if tag == "Page"))
+}
+
+/// The same view as a pure function from route parameters to its first tree:
+/// the starting state and `render`, with nothing scheduled and nothing mounted.
+fn emit_ssr_view(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
+    let ctx = view_ctx(view, base_ctx);
+    let mode = UiMode {
+        in_component: false,
+        ssr: true,
+        mark: false,
+    };
+    let mut out = format!("function __ssr_{}(__routeParams) {{\n", view.name);
+    if !view.params.is_empty() {
+        let pnames: Vec<String> = view.params.iter().map(|p| p.name.clone()).collect();
+        out.push_str(&format!(
+            "  const {{ {} }} = __routeParams || {{}};\n",
+            pnames.join(", ")
+        ));
+    }
+    out.push_str("  const state = {};\n");
+    for s in &view.states {
+        out.push_str(&format!(
+            "  state.{} = {};\n",
+            s.name,
+            emit_expr(&s.init, &ctx)
+        ));
+    }
+    for d in &view.deriveds {
+        out.push_str(&format!(
+            "  const derived_{} = () => ({});\n",
+            d.name,
+            emit_expr(&d.expr, &ctx)
+        ));
+    }
+    // Handlers are built but never called, so the names they close over only
+    // have to exist.
+    out.push_str("  const __ae_schedule = () => {};\n");
+    out.push_str("  const __ae_snapshotState = () => ({});\n");
+    out.push_str("  const __ae_restoreState = () => {};\n");
+    out.push_str("  const __compCtx = null;\n");
+    for m in &view.methods {
+        out.push_str(&emit_method(m, &ctx, false));
+    }
+    if !has_page(view) {
+        out.push_str("  __ae_useTheme(\"dark\");\n");
+    }
+    out.push_str("  const __children = [];\n");
+    let mut counter = 0usize;
+    for node in &view.render {
+        out.push_str(&emit_ui_node_web(
+            node,
+            &ctx,
+            "__children",
+            "  ",
+            &mut counter,
+            &[],
+            mode,
+        ));
+    }
+    out.push_str("  return __children.length === 1 ? __children[0] : __ae_h(\"div\", { className: \"ae-root\" }, __children);\n");
+    out.push_str("}\n");
+    out
+}
+
+fn js_opt_str(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_string(), escape_str)
+}
+
+/// One row of the server route table: the view, its renderer and the head
+/// values known at compile time, used where the render itself sets none.
+fn ssr_route_js(path: Option<&str>, view: &ViewDecl) -> String {
+    let mut seo = StaticSeoMeta::default();
+    collect_static_seo(&view.render, &mut seo);
+    let title = seo
+        .page_title
+        .or(seo.heading)
+        .unwrap_or_else(|| view.name.clone());
+    let description: Option<String> = seo.description.map(|d| d.chars().take(180).collect());
+    format!(
+        "{{ {}view: {}, render: __ssr_{}, title: {}, description: {} }}",
+        path.map(|p| format!("path: {}, ", escape_str(p)))
+            .unwrap_or_default(),
+        escape_str(&view.name),
+        view.name,
+        escape_str(&title),
+        js_opt_str(description.as_deref())
+    )
+}
+
+/// The server renderer: every routed view as a pure function to a tree, a
+/// serializer from tree to HTML and the function that places the result in the
+/// document. It declares the same names as the browser bundle, so anything a
+/// view can reference there resolves here. Returns nothing for a program with
+/// no view. `shares_router` is set where the host module already has the router.
+fn emit_ssr_body(program: &Program, shares_router: bool) -> Option<String> {
+    let root_view = find_root_view(program)?;
+    let mut base_ctx = EmitCtx::from_program(program);
+    base_ctx.async_service_calls = true;
+
+    let routes: Vec<&RouteDecl> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Route(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let multi_route = routes.len() > 1
+        || routes
+            .iter()
+            .any(|r| !route_param_names(&r.path).is_empty());
+    let uses_ui_api = program_uses_ident_in_exprs(program, "ui", false);
+    let uses_ui_core = uses_ui_api || super::uses_ui(program, &["Link", "CodeBlock", "FileUpload"]);
+    let uses_channel =
+        program_uses_view_channels(program) || program_uses_ident(program, "realtime");
+    let needs_client_decoders = program_uses_ident_in_exprs(program, "json", false)
+        || program
+            .items
+            .iter()
+            .any(|it| matches!(it, Item::Fn(f) if f.extern_from.is_some()));
+
+    let mut body = String::new();
+    body.push_str(&super::themes::web_registry(&program.themes));
+    body.push_str(WEB_SSR_RUNTIME_JS);
+    // Browser APIs are only named by handlers, which a server never calls.
+    if uses_ui_core {
+        body.push_str("const ui = __ae_ssrIdle;\n");
+    }
+    if program_uses_ident_in_exprs(program, "storage", false) {
+        body.push_str("const storage = { get: () => \"\", set() {}, remove() {} };\n");
+    }
+    if program_uses_ident_in_exprs(program, "device", false) {
+        body.push_str("const device = __ae_ssrIdle;\n");
+    }
+    if uses_channel {
+        body.push_str("const realtime = __ae_ssrIdle;\n");
+    }
+    if super::uses_ui(program, &["Tabs"]) {
+        body.push_str(WEB_TABS_JS);
+    }
+    if super::uses_ui(program, &["CodeBlock"]) {
+        body.push_str(WEB_CODEBLOCK_HL_JS);
+    }
+    if super::uses_ui(program, &["Chart"]) {
+        body.push_str(CHART_WEB_JS);
+    }
+    if super::uses_ui(program, &["Motion"]) {
+        body.push_str(include_str!("motion.js"));
+        body.push_str(include_str!("motion_web.js"));
+    }
+    let uses_scene = super::uses_ui(program, &["Scene", "Shape"]);
+    if uses_scene {
+        body.push_str(include_str!("scene.js"));
+        body.push_str(include_str!("scene_web.js"));
+    }
+    if super::uses_ui(program, &["FileUpload"]) {
+        body.push_str(include_str!("file_upload_web.js"));
+    }
+    body.push_str(&emit_enums_js_opt(program, needs_client_decoders));
+    body.push_str(&emit_models_js_opt(
+        program,
+        &base_ctx,
+        needs_client_decoders,
+    ));
+    body.push_str(&emit_client_fns_js(program, &base_ctx));
+    for item in &program.items {
+        if let Item::Service(s) = item {
+            body.push_str(&format!("const {} = __ae_ssrIdle;\n", s.name));
+        }
+    }
+
+    let mut referenced_children = HashSet::new();
+    let mut has_hold = false;
+    for item in &program.items {
+        if let Item::View(v) = item {
+            super::visit_ui_tags(&v.render, false, &mut |tag, props| {
+                has_hold |= tag == "Button" && get_prop(props, "on_long_press").is_some();
+                if base_ctx.views.contains(tag) {
+                    referenced_children.insert(tag.to_owned());
+                }
+            });
+        }
+    }
+    if has_hold {
+        body.push_str(include_str!("hold_web.js"));
+    }
+    let mode = UiMode {
+        in_component: true,
+        ssr: true,
+        mark: false,
+    };
+    for item in &program.items {
+        if let Item::View(v) = item {
+            if referenced_children.contains(&v.name) {
+                body.push_str(&emit_component_web(v, &base_ctx, mode));
+            }
+        }
+    }
+
+    if multi_route {
+        if !shares_router {
+            body.push_str(include_str!("routes.js"));
+        }
+        for v in routed_views(program, &routes) {
+            body.push_str(&emit_ssr_view(v, &base_ctx));
+        }
+        body.push_str("const __ae_ssrTable = __ae_routeTable([\n");
+        for r in &routes {
+            if let Some(v) = program.items.iter().find_map(|it| match it {
+                Item::View(v) if v.name == r.view_name => Some(v),
+                _ => None,
+            }) {
+                body.push_str(&format!("  {},\n", ssr_route_js(Some(&r.path), v)));
+            }
+        }
+        body.push_str("]);\n");
+        body.push_str("const __ae_ssrDeclared = { ...__ae_ssrTable, fallback: null };\n");
+        body.push_str("function __ae_ssrFind(pathname, declared) {\n  return __ae_matchRoute(declared ? __ae_ssrDeclared : __ae_ssrTable, pathname);\n}\n");
+    } else {
+        body.push_str(&emit_ssr_view(root_view, &base_ctx));
+        body.push_str(&format!(
+            "const __ae_ssrOnly = {};\n",
+            ssr_route_js(None, root_view)
+        ));
+        body.push_str("function __ae_ssrFind(pathname, declared) {\n  if (declared && String(pathname || \"/\").split(/[?#]/)[0].replace(/\\/+$/, \"\") !== \"\") return null;\n  return { route: __ae_ssrOnly, params: {} };\n}\n");
+    }
+    body.push_str(&format!(
+        "const __ae_ssrBrand = {};\n",
+        escape_str(crate::brand::Brand::for_program(program).title())
+    ));
+    if uses_scene {
+        body.push_str("function __ae_ssrReset() { __ae_paintId = 0; }\n");
+    } else {
+        body.push_str("function __ae_ssrReset() {}\n");
+    }
+    body.push_str(WEB_SSR_PAGE_JS);
+    Some(body)
+}
+
+/// `ssr.mjs`, the renderer as its own ES module next to the Node server. The
+/// server imports it on the first page request, so a view edit never changes
+/// `server.mjs` and a renderer that fails to load only costs the prerender.
+pub(super) fn emit_ssr_module(program: &Program) -> Option<String> {
+    let body = emit_ssr_body(program, false)?;
+    let core = emit_core_runtime_pruned(program, false, &body);
+    let mut out = String::with_capacity(core.len() + body.len() + 160);
+    out.push_str("// Generated server renderer: route -> HTML, with no DOM\n");
+    out.push_str(&core);
+    out.push_str(&body);
+    out.push_str(
+        "export { __ae_ssrPage as page, __ae_ssrRender as render, __ae_ssrDeclares as declares };\n",
+    );
+    Some(out)
+}
+
+/// The renderer for a single-file worker: `const __ae_ssr`, or null without a
+/// view. It reads the core runtime and the router of the module around it and
+/// carries the document, because a worker has no file to read it from.
+pub(super) fn emit_ssr_inline(program: &Program) -> String {
+    let Some(body) = emit_ssr_body(program, true) else {
+        return "const __ae_ssr = null;\n".to_string();
+    };
+    format!(
+        "const __ae_ssr = (() => {{\n  try {{\n{body}const __ae_ssrDocument = {};\nreturn {{ document: __ae_ssrDocument, page: (pathname) => __ae_ssrPage(__ae_ssrDocument, pathname), declares: __ae_ssrDeclares }};\n  }} catch (_) {{\n    return null;\n  }}\n}})();\n",
+        escape_str(&emit_html(program))
+    )
 }
 
 fn emit_ui_node_web(
@@ -891,7 +1287,28 @@ fn emit_ui_node_web(
     indent: &str,
     counter: &mut usize,
     loop_keys: &[String],
-    in_component: bool,
+    mode: UiMode,
+) -> String {
+    let text = emit_ui_node_inner(node, ctx, target, indent, counter, loop_keys, mode);
+    if !mode.mark {
+        return text;
+    }
+    let (UiNode::Element { span, .. }
+    | UiNode::If { span, .. }
+    | UiNode::IfLet { span, .. }
+    | UiNode::Match { span, .. }
+    | UiNode::For { span, .. }) = node;
+    format!("{}{}", sourcemap::mark(span.start), text)
+}
+
+fn emit_ui_node_inner(
+    node: &UiNode,
+    ctx: &EmitCtx,
+    target: &str,
+    indent: &str,
+    counter: &mut usize,
+    loop_keys: &[String],
+    mode: UiMode,
 ) -> String {
     match node {
         UiNode::If {
@@ -910,7 +1327,7 @@ fn emit_ui_node_web(
                     &next_indent,
                     counter,
                     loop_keys,
-                    in_component,
+                    mode,
                 ));
             }
             if !else_nodes.is_empty() {
@@ -923,7 +1340,7 @@ fn emit_ui_node_web(
                         &next_indent,
                         counter,
                         loop_keys,
-                        in_component,
+                        mode,
                     ));
                 }
             }
@@ -968,7 +1385,7 @@ fn emit_ui_node_web(
                     &body_indent,
                     counter,
                     loop_keys,
-                    in_component,
+                    mode,
                 ));
             }
             if !else_nodes.is_empty() {
@@ -981,7 +1398,7 @@ fn emit_ui_node_web(
                         &body_indent,
                         counter,
                         loop_keys,
-                        in_component,
+                        mode,
                     ));
                 }
             }
@@ -1021,7 +1438,7 @@ fn emit_ui_node_web(
                         &body_indent,
                         counter,
                         loop_keys,
-                        in_component,
+                        mode,
                     ));
                 }
                 out.push_str(&format!("{}}}\n", inner));
@@ -1059,7 +1476,7 @@ fn emit_ui_node_web(
                     &next_indent,
                     counter,
                     &next_loops,
-                    in_component,
+                    mode,
                 ));
             }
             out.push_str(&format!("{}}}\n", indent));
@@ -1069,15 +1486,16 @@ fn emit_ui_node_web(
             tag,
             props,
             children,
+            span,
             ..
         } => emit_element_web(
-            (tag, props, children),
+            (tag, props, children, *span),
             ctx,
             target,
             indent,
             counter,
             loop_keys,
-            in_component,
+            mode,
         ),
     }
 }
@@ -1155,6 +1573,10 @@ fn layout_style(props: &[UiProp], ctx: &EmitCtx) -> String {
 // Reuse the existing UI control-flow emitter for if, if let, match and for.
 // The draw closure captures view state, but the clock belongs to this Canvas.
 pub(super) fn canvas_spec(props: &[UiProp], children: &[UiNode], ctx: &EmitCtx) -> String {
+    canvas_spec_mode(props, children, ctx, UiMode::default())
+}
+
+fn canvas_spec_mode(props: &[UiProp], children: &[UiNode], ctx: &EmitCtx, mode: UiMode) -> String {
     let options = drawing_props(props, ctx);
     let mut inner = ctx.clone();
     for name in ["seconds", "frame_ms", "progress"] {
@@ -1171,7 +1593,7 @@ pub(super) fn canvas_spec(props: &[UiProp], children: &[UiNode], ctx: &EmitCtx) 
             "    ",
             &mut id,
             &[],
-            false,
+            mode,
         ));
     }
     format!("{{ {options} draw: (frame_ms, seconds, progress) => {{\n    const __ae_ink = [];\n{body}    return __ae_ink;\n  }} }}")
@@ -1193,15 +1615,15 @@ fn drawing_props(props: &[UiProp], ctx: &EmitCtx) -> String {
 }
 
 fn emit_element_web(
-    element: (&str, &[UiProp], &[UiNode]),
+    element: (&str, &[UiProp], &[UiNode], Span),
     ctx: &EmitCtx,
     target: &str,
     indent: &str,
     counter: &mut usize,
     loop_keys: &[String],
-    in_component: bool,
+    mode: UiMode,
 ) -> String {
-    let (tag, props, children) = element;
+    let (tag, props, children, span) = element;
     let my_id = *counter;
     *counter += 1;
     let child_var = format!("__c_{}", my_id);
@@ -1230,11 +1652,13 @@ fn emit_element_web(
                 &next_indent,
                 counter,
                 loop_keys,
-                in_component,
+                mode,
             ));
         }
     }
     let children_arg = if has_children {
+        // The children came first. Point the line that builds this node at it too.
+        out.push_str(&mark_at(mode.mark, span));
         child_var.as_str()
     } else {
         "[]"
@@ -1264,9 +1688,41 @@ fn emit_element_web(
         node_args.push_str(&emit_expr(class, ctx));
     }
 
+    // Engines that draw in the browser leave a sized, labelled placeholder on a
+    // server. The browser replaces it with the live element while taking over.
+    if mode.ssr && matches!(tag, "Canvas" | "Solid" | "Landscape" | "Modal") {
+        let label = get_prop(props, if tag == "Modal" { "title" } else { "alt" })
+            .map_or_else(|| "\"\"".to_string(), |e| emit_expr(e, ctx));
+        let size: String = ["width", "height", "background", "kind"]
+            .iter()
+            .filter_map(|name| {
+                get_prop(props, name).map(|e| format!(", {name}: {}", emit_expr(e, ctx)))
+            })
+            .collect();
+        let hole = format!(
+            "{target}.push(__ae_ssrHole(\"{}\", {{ alt: {label}{size} }}, {node_args}));",
+            tag.to_ascii_lowercase()
+        );
+        if tag == "Modal" {
+            let open = opt_expr(props, "open", ctx, "false");
+            out.push_str(&format!("{indent}if (Boolean({open})) {{ {hole} }}\n"));
+        } else {
+            out.push_str(&format!("{indent}{hole}\n"));
+        }
+        return out;
+    }
+
     match tag {
         "Canvas" => {
-            let spec = canvas_spec(props, children, ctx);
+            let spec = canvas_spec_mode(
+                props,
+                children,
+                ctx,
+                UiMode {
+                    mark: mode.mark,
+                    ..UiMode::default()
+                },
+            );
             out.push_str(&format!(
                 "{indent}{target}.push(__ae_film({spec}, {node_args}));\n"
             ));
@@ -1295,18 +1751,24 @@ fn emit_element_web(
         }
         "Page" => {
             if let Some(title_expr) = get_prop(props, "title") {
-                out.push_str(&format!(
-                    "{}if (typeof document !== \"undefined\") document.title = String({});\n",
-                    indent,
-                    emit_expr(title_expr, ctx)
-                ));
+                let title = emit_expr(title_expr, ctx);
+                out.push_str(&if mode.ssr {
+                    format!("{indent}__ae_ssrMeta.title = String({title});\n")
+                } else {
+                    format!(
+                        "{indent}if (typeof document !== \"undefined\") document.title = String({title});\n"
+                    )
+                });
             }
             if let Some(lang_expr) = get_prop(props, "lang") {
-                out.push_str(&format!(
-                    "{}if (typeof document !== \"undefined\" && document.documentElement) document.documentElement.lang = String({});\n",
-                    indent,
-                    emit_expr(lang_expr, ctx)
-                ));
+                let lang = emit_expr(lang_expr, ctx);
+                out.push_str(&if mode.ssr {
+                    format!("{indent}__ae_ssrMeta.lang = String({lang});\n")
+                } else {
+                    format!(
+                        "{indent}if (typeof document !== \"undefined\" && document.documentElement) document.documentElement.lang = String({lang});\n"
+                    )
+                });
             }
             out.push_str(&format!(
                 "{indent}{target}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{__pageTheme_{my_id}}}` }}, {children_arg}, {node_args}));\n"
@@ -1418,7 +1880,7 @@ fn emit_element_web(
                         &next_indent,
                         counter,
                         loop_keys,
-                        in_component,
+                        mode,
                     ));
                 }
                 child_var.clone()
@@ -1937,7 +2399,7 @@ fn emit_element_web(
                     pairs.push(format!("children: {}", children_arg));
                 }
                 let mut key_parts = Vec::new();
-                if in_component {
+                if mode.in_component {
                     key_parts.push("${__instKey || \"\"}".to_string());
                 }
                 key_parts.push(format!("s{}", my_id));
@@ -2680,6 +3142,256 @@ function __ae_patchNode(parent, oldVNode, newVNode, index) {
 
 function __ae_patch(root, oldVNode, newVNode) {
   return __ae_patchNode(root, oldVNode, newVNode, 0);
+}
+"##;
+
+// Take over a page the server rendered. The tree the browser builds is the
+// truth: nodes that already match are kept, with their focus, scroll, running
+// animations and typed text, and anything that differs is corrected in place.
+const WEB_HYDRATE_JS: &str = r##"
+function __ae_ssrTake(root, view) {
+  if (!root || !root.getAttribute || !root.getAttribute("data-ae-ssr")) return 0;
+  const mine = root.getAttribute("data-ae-ssr-view") === view;
+  for (const name of ["data-ae-ssr", "data-ae-ssr-view", "data-ae-ssr-route"]) root.removeAttribute(name);
+  return mine ? 2 : 1;
+}
+
+function __ae_hydrateEl(el, vnode) {
+  const props = vnode.props;
+  const own = new Set(["value", "checked", "selected", "disabled"]);
+  for (const k of Object.keys(props)) {
+    if (props[k] != null && props[k] !== false) own.add(k === "className" ? "class" : k.toLowerCase());
+  }
+  // What the server wrote and the tree repeats is left untouched.
+  const prev = {};
+  for (const attr of Array.from(el.attributes)) {
+    if (!own.has(attr.name.toLowerCase())) el.removeAttribute(attr.name);
+    else if (typeof props[attr.name] === "string") prev[attr.name] = attr.value;
+  }
+  if (vnode.tag !== "textarea") __ae_hydrate(el, vnode.children);
+  // Text typed before the script arrived belongs to the user: keep it and
+  // let the bound state catch up through its own input handler.
+  const typed = (vnode.tag === "input" || vnode.tag === "textarea")
+    && typeof props.onInput === "function" && el.value !== String(props.value ?? "");
+  let live = props;
+  if (typed) {
+    live = { ...props };
+    delete live.value;
+    delete prev.value;
+  }
+  __ae_applyProps(el, prev, live);
+  vnode._el = el;
+  if (typed) el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function __ae_hydrate(parent, vnodes) {
+  let cur = parent.firstChild;
+  for (const vnode of vnodes) {
+    if (typeof vnode === "string" || typeof vnode === "number") {
+      const text = String(vnode);
+      if (text !== "" && cur && cur.nodeType === 3) {
+        if (cur.nodeValue !== text) {
+          // Neighbouring texts arrive from the server as one node.
+          if (cur.nodeValue.startsWith(text)) cur.splitText(text.length);
+          else cur.nodeValue = text;
+        }
+        cur = cur.nextSibling;
+      } else {
+        parent.insertBefore(document.createTextNode(text), cur);
+      }
+    } else if (cur && cur.nodeType === 1 && cur.localName === vnode.tag) {
+      const el = cur;
+      cur = cur.nextSibling;
+      __ae_hydrateEl(el, vnode);
+    } else {
+      const dom = __ae_createDom(vnode);
+      if (cur && cur.nodeType === 1) {
+        const stale = cur;
+        cur = cur.nextSibling;
+        parent.replaceChild(dom, stale);
+      } else {
+        parent.insertBefore(dom, cur);
+      }
+    }
+  }
+  while (cur) {
+    const next = cur.nextSibling;
+    parent.removeChild(cur);
+    cur = next;
+  }
+}
+
+function __ae_mount(root, vnode, ssr) {
+  if (!ssr) return __ae_patch(root, null, vnode);
+  if (ssr === 2) {
+    try {
+      __ae_hydrate(root, [vnode]);
+      return vnode;
+    } catch (_) {}
+  }
+  // A static shell, another view's page or a failed takeover: build the tree
+  // off the document and exchange it in one step, so no frame is empty.
+  const dom = __ae_createDom(vnode);
+  if (typeof root.replaceChildren === "function") root.replaceChildren(dom);
+  else {
+    root.textContent = "";
+    root.appendChild(dom);
+  }
+  return vnode;
+}
+"##;
+
+// The tree builder without a document, and the tree as HTML text.
+const WEB_SSR_RUNTIME_JS: &str = r##"
+const __ae_builtinBars = new Map([["ocean","#081526"],["dark","#0b0d14"],["docs","#090b10"],["store","#0f172a"],["focus","#6366f1"]]);
+let __ae_activeMotion = {};
+let __ae_ssrMeta = {};
+function __ae_useTheme(value) {
+  const name = __ae_themes.has(value) || __ae_builtinBars.has(value) ? value : "dark";
+  const custom = __ae_themes.get(name);
+  __ae_activeMotion = custom?.motion || {};
+  __ae_ssrMeta.theme = name;
+  __ae_ssrMeta.scheme = (custom?.dark ?? (name !== "focus" && name !== "store")) ? "dark" : "light";
+  __ae_ssrMeta.themeColor = custom?.background ?? __ae_builtinBars.get(name);
+  return name;
+}
+
+function __ae_h(tag, props, children, key = null, cssClass) {
+  if (cssClass) {
+    props.className = props.className ? props.className + " " + cssClass : cssClass;
+  }
+  return { tag, props: props || {}, children: (children || []).flat(), key };
+}
+
+// Stands in for the browser APIs and services that a handler names.
+const __ae_ssrIdle = new Proxy(function () {}, {
+  get: (_, name) => (name === "then" ? undefined : name === Symbol.toPrimitive ? () => "" : __ae_ssrIdle),
+  apply: () => "",
+});
+
+// A canvas, a solid, a landscape or an open modal exists only in a browser.
+// The placeholder keeps its box and its label until the browser takes over.
+function __ae_ssrHole(kind, o, key, cssClass) {
+  const props = { className: "ae-ssr-hole", "data-ae-hole": kind, "aria-label": String(o.alt || o.kind || kind) };
+  if (kind === "modal") {
+    props.role = "dialog";
+    props.hidden = "";
+  } else {
+    const side = (v, d) => Math.min(4096, Math.max(1, Math.trunc(Number(v)) || d));
+    const ratio = kind === "canvas" ? side(o.width, 960) + "/" + side(o.height, 540) : kind === "solid" ? "800/510" : "16/9";
+    const paint = /^#[0-9a-f]{3,8}$/i.test(String(o.background)) ? o.background
+      : kind === "canvas" ? "#07132A" : kind === "solid" ? "#08172F" : "#081731";
+    props.role = "img";
+    props.style = "display:block;width:100%;overflow:hidden;aspect-ratio:" + ratio + ";background:" + paint;
+  }
+  return __ae_h("div", props, [], key, cssClass);
+}
+
+const __ae_ssrVoid = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const __ae_ssrEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+function __ae_ssrEsc(value) {
+  return String(value).replace(/[&<>"']/g, (c) => __ae_ssrEntities[c]);
+}
+
+function __ae_ssrHtml(node) {
+  if (node == null || node === false) return "";
+  if (typeof node !== "object") return __ae_ssrEsc(node);
+  const tag = node.tag;
+  const props = node.props || {};
+  let out = "<" + tag;
+  let text = null;
+  for (const k of Object.keys(props)) {
+    const v = props[k];
+    // Handlers and the drawing closure of a canvas stay in the browser.
+    if (v == null || v === false || k === "__film" || k.startsWith("on") || /[\s"'<>\/=]/.test(k)) continue;
+    if (k === "className") {
+      if (v !== "") out += ' class="' + __ae_ssrEsc(v) + '"';
+    } else if (k === "value" && tag === "textarea") {
+      text = __ae_ssrEsc(v);
+    } else if (k === "value" && tag === "select") {
+      // The matching option carries `selected`.
+    } else if (k === "checked" || k === "selected" || k === "disabled") {
+      if (v) out += " " + k;
+    } else {
+      out += " " + (k === "maxLength" ? "maxlength" : k) + '="' + __ae_ssrEsc(v) + '"';
+    }
+  }
+  out += ">";
+  if (__ae_ssrVoid.has(tag)) return out;
+  // A parser drops one newline after <textarea>; write it so the text survives.
+  if (text != null) out += "\n" + text;
+  else for (const child of node.children) out += __ae_ssrHtml(child);
+  return out + "</" + tag + ">";
+}
+"##;
+
+// Route to page. The document is the compiled `index.html`: the shell inside
+// `#app` becomes the rendered view and the head takes the values of this route.
+const WEB_SSR_PAGE_JS: &str = r##"
+function __ae_ssrRender(pathname) {
+  const hit = __ae_ssrFind(pathname, false);
+  if (!hit || !hit.route) return null;
+  __ae_ssrMeta = {};
+  __ae_activeMotion = {};
+  __ae_ssrReset();
+  const html = __ae_ssrHtml(hit.route.render(hit.params));
+  const meta = __ae_ssrMeta;
+  __ae_ssrMeta = {};
+  const title = meta.title || hit.route.title || "";
+  return {
+    html,
+    view: hit.route.view,
+    route: String(pathname || "/"),
+    title,
+    description: hit.route.description || (title ? title + " — Built with " + __ae_ssrBrand : ""),
+    lang: meta.lang || "",
+    theme: meta.theme || "",
+    scheme: meta.scheme || "",
+    themeColor: meta.themeColor || "",
+  };
+}
+
+function __ae_ssrDeclares(pathname) {
+  const hit = __ae_ssrFind(pathname, true);
+  return Boolean(hit && hit.route);
+}
+
+// Returns null when the route cannot be rendered or the document is not the
+// compiled one. The caller then serves the static shell.
+function __ae_ssrPage(doc, pathname) {
+  let page;
+  try {
+    page = __ae_ssrRender(pathname);
+  } catch (_) {
+    return null;
+  }
+  doc = String(doc || "");
+  const start = doc.indexOf('<div id="app"');
+  const open = start < 0 ? -1 : doc.indexOf(">", start);
+  const after = open < 0 ? -1 : doc.indexOf("<noscript>", open);
+  const end = after < 0 ? -1 : doc.lastIndexOf("</div>", after);
+  if (!page || end <= open) return null;
+  let head = doc.slice(0, start);
+  const put = (pattern, value) => {
+    if (value) head = head.replace(pattern, (_, before, close) => before + __ae_ssrEsc(value) + close);
+  };
+  put(/(<title>)[^<]*(<\/title>)/, page.title);
+  put(/(<meta property="og:title" content=")[^"]*(")/, page.title);
+  put(/(<meta name="description" content=")[^"]*(")/, page.description);
+  put(/(<meta property="og:description" content=")[^"]*(")/, page.description);
+  put(/(<html lang=")[^"]*(")/, page.lang);
+  put(/(<html [^>]*data-theme=")[^"]*(")/, page.theme);
+  put(/(<html [^>]*data-ae-theme=")[^"]*(")/, page.theme);
+  put(/(<html [^>]*data-ae-scheme=")[^"]*(")/, page.scheme);
+  put(/(<meta name="theme-color" content=")[^"]*(")/, page.themeColor);
+  let tail = doc.slice(end);
+  if (page.title) {
+    // The note for readers without scripts names the page they are on.
+    tail = tail.replace(/(<noscript><p[^>]*>Enable JavaScript to interact with )[^<]*(\.<\/p>)/,
+      (_, before, close) => before + __ae_ssrEsc(page.title) + close);
+  }
+  return head + '<div id="app" data-ae-ssr="1" data-ae-ssr-view="' + __ae_ssrEsc(page.view)
+    + '" data-ae-ssr-route="' + __ae_ssrEsc(page.route) + '">' + page.html + tail;
 }
 "##;
 
