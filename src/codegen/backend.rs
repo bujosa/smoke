@@ -511,8 +511,17 @@ function createJsonDb(filePath = null) {
       }
     }
   }
+  const hasDeletedFilter = (f) => Boolean(f && Object.keys(f).some((k) => k === "deleted_at" || k.startsWith("deleted_at_")));
+  const isAlive = (name, row) => {
+    if (!schema[name]?.softDelete) return true;
+    const d = row ? __ae_db_plain(row.deleted_at) : null;
+    return d === null || d === undefined;
+  };
+  const activeRows = (name) => table(name).filter((row) => isAlive(name, row));
   return {
     driver: "json",
+    ping() { return true; },
+    stores() { return { default: { driver: "json", path: jsonPath || "memory", models: Object.keys(schema) } }; },
     __onChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -521,17 +530,17 @@ function createJsonDb(filePath = null) {
       schema = nextSchema || {};
     },
     all(name) {
-      return [...table(name)];
+      return [...activeRows(name)];
     },
     find(name, id) {
-      const found = table(name).find((row) => row && row.id === id);
+      const found = activeRows(name).find((row) => row && row.id === id);
       return found !== undefined ? some(found) : None;
     },
     exists(name, id) {
-      return table(name).some((row) => row && row.id === id);
+      return activeRows(name).some((row) => row && row.id === id);
     },
     children(name, fkField, parentId) {
-      return table(name).filter((row) => row && row[fkField] === parentId);
+      return activeRows(name).filter((row) => row && row[fkField] === parentId);
     },
     parent(name, fkId) {
       if (fkId === null || fkId === undefined || (fkId && fkId._tag === "None")) return None;
@@ -541,22 +550,25 @@ function createJsonDb(filePath = null) {
     },
     where(name, filters) {
       const opts = parseQueryOpts(name, filters, true, true);
-      return applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
+      const base = hasDeletedFilter(filters) ? table(name) : activeRows(name);
+      return applyOrderAndPaging(base.filter((row) => matchesPreds(row, opts.preds)), opts);
     },
     first(name, filters) {
       const opts = parseQueryOpts(name, filters, true, false);
-      const list = applyOrderAndPaging(table(name).filter((row) => matchesPreds(row, opts.preds)), opts);
+      const base = hasDeletedFilter(filters) ? table(name) : activeRows(name);
+      const list = applyOrderAndPaging(base.filter((row) => matchesPreds(row, opts.preds)), opts);
       return list.length > 0 ? some(list[0]) : None;
     },
     count(name, filters) {
-      if (!filters) return table(name).length;
+      if (!filters) return activeRows(name).length;
       const opts = parseQueryOpts(name, filters, false, false);
-      return table(name).filter((row) => matchesPreds(row, opts.preds)).length;
+      const base = hasDeletedFilter(filters) ? table(name) : activeRows(name);
+      return base.filter((row) => matchesPreds(row, opts.preds)).length;
     },
     search(name, query, opts) {
       const q = String(query ?? "").trim().toLowerCase();
       const o = opts || {};
-      let rows = table(name).slice();
+      let rows = activeRows(name).slice();
       if (q.length > 0) {
         rows = rows.filter((row) => {
           if (!row || typeof row !== "object") return false;
@@ -573,58 +585,92 @@ function createJsonDb(filePath = null) {
       return rows;
     },
     insert(name, record) {
-      schema[name]?.validate?.(record);
-      requireId("db.insert", name, record);
-      if (table(name).some((row) => row && row.id === record.id)) {
-        throw Object.assign(new Error(`db.insert failed: duplicate id '${record.id}' in table '${name}' (use db.upsert to replace)`), { __aeConflict: true });
+      const def = schema[name];
+      const rec = def?.timestamps ? { ...record, created_at: record?.created_at || Date.now(), updated_at: Date.now() } : record;
+      def?.validate?.(rec);
+      requireId("db.insert", name, rec);
+      if (table(name).some((row) => row && row.id === rec.id)) {
+        throw Object.assign(new Error(`db.insert failed: duplicate id '${rec.id}' in table '${name}' (use db.upsert to replace)`), { __aeConflict: true });
       }
-      checkUnique("db.insert", name, record, null);
+      checkUnique("db.insert", name, rec, null);
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
-      next.get(name).push(record);
-      checkForeignKeys("db.insert", name, record, next);
+      next.get(name).push(rec);
+      checkForeignKeys("db.insert", name, rec, next);
       commitSnapshot(next);
       recordWrite(name);
-      return record;
+      return rec;
     },
     upsert(name, record) {
-      schema[name]?.validate?.(record);
-      requireId("db.upsert", name, record);
-      checkUnique("db.upsert", name, record, record.id);
+      const def = schema[name];
+      const nowMs = Date.now();
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === record.id);
-      if (idx >= 0) rows[idx] = record;
-      else rows.push(record);
-      checkForeignKeys("db.upsert", name, record, next);
+      const idx = rows.findIndex((row) => row && row.id === record?.id);
+      let rec = { ...record };
+      if (def?.timestamps) {
+        rec.created_at = idx >= 0 && rows[idx].created_at ? rows[idx].created_at : (rec.created_at || nowMs);
+        rec.updated_at = nowMs;
+      }
+      if (idx >= 0 && def?.fields) {
+        for (const f of def.fields) {
+          if (f.immutable && rows[idx][f.name] !== undefined) rec[f.name] = rows[idx][f.name];
+        }
+      }
+      def?.validate?.(rec);
+      requireId("db.upsert", name, rec);
+      checkUnique("db.upsert", name, rec, rec.id);
+      if (idx >= 0) rows[idx] = rec;
+      else rows.push(rec);
+      checkForeignKeys("db.upsert", name, rec, next);
       commitSnapshot(next);
       recordWrite(name);
-      return record;
+      return rec;
     },
     update(name, id, record) {
-      schema[name]?.validate?.(record);
-      checkUnique("db.update", name, record, id);
+      const def = schema[name];
       const next = cloneTables(tables);
       if (!next.has(name)) next.set(name, []);
       const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === id);
+      const idx = rows.findIndex((row) => row && row.id === id && isAlive(name, row));
+      let rec = { ...record };
+      if (def?.timestamps) rec.updated_at = Date.now();
+      if (idx >= 0 && def?.fields) {
+        for (const f of def.fields) {
+          if (f.immutable && rows[idx][f.name] !== undefined) rec[f.name] = rows[idx][f.name];
+        }
+      }
+      def?.validate?.(rec);
+      checkUnique("db.update", name, rec, id);
       if (idx >= 0) {
-        rows[idx] = record;
-        checkForeignKeys("db.update", name, record, next);
+        rows[idx] = rec;
+        checkForeignKeys("db.update", name, rec, next);
         commitSnapshot(next);
         recordWrite(name);
       }
-      return record;
+      return rec;
     },
     patch(name, id, fields) {
-      schema[name]?.validate?.(fields);
+      const def = schema[name];
+      const patchObj = { ...(fields || {}) };
+      if (def?.fields) {
+        for (const k of Object.keys(patchObj)) {
+          if (k === "id") continue;
+          const f = def.fields.find((x) => x.name === k);
+          if (f && f.immutable) {
+            throw Object.assign(new Error(`Cannot modify immutable field '${name}.${k}'`), { __aeImmutable: true });
+          }
+        }
+      }
+      if (def?.timestamps) patchObj.updated_at = Date.now();
+      def?.validate?.(patchObj);
       const next = cloneTables(tables);
       const rows = next.get(name);
       if (!rows) return None;
-      const idx = rows.findIndex((row) => row && row.id === id);
+      const idx = rows.findIndex((row) => row && row.id === id && isAlive(name, row));
       if (idx < 0) return None;
-      const merged = { ...rows[idx], ...(fields || {}), id };
+      const merged = { ...rows[idx], ...patchObj, id };
       checkUnique("db.patch", name, merged, id);
       rows[idx] = merged;
       checkForeignKeys("db.patch", name, merged, next);
@@ -636,8 +682,14 @@ function createJsonDb(filePath = null) {
       const next = cloneTables(tables);
       if (!next.has(name)) return false;
       const rows = next.get(name);
-      const idx = rows.findIndex((row) => row && row.id === id);
+      const idx = rows.findIndex((row) => row && row.id === id && isAlive(name, row));
       if (idx >= 0) {
+        if (schema[name]?.softDelete) {
+          rows[idx] = { ...rows[idx], deleted_at: some(Date.now()) };
+          commitSnapshot(next);
+          recordWrite(name);
+          return true;
+        }
         rows.splice(idx, 1);
         const dirty = new Set();
         applyDeleteCascade(next, name, new Set([id]), dirty);
@@ -653,6 +705,21 @@ function createJsonDb(filePath = null) {
       const next = cloneTables(tables);
       const rows = next.get(name);
       if (!rows || rows.length === 0) return 0;
+      if (schema[name]?.softDelete) {
+        let count = 0;
+        const ts = some(Date.now());
+        for (let i = 0; i < rows.length; i++) {
+          if (isAlive(name, rows[i]) && matchesPreds(rows[i], opts.preds)) {
+            rows[i] = { ...rows[i], deleted_at: ts };
+            count++;
+          }
+        }
+        if (count > 0) {
+          commitSnapshot(next);
+          recordWrite(name);
+        }
+        return count;
+      }
       const keep = [];
       const removedIds = new Set();
       for (const r of rows) {
@@ -800,11 +867,11 @@ function createSqliteDb(SqliteCtor, dbPath) {
   function ensureIndexes(t) {
     for (const f of t.cols) {
       if (f.unique) {
-        conn.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${q("uidx_" + t.name + "_" + f.name)} ON ${q(t.name)}(${q(f.name)})`);
+        conn.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${q("uidx_" + t.sqlName + "_" + f.name)} ON ${q(t.sqlName)}(${q(f.name)})`);
       } else if (f.indexed) {
         // idx_<table>_seq belongs to the internal _seq column.
-        const name = f.name.toLowerCase() === "seq" ? "aether_seq_field_" + t.name : "idx_" + t.name + "_" + f.name;
-        conn.exec(`CREATE INDEX IF NOT EXISTS ${q(name)} ON ${q(t.name)}(${q(f.name)})`);
+        const name = f.name.toLowerCase() === "seq" ? "aether_seq_field_" + t.sqlName : "idx_" + t.sqlName + "_" + f.name;
+        conn.exec(`CREATE INDEX IF NOT EXISTS ${q(name)} ON ${q(t.sqlName)}(${q(f.name)})`);
       }
     }
   }
@@ -812,14 +879,15 @@ function createSqliteDb(SqliteCtor, dbPath) {
     let def = `${q(f.name)} ${SQL_TYPE[f.kind]}`;
     if (f.ref) {
       const act = f.ref.onDelete === "cascade" ? "CASCADE" : f.ref.onDelete === "set_null" ? "SET NULL" : "RESTRICT";
-      def += ` REFERENCES ${q(f.ref.model)}(id) ON DELETE ${act}`;
+      const targetTable = schema[f.ref.model]?.sqlName || f.ref.model;
+      def += ` REFERENCES ${q(targetTable)}(id) ON DELETE ${act}`;
     }
     return def;
   }
   function createTable(t) {
     const cols = t.cols.map((f) => ", " + columnDef(f)).join("");
-    conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.name)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
-    conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.name + "_seq")} ON ${q(t.name)}(_seq)`);
+    conn.exec(`CREATE TABLE IF NOT EXISTS ${q(t.sqlName)} (id TEXT PRIMARY KEY, _seq INTEGER NOT NULL${cols})`);
+    conn.exec(`CREATE INDEX IF NOT EXISTS ${q("idx_" + t.sqlName + "_seq")} ON ${q(t.sqlName)}(_seq)`);
     ensureIndexes(t);
   }
   function markDependentTablesDirty(parentName, visited = new Set()) {
@@ -837,7 +905,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
   }
   function insertRow(t, record, seqVal, conflict) {
     const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
-    const sql = `INSERT ${conflict}INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
+    const sql = `INSERT ${conflict}INTO ${q(t.sqlName)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
     return prep(sql).run(String(record.id), seqVal, ...t.cols.map((f) => enc(f, valueFor(f, record))));
   }
   function tableExists(name) {
@@ -870,6 +938,9 @@ function createSqliteDb(SqliteCtor, dbPath) {
       const fields = def.fields;
       schema[name] = {
         name,
+        sqlName: def.table || name,
+        timestamps: Boolean(def.timestamps),
+        softDelete: Boolean(def.softDelete),
         validate: def.validate,
         fields,
         cols: fields.filter((f) => f.name !== "id"),
@@ -882,41 +953,41 @@ function createSqliteDb(SqliteCtor, dbPath) {
       // A backfill may reference a new parent declared later in the source.
       const existingTables = [];
       for (const t of Object.values(schema)) {
-        const info = conn.prepare(`PRAGMA table_info(${q(t.name)})`).all();
+        const info = conn.prepare(`PRAGMA table_info(${q(t.sqlName)})`).all();
         if (info.length === 0) createTable(t);
         else existingTables.push([t, info]);
       }
       for (const [t, info] of existingTables) {
         const existing = new Map(info.map((c) => [String(c.name), String(c.type || "").toUpperCase()]));
         if (!existing.has("id") || !existing.has("_seq")) {
-          throw new Error(`table '${t.name}' already exists but was not created by Aether`);
+          throw new Error(`table '${t.sqlName}' already exists but was not created by Aether`);
         }
         const changed = t.cols.find((f) => existing.has(f.name) && existing.get(f.name) !== SQL_TYPE[f.kind]);
         const added = t.cols.filter((f) => !existing.has(f.name));
         const rowCount = changed || added.length
-          ? Number(conn.prepare(`SELECT COUNT(*) AS c FROM ${q(t.name)}`).get().c)
+          ? Number(conn.prepare(`SELECT COUNT(*) AS c FROM ${q(t.sqlName)}`).get().c)
           : 0;
         if (changed) {
           if (rowCount > 0) {
             throw new Error(
               `field '${t.name}.${changed.name}' changed storage type from ${existing.get(changed.name)} to ${SQL_TYPE[changed.kind]} ` +
-              `but table '${t.name}' has ${rowCount} row(s); migrate the data manually or restore the previous field type`
+              `but table '${t.sqlName}' has ${rowCount} row(s); migrate the data manually or restore the previous field type`
             );
           }
-          conn.exec(`DROP TABLE ${q(t.name)}`);
+          conn.exec(`DROP TABLE ${q(t.sqlName)}`);
           createTable(t);
           continue;
         }
         for (const f of added) {
           if (rowCount > 0 && !f.opt && !f.def) {
             throw new Error(
-              `model '${t.name}' added required field '${f.name}' but table '${t.name}' has ${rowCount} existing row(s); ` +
+              `model '${t.name}' added required field '${f.name}' but table '${t.sqlName}' has ${rowCount} existing row(s); ` +
               `give it a default ('${f.name}: Type = value') or make it Option<Type>`
             );
           }
-          conn.exec(`ALTER TABLE ${q(t.name)} ADD COLUMN ${columnDef(f)}`);
+          conn.exec(`ALTER TABLE ${q(t.sqlName)} ADD COLUMN ${columnDef(f)}`);
           if (rowCount > 0 && f.def) {
-            conn.prepare(`UPDATE ${q(t.name)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
+            conn.prepare(`UPDATE ${q(t.sqlName)} SET ${q(f.name)} = ? WHERE ${q(f.name)} IS NULL`).run(enc(f, f.def()));
           }
         }
         ensureIndexes(t);
@@ -930,10 +1001,11 @@ function createSqliteDb(SqliteCtor, dbPath) {
     stmtCache.clear();
     seq = 0;
     for (const t of Object.values(schema)) {
-      const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.name)}`).get();
+      const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.sqlName)}`).get();
       seq = Math.max(seq, row ? Number(row.m) : 0);
     }
   }
+  const hasDeletedFilter = (f) => Boolean(f && Object.keys(f).some((k) => k === "deleted_at" || k.startsWith("deleted_at_")));
   function splitKey(t, k) {
     if (t.byName.has(k)) return [k, "eq"];
     for (const [suf, op] of [["_contains", "contains"], ["_gte", "gte"], ["_lte", "lte"], ["_gt", "gt"], ["_lt", "lt"], ["_ne", "ne"], ["_in", "in"]]) {
@@ -946,6 +1018,9 @@ function createSqliteDb(SqliteCtor, dbPath) {
   function buildQuery(t, filters, allowOrder, allowPaging) {
     const clauses = [];
     const params = [];
+    if (t.softDelete && !hasDeletedFilter(filters)) {
+      clauses.push('"deleted_at" IS NULL');
+    }
     let orderSql = " ORDER BY _seq ASC";
     let limit = null;
     let offset = null;
@@ -1050,6 +1125,8 @@ function createSqliteDb(SqliteCtor, dbPath) {
   let jobStore;
   return {
     driver: "sqlite",
+    ping() { prep("SELECT 1").get(); return true; },
+    stores() { return { default: { driver: "sqlite", path: dbPath, models: Object.keys(schema) } }; },
     __queueStore(create = true) {
       if (jobStore) return jobStore;
       if (!create && !tableExists("orkalio:jobs")) return null;
@@ -1069,16 +1146,19 @@ function createSqliteDb(SqliteCtor, dbPath) {
     },
     all(name) {
       const t = tableOf(name);
-      return prep(`SELECT * FROM ${q(t.name)} ORDER BY _seq ASC`).all().map((r) => hydrate(t, r));
+      const guard = t.softDelete ? ' WHERE "deleted_at" IS NULL' : "";
+      return prep(`SELECT * FROM ${q(t.sqlName)}${guard} ORDER BY _seq ASC`).all().map((r) => hydrate(t, r));
     },
     find(name, id) {
       const t = tableOf(name);
-      const row = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      const guard = t.softDelete ? ' AND "deleted_at" IS NULL' : "";
+      const row = prep(`SELECT * FROM ${q(t.sqlName)} WHERE id = ?${guard}`).get(String(id));
       return row ? some(hydrate(t, row)) : None;
     },
     exists(name, id) {
       const t = tableOf(name);
-      return Boolean(prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(id)));
+      const guard = t.softDelete ? ' AND "deleted_at" IS NULL' : "";
+      return Boolean(prep(`SELECT 1 AS x FROM ${q(t.sqlName)} WHERE id = ?${guard}`).get(String(id)));
     },
     children(name, fkField, parentId) {
       return this.where(name, { [String(fkField)]: parentId });
@@ -1092,18 +1172,18 @@ function createSqliteDb(SqliteCtor, dbPath) {
     where(name, filters) {
       const t = tableOf(name);
       const b = buildQuery(t, filters, true, true);
-      return prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql}${b.pageSql}`).all(...b.params).map((r) => hydrate(t, r));
+      return prep(`SELECT * FROM ${q(t.sqlName)}${b.whereSql}${b.orderSql}${b.pageSql}`).all(...b.params).map((r) => hydrate(t, r));
     },
     first(name, filters) {
       const t = tableOf(name);
       const b = buildQuery(t, filters, true, false);
-      const row = prep(`SELECT * FROM ${q(t.name)}${b.whereSql}${b.orderSql} LIMIT 1`).get(...b.params);
+      const row = prep(`SELECT * FROM ${q(t.sqlName)}${b.whereSql}${b.orderSql} LIMIT 1`).get(...b.params);
       return row ? some(hydrate(t, row)) : None;
     },
     count(name, filters) {
       const t = tableOf(name);
       const b = buildQuery(t, filters, false, false);
-      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.name)}${b.whereSql}`).get(...b.params);
+      const row = prep(`SELECT COUNT(*) AS c FROM ${q(t.sqlName)}${b.whereSql}`).get(...b.params);
       return row ? Number(row.c) : 0;
     },
     search(name, query, opts) {
@@ -1111,16 +1191,18 @@ function createSqliteDb(SqliteCtor, dbPath) {
       const needle = String(query ?? "").trim().toLowerCase();
       const o = opts || {};
       const params = [];
-      let whereSql = "";
+      const parts = [];
+      if (t.softDelete) parts.push('"deleted_at" IS NULL');
       if (needle.length > 0) {
         const textCols = t.fields.filter((f) => f.kind === "text" || f.kind === "json");
         if (textCols.length === 0) return [];
         const pat = `%${needle}%`;
-        whereSql = " WHERE (" + textCols.map((f) => {
+        parts.push("(" + textCols.map((f) => {
           params.push(pat);
           return `LOWER(COALESCE(CAST(${q(f.name)} AS TEXT), '')) LIKE ?`;
-        }).join(" OR ") + ")";
+        }).join(" OR ") + ")");
       }
+      const whereSql = parts.length ? " WHERE " + parts.join(" AND ") : "";
       let pageSql = "";
       if (o.limit != null) {
         pageSql += ` LIMIT ${Math.max(0, Number(o.limit) || 0)}`;
@@ -1128,68 +1210,89 @@ function createSqliteDb(SqliteCtor, dbPath) {
       } else if (o.offset != null) {
         pageSql += ` LIMIT -1 OFFSET ${Math.max(0, Number(o.offset) || 0)}`;
       }
-      return prep(`SELECT * FROM ${q(t.name)}${whereSql} ORDER BY _seq ASC${pageSql}`).all(...params).map((r) => hydrate(t, r));
+      return prep(`SELECT * FROM ${q(t.sqlName)}${whereSql} ORDER BY _seq ASC${pageSql}`).all(...params).map((r) => hydrate(t, r));
     },
     insert(name, record) {
       const t = tableOf(name);
-      t.validate?.(record);
-      if (!record || record.id === undefined || record.id === null) {
+      const nowMs = Date.now();
+      const rec = t.timestamps ? { ...record, created_at: record?.created_at || nowMs, updated_at: nowMs } : record;
+      t.validate?.(rec);
+      if (!rec || rec.id === undefined || rec.id === null) {
         throw new Error(`db.insert("${t.name}") requires a record with an 'id'`);
       }
-      if (prep(`SELECT 1 AS x FROM ${q(t.name)} WHERE id = ?`).get(String(record.id))) {
-        throw Object.assign(new Error(`db.insert failed: duplicate id '${record.id}' in table '${t.name}' (use db.upsert to replace)`), { __aeConflict: true });
+      if (prep(`SELECT 1 AS x FROM ${q(t.sqlName)} WHERE id = ?`).get(String(rec.id))) {
+        throw Object.assign(new Error(`db.insert failed: duplicate id '${rec.id}' in table '${t.name}' (use db.upsert to replace)`), { __aeConflict: true });
       }
-      insertRow(t, record, ++seq, "");
+      insertRow(t, rec, ++seq, "");
       recordWrite(t.name);
-      return record;
+      return rec;
     },
     upsert(name, record) {
       const t = tableOf(name);
-      t.validate?.(record);
-      if (!record || record.id === undefined || record.id === null) {
+      const nowMs = Date.now();
+      const rec = t.timestamps ? { ...record, created_at: record?.created_at || nowMs, updated_at: nowMs } : record;
+      t.validate?.(rec);
+      if (!rec || rec.id === undefined || rec.id === null) {
         throw new Error(`db.upsert("${t.name}") requires a record with an 'id'`);
       }
       const names = ["id", "_seq", ...t.cols.map((f) => f.name)];
-      const action = t.cols.length
-        ? "DO UPDATE SET " + t.cols.map((f) => `${q(f.name)} = excluded.${q(f.name)}`).join(", ")
+      const mutableCols = t.cols.filter((f) => !f.immutable);
+      const action = mutableCols.length
+        ? "DO UPDATE SET " + mutableCols.map((f) => `${q(f.name)} = excluded.${q(f.name)}`).join(", ")
         : "DO NOTHING";
-      const sql = `INSERT INTO ${q(t.name)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
-      prep(sql).run(String(record.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, record))));
+      const sql = `INSERT INTO ${q(t.sqlName)} (${names.map(q).join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(id) ${action}`;
+      prep(sql).run(String(rec.id), ++seq, ...t.cols.map((f) => enc(f, valueFor(f, rec))));
       recordWrite(t.name);
-      return record;
+      return rec;
     },
     update(name, id, record) {
       const t = tableOf(name);
-      t.validate?.(record);
-      if (t.cols.length === 0) return record;
-      const sql = `UPDATE ${q(t.name)} SET ${t.cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
-      const res = prep(sql).run(...t.cols.map((f) => enc(f, valueFor(f, record))), String(id));
+      const rec = t.timestamps ? { ...record, updated_at: Date.now() } : record;
+      t.validate?.(rec);
+      const mutableCols = t.cols.filter((f) => !f.immutable);
+      if (mutableCols.length === 0) return rec;
+      const guard = t.softDelete ? ' AND "deleted_at" IS NULL' : "";
+      const sql = `UPDATE ${q(t.sqlName)} SET ${mutableCols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?${guard}`;
+      const res = prep(sql).run(...mutableCols.map((f) => enc(f, valueFor(f, rec))), String(id));
       if (Number(res && res.changes) > 0) recordWrite(t.name);
-      return record;
+      return rec;
     },
     patch(name, id, fields) {
       const t = tableOf(name);
-      t.validate?.(fields);
-      const keys = Object.keys(fields || {}).filter((k) => k !== "id");
-      if (keys.length === 0) {
-        const cur = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
-        return cur ? some(hydrate(t, cur)) : None;
-      }
-      const cols = keys.map((k) => {
+      const patchObj = { ...(fields || {}) };
+      for (const k of Object.keys(patchObj)) {
+        if (k === "id") continue;
         const f = t.byName.get(k);
         if (!f) throw new Error(`db.patch: model '${t.name}' has no field '${k}'`);
-        return f;
-      });
-      const sql = `UPDATE ${q(t.name)} SET ${cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?`;
-      const res = prep(sql).run(...cols.map((f) => enc(f, fields[f.name])), String(id));
+        if (f.immutable) {
+          throw Object.assign(new Error(`Cannot modify immutable field '${t.name}.${k}'`), { __aeImmutable: true });
+        }
+      }
+      if (t.timestamps) patchObj.updated_at = Date.now();
+      t.validate?.(patchObj);
+      const keys = Object.keys(patchObj).filter((k) => k !== "id");
+      const guard = t.softDelete ? ' AND "deleted_at" IS NULL' : "";
+      if (keys.length === 0) {
+        const cur = prep(`SELECT * FROM ${q(t.sqlName)} WHERE id = ?${guard}`).get(String(id));
+        return cur ? some(hydrate(t, cur)) : None;
+      }
+      const cols = keys.map((k) => t.byName.get(k));
+      const sql = `UPDATE ${q(t.sqlName)} SET ${cols.map((f) => `${q(f.name)} = ?`).join(", ")} WHERE id = ?${guard}`;
+      const res = prep(sql).run(...cols.map((f) => enc(f, patchObj[f.name])), String(id));
       if (Number(res && res.changes) === 0) return None;
       recordWrite(t.name);
-      const updated = prep(`SELECT * FROM ${q(t.name)} WHERE id = ?`).get(String(id));
+      const updated = prep(`SELECT * FROM ${q(t.sqlName)} WHERE id = ?${guard}`).get(String(id));
       return updated ? some(hydrate(t, updated)) : None;
     },
     delete(name, id) {
       const t = tableOf(name);
-      const res = prep(`DELETE FROM ${q(t.name)} WHERE id = ?`).run(String(id));
+      if (t.softDelete) {
+        const res = prep(`UPDATE ${q(t.sqlName)} SET "deleted_at" = ? WHERE id = ? AND "deleted_at" IS NULL`).run(Date.now(), String(id));
+        const deleted = Number(res && res.changes) > 0;
+        if (deleted) recordWrite(t.name);
+        return deleted;
+      }
+      const res = prep(`DELETE FROM ${q(t.sqlName)} WHERE id = ?`).run(String(id));
       const deleted = Number(res && res.changes) > 0;
       if (deleted) {
         recordWrite(t.name);
@@ -1200,7 +1303,13 @@ function createSqliteDb(SqliteCtor, dbPath) {
     delete_where(name, filters) {
       const t = tableOf(name);
       const b = buildQuery(t, filters || {}, false, false);
-      const res = prep(`DELETE FROM ${q(t.name)}${b.whereSql}`).run(...b.params);
+      if (t.softDelete) {
+        const res = prep(`UPDATE ${q(t.sqlName)} SET "deleted_at" = ?${b.whereSql}`).run(Date.now(), ...b.params);
+        const count = Number(res && res.changes) || 0;
+        if (count > 0) recordWrite(t.name);
+        return count;
+      }
+      const res = prep(`DELETE FROM ${q(t.sqlName)}${b.whereSql}`).run(...b.params);
       const count = Number(res && res.changes) || 0;
       if (count > 0) {
         recordWrite(t.name);
@@ -1252,7 +1361,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
       txDirty.length = 0;
       try { conn.exec("PRAGMA foreign_keys = OFF;"); } catch (_) {}
       try {
-        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.name)}`);
+        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.sqlName)}`);
       } finally {
         try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
       }
@@ -1270,8 +1379,8 @@ async function createAetherDb() {
   const envPath = typeof process !== "undefined" ? process.env.AETHER_DB_PATH : "";
   const wantJson = envDriver === "json" || (!isMemory && envPath && envPath.endsWith(".json"));
 
+  let SqliteCtor = null;
   if (!wantJson) {
-    let SqliteCtor = null;
     if (typeof Bun !== "undefined") {
       try {
         const mod = await import("bun:sqlite");
@@ -1284,22 +1393,143 @@ async function createAetherDb() {
         if (mod && mod.DatabaseSync) SqliteCtor = mod.DatabaseSync;
       } catch (_) {}
     }
-    if (SqliteCtor) {
-      const dbPath = isMemory
-        ? ":memory:"
-        : (envPath || (typeof path !== "undefined" && typeof process !== "undefined"
-            ? path.resolve(process.cwd(), ".aether-data/aether.db")
-            : ":memory:"));
-      return createSqliteDb(SqliteCtor, dbPath);
-    }
   }
 
-  const jsonPath = isMemory
-    ? null
-    : (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
-        ? path.resolve(process.cwd(), ".aether-data/db.json")
-        : null));
-  return createJsonDb(jsonPath);
+  function openNamedStore(storeName) {
+    const safeName = String(storeName || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const envKey = "ORKALIO_DB_" + safeName.toUpperCase() + "_PATH";
+    const namedPath = typeof process !== "undefined" ? (process.env[envKey] || "") : "";
+    if (SqliteCtor) {
+      let dbPath;
+      if (isMemory) {
+        dbPath = ":memory:";
+      } else if (storeName === "default") {
+        dbPath = envPath || (typeof path !== "undefined" && typeof process !== "undefined"
+          ? path.resolve(process.cwd(), ".aether-data/aether.db")
+          : ":memory:");
+      } else {
+        const baseDir = envPath && typeof path !== "undefined"
+          ? path.dirname(path.resolve(envPath))
+          : (typeof path !== "undefined" && typeof process !== "undefined"
+              ? path.resolve(process.cwd(), ".aether-data")
+              : null);
+        dbPath = namedPath || (baseDir ? path.join(baseDir, `${safeName}.db`) : ":memory:");
+      }
+      return createSqliteDb(SqliteCtor, dbPath);
+    }
+    const jsonPath = isMemory
+      ? null
+      : (storeName === "default"
+          ? (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
+              ? path.resolve(process.cwd(), ".aether-data/db.json")
+              : null))
+          : (namedPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
+              ? path.resolve(process.cwd(), `.aether-data/${safeName}.json`)
+              : null)));
+    return createJsonDb(jsonPath);
+  }
+
+  const primary = openNamedStore("default");
+  const storeMap = new Map([["default", primary]]);
+  const modelStore = new Map();
+  const modelLists = new Map([["default", []]]);
+  const changeListeners = new Set();
+  primary.__onChange((models) => {
+    for (const fn of changeListeners) {
+      try { fn(models); } catch (_) {}
+    }
+  });
+  function forModel(name) {
+    return modelStore.get(String(name)) || primary;
+  }
+
+  return {
+    get driver() { return storeMap.size > 1 ? `polyglot(${primary.driver}x${storeMap.size})` : primary.driver; },
+    ...(primary.__queueStore ? {
+      get __queueStorage() { return primary.__queueStorage; },
+      __queueStore(create = true) { return primary.__queueStore(create); },
+      __resetQueue() { primary.__resetQueue?.(); },
+    } : {}),
+    __onChange(fn) {
+      changeListeners.add(fn);
+      return () => changeListeners.delete(fn);
+    },
+    __init(fullSchema) {
+      const grouped = new Map();
+      modelStore.clear();
+      modelLists.clear();
+      for (const [mName, def] of Object.entries(fullSchema || {})) {
+        const sName = def.db || "default";
+        if (!grouped.has(sName)) grouped.set(sName, {});
+        grouped.get(sName)[mName] = def;
+      }
+      if (!grouped.has("default")) grouped.set("default", {});
+      for (const [sName, subSchema] of grouped.entries()) {
+        let store = storeMap.get(sName);
+        if (!store) {
+          store = openNamedStore(sName);
+          store.__onChange((models) => {
+            for (const fn of changeListeners) {
+              try { fn(models); } catch (_) {}
+            }
+          });
+          storeMap.set(sName, store);
+        }
+        store.__init(subSchema);
+        const names = Object.keys(subSchema);
+        modelLists.set(sName, names);
+        for (const mName of names) modelStore.set(mName, store);
+      }
+    },
+    ping() {
+      for (const store of storeMap.values()) {
+        if (typeof store.ping === "function") store.ping();
+      }
+      return true;
+    },
+    stores() {
+      const out = {};
+      for (const [sName, store] of storeMap.entries()) {
+        const info = typeof store.stores === "function" ? store.stores().default : { driver: store.driver };
+        const urlEnv = typeof process !== "undefined"
+          ? process.env["ORKALIO_DB_" + sName.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_URL"]
+          : "";
+        out[sName] = {
+          driver: info?.driver || store.driver,
+          models: modelLists.get(sName) || [],
+          ...(urlEnv ? { configured_uri_scheme: String(urlEnv).split(":")[0] } : {}),
+        };
+      }
+      return out;
+    },
+    all(name) { return forModel(name).all(name); },
+    find(name, id) { return forModel(name).find(name, id); },
+    exists(name, id) { return forModel(name).exists(name, id); },
+    children(name, fkField, parentId) { return forModel(name).children(name, fkField, parentId); },
+    parent(name, fkId) { return forModel(name).parent(name, fkId); },
+    where(name, filters) { return forModel(name).where(name, filters); },
+    first(name, filters) { return forModel(name).first(name, filters); },
+    count(name, filters) { return forModel(name).count(name, filters); },
+    search(name, query, opts) { return forModel(name).search(name, query, opts); },
+    insert(name, record) { return forModel(name).insert(name, record); },
+    upsert(name, record) { return forModel(name).upsert(name, record); },
+    update(name, id, record) { return forModel(name).update(name, id, record); },
+    patch(name, id, fields) { return forModel(name).patch(name, id, fields); },
+    delete(name, id) { return forModel(name).delete(name, id); },
+    delete_where(name, filters) { return forModel(name).delete_where(name, filters); },
+    transaction(fn) {
+      const stores = [...storeMap.values()];
+      if (stores.length === 1) return stores[0].transaction(fn);
+      const runNested = (idx) => idx >= stores.length ? fn() : stores[idx].transaction(() => runNested(idx + 1));
+      return runNested(0);
+    },
+    reset() {
+      for (const store of storeMap.values()) store.reset?.();
+    },
+    close() {
+      for (const store of storeMap.values()) store.close?.();
+    },
+  };
 }
 
 const db = await createAetherDb();
@@ -1312,6 +1542,10 @@ const POSTGRES_RUNTIME_JS: &str = db_runtime!(
     include_str!("postgres.js"),
     include_str!("postgres_queue.js")
 );
+const MYSQL_RUNTIME_JS: &str =
+    db_runtime!("", include_str!("mysql.js"), include_str!("mysql_queue.js"));
+const MONGO_RUNTIME_JS: &str =
+    db_runtime!("", include_str!("mongo.js"), include_str!("mongo_queue.js"));
 
 const NO_QUEUE_STUB_JS: &str = r#"
 function __ae_queue_register() {}
@@ -1413,8 +1647,26 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
         } else {
             String::new()
         };
+        let table_meta = match &m.table {
+            Some(t) => format!("table: {}, ", escape_str(t)),
+            None => String::new(),
+        };
+        let db_meta = match &m.db {
+            Some(d) => format!("db: {}, ", escape_str(d)),
+            None => String::new(),
+        };
+        let ts_meta = if m.timestamps {
+            "timestamps: true, "
+        } else {
+            ""
+        };
+        let sd_meta = if m.soft_delete {
+            "softDelete: true, "
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "  {}: {{ {validate}fields: [\n",
+            "  {}: {{ {validate}{table_meta}{db_meta}{ts_meta}{sd_meta}fields: [\n",
             escape_str(&m.name)
         ));
         for f in &m.fields {
@@ -1429,6 +1681,8 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
             };
             let idx = if f.indexed { ", indexed: true" } else { "" };
             let uniq = if f.unique { ", unique: true" } else { "" };
+            let secret = if f.secret { ", secret: true" } else { "" };
+            let immutable = if f.immutable { ", immutable: true" } else { "" };
             let fk = match &f.foreign_key {
                 Some(r) => format!(
                     ", ref: {{ model: {}, onDelete: {} }}",
@@ -1438,19 +1692,74 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
                 None => String::new(),
             };
             out.push_str(&format!(
-                "    {{ name: {}, kind: {}, opt: {}{}{}{}{} }},\n",
+                "    {{ name: {}, kind: {}, opt: {}{}{}{}{}{}{} }},\n",
                 escape_str(&f.name),
                 escape_str(kind),
                 opt,
                 def,
                 idx,
                 uniq,
+                secret,
+                immutable,
                 fk
             ));
         }
         out.push_str("  ] },\n");
     }
     out.push_str("};\n");
+    // Emit model-exact @secret redaction helpers only when at least one model declares @secret.
+    let secret_models: Vec<(&ModelDecl, Vec<&str>)> = program
+        .items
+        .iter()
+        .filter_map(|item| {
+            let Item::Model(m) = item else { return None };
+            let secrets: Vec<&str> = m
+                .fields
+                .iter()
+                .filter(|f| f.secret)
+                .map(|f| f.name.as_str())
+                .collect();
+            if secrets.is_empty() {
+                None
+            } else {
+                Some((m, secrets))
+            }
+        })
+        .collect();
+    if !secret_models.is_empty() {
+        out.push_str("const __aeSecretShapes = [\n");
+        for (m, secrets) in &secret_models {
+            let all_fields: Vec<String> = m.fields.iter().map(|f| escape_str(&f.name)).collect();
+            let secret_fields: Vec<String> = secrets.iter().map(|s| escape_str(s)).collect();
+            out.push_str(&format!(
+                "  {{ keys: [{}], secrets: new Set([{}]) }},\n",
+                all_fields.join(", "),
+                secret_fields.join(", ")
+            ));
+        }
+        out.push_str(
+            r#"];
+function __ae_secretKeysFor(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  for (const s of __aeSecretShapes) {
+    if (s.keys.every((k) => Object.prototype.hasOwnProperty.call(obj, k))) return s.secrets;
+  }
+  return null;
+}
+function __ae_redactRpc(val) {
+  if (val == null || typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map(__ae_redactRpc);
+  const redact = __ae_secretKeysFor(val);
+  const out = {};
+  for (const k of Object.keys(val)) {
+    if (redact && redact.has(k)) continue;
+    out[k] = __ae_redactRpc(val[k]);
+  }
+  return out;
+}
+"#,
+        );
+    }
     out
 }
 
@@ -1615,12 +1924,13 @@ fn emit_compiled_json_serializers(program: &Program) -> (String, std::collection
             "function __ae_json_{}(o) {{\n  if (!o || typeof o !== \"object\") return JSON.stringify(o);\n  return ",
             m.name
         ));
-        if m.fields.is_empty() {
+        let visible: Vec<&ModelField> = m.fields.iter().filter(|f| !f.secret).collect();
+        if visible.is_empty() {
             out.push_str("\"{}\";\n}\n");
             continue;
         }
-        let mut parts = Vec::with_capacity(m.fields.len());
-        for (i, f) in m.fields.iter().enumerate() {
+        let mut parts = Vec::with_capacity(visible.len());
+        for (i, f) in visible.iter().enumerate() {
             let prefix = if i == 0 {
                 format!("{{\"{}\":", f.name)
             } else {
@@ -1869,15 +2179,47 @@ pub fn emit_workers_js(program: &Program) -> String {
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServerDbDriver {
+    Sqlite,
+    Postgres,
+    Mysql,
+    Mongo,
+}
+
 pub fn emit_server(program: &Program) -> String {
-    emit_server_with(program, EmitCtx::from_program(program))
+    emit_server_with(
+        program,
+        EmitCtx::from_program(program),
+        ServerDbDriver::Sqlite,
+    )
 }
 
 pub fn emit_postgres_server(program: &Program) -> String {
-    emit_server_with(program, EmitCtx::for_postgres(program))
+    emit_server_with(
+        program,
+        EmitCtx::for_async_db(program),
+        ServerDbDriver::Postgres,
+    )
 }
 
-fn emit_server_with(program: &Program, ctx: EmitCtx) -> String {
+pub fn emit_mysql_server(program: &Program) -> String {
+    emit_server_with(
+        program,
+        EmitCtx::for_async_db(program),
+        ServerDbDriver::Mysql,
+    )
+}
+
+pub fn emit_mongo_server(program: &Program) -> String {
+    emit_server_with(
+        program,
+        EmitCtx::for_async_db(program),
+        ServerDbDriver::Mongo,
+    )
+}
+
+fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> String {
     let mut out = String::new();
 
     let brand = crate::brand::Brand::for_program(program).title();
@@ -1893,13 +2235,18 @@ fn emit_server_with(program: &Program, ctx: EmitCtx) -> String {
     out.push_str(super::ENV_ALIAS_JS);
     out.push_str(&emit_core_runtime_for(program, true));
     let needs_tasks = program_uses_tasks(program, &ctx);
-    let needs_db = ctx.postgres || program_uses_db(program);
-    if ctx.postgres {
+    let needs_db = driver != ServerDbDriver::Sqlite || program_uses_db(program);
+    if driver != ServerDbDriver::Sqlite {
         if needs_tasks {
             out.push_str(include_str!("tasks.js"));
             out.push_str(include_str!("channels.js"));
         }
-        out.push_str(POSTGRES_RUNTIME_JS);
+        match driver {
+            ServerDbDriver::Postgres => out.push_str(POSTGRES_RUNTIME_JS),
+            ServerDbDriver::Mysql => out.push_str(MYSQL_RUNTIME_JS),
+            ServerDbDriver::Mongo => out.push_str(MONGO_RUNTIME_JS),
+            ServerDbDriver::Sqlite => unreachable!(),
+        }
     } else if !needs_db {
         if needs_tasks {
             out.push_str(include_str!("tasks.js"));
@@ -2149,6 +2496,7 @@ function __aeApplyMetaHeaders(hdrs, origin, reqId, dur) {
   }
   if (!hdrs["X-Request-Id"]) hdrs["X-Request-Id"] = reqId;
   if (!hdrs["Server-Timing"]) hdrs["Server-Timing"] = `app;dur=${dur.toFixed(2)}`;
+  if (!hdrs["Access-Control-Expose-Headers"]) hdrs["Access-Control-Expose-Headers"] = "X-Request-Id, Server-Timing";
   return hdrs;
 }
 function __aeWriteHead(req, res, pathname, reqHrStart, reqId, code, hdrs) {
@@ -2701,6 +3049,7 @@ const __aeHandleHttp = async (req, res) => {
       const ctx = __ae_reqCtx(req, pathname);
       console.log(JSON.stringify({
         ts: new Date().toISOString(),
+        level: res.statusCode >= 500 ? "error" : res.statusCode >= 400 ? "warn" : "info",
         request_id: __reqId,
         method: ctx.method,
         path: ctx.path,
@@ -2733,10 +3082,44 @@ const __aeHandleHttp = async (req, res) => {
   if (pathname.charCodeAt(1) === 95) {
   if (pathname === "/_aether/health") {
     const wsStats = __aeWsStats(null);
-    sendJson(res, 200, {
-      ok: true,
+    const params = search ? getUrl().searchParams : null;
+    const deep = params && (params.get("deep") === "1" || params.get("deep") === "true");
+    const stores = typeof db.stores === "function" ? db.stores() : { default: { driver: db.driver } };
+    let healthy = true;
+    let checks = undefined;
+    if (deep) {
+      checks = {};
+      const tDb = performance.now();
+      try {
+        if (typeof db.ping === "function") await db.ping();
+        checks.db = { ok: true, latency_ms: Number((performance.now() - tDb).toFixed(2)) };
+      } catch (e) {
+        healthy = false;
+        checks.db = { ok: false, error: String((e && e.message) || e) };
+      }
+      const dnsHost = params.get("dns");
+      if (dnsHost && /^[A-Za-z0-9.-]{1,253}$/.test(dnsHost)) {
+        const tDns = performance.now();
+        try {
+          const dns = await import("node:dns/promises");
+          const recs = await dns.lookup(dnsHost, { all: true });
+          const addrs = [];
+          for (const r of recs || []) {
+            if (r && r.address && !addrs.includes(r.address)) addrs.push(r.address);
+          }
+          checks.dns = { ok: true, host: dnsHost, addresses: addrs, latency_ms: Number((performance.now() - tDns).toFixed(2)) };
+        } catch (e) {
+          healthy = false;
+          checks.dns = { ok: false, host: dnsHost, error: String((e && e.message) || e) };
+        }
+      }
+    }
+    sendJson(res, healthy ? 200 : 503, {
+      ok: healthy,
       runtime: __aeRuntimeVersion,
       db_driver: db.driver,
+      stores,
+      ...(checks ? { checks } : {}),
       cloud_sync: __aeCloudSync.mode,
       cloud_sync_pushed: __aeCloudSync.pushed,
       cloud_sync_errors: __aeCloudSync.errors,
@@ -3044,7 +3427,7 @@ const __aeHandleHttp = async (req, res) => {
       const result = __aeNeedsReqStore
         ? await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[methodName](...args))
         : await svc[methodName](...args);
-      const payload = { result };
+      const payload = { result: typeof __ae_redactRpc === "function" ? __ae_redactRpc(result) : result };
       if (cacheKey) {
         __aeMetrics.cacheMisses += 1;
         __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);

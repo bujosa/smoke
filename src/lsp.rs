@@ -574,9 +574,17 @@ impl LspServer {
         let (candidates, prefix): (Vec<(String, &'static str, String)>, String) = match ctx {
             CompletionContext::Attr(pre) => (
                 vec![
-                    ("index".to_string(), "keyword", "Create SQLite secondary index on this model field".to_string()),
-                    ("unique".to_string(), "keyword", "Create SQLite UNIQUE index on this model field".to_string()),
+                    ("index".to_string(), "keyword", "Create database secondary index on this model field".to_string()),
+                    ("unique".to_string(), "keyword", "Create database UNIQUE index on this model field".to_string()),
                     ("ref".to_string(), "keyword", "@ref(Model[, cascade|restrict|set_null]) — foreign key constraint".to_string()),
+                    ("db".to_string(), "keyword", "@db(\"store\") — bind model to a named polyglot database store".to_string()),
+                    ("table".to_string(), "keyword", "@table(\"name\") — custom SQL table name for this model".to_string()),
+                    ("collection".to_string(), "keyword", "@collection(\"name\") — custom MongoDB collection / SQL table name".to_string()),
+                    ("timestamps".to_string(), "keyword", "@timestamps — automatically maintain created_at and updated_at epoch ms fields".to_string()),
+                    ("soft_delete".to_string(), "keyword", "@soft_delete — add deleted_at and filter out soft-deleted rows automatically".to_string()),
+                    ("secret".to_string(), "keyword", "@secret — redact field automatically from HTTP and RPC JSON responses".to_string()),
+                    ("immutable".to_string(), "keyword", "@immutable — reject modifications via db.patch and preserve on upsert/update".to_string()),
+                    ("check".to_string(), "keyword", "@check(expr) — attach a declarative validation invariant to a model field".to_string()),
                     ("get".to_string(), "keyword", "@get \"/api/...\" — expose service method as HTTP GET endpoint".to_string()),
                     ("post".to_string(), "keyword", "@post \"/api/...\" — expose service method as HTTP POST / webhook endpoint".to_string()),
                     ("put".to_string(), "keyword", "@put \"/api/...\" — expose service method as HTTP PUT endpoint".to_string()),

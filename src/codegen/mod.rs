@@ -140,6 +140,8 @@ pub enum BuildTarget {
     Desktop,
     Html,
     Postgres,
+    Mysql,
+    Mongo,
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +402,58 @@ fn build_program_inner(
             });
         }
         copy_extern_modules(program, files, &dir, "postgres", &mut artifacts)?;
+    }
+    if target == BuildTarget::Mysql {
+        use crate::migrate::{build_migration_with_dialect, SqlDialect};
+        let dir = out_dir.join("mysql");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let migration = build_migration_with_dialect(program, SqlDialect::Mysql);
+        let mut sql = migration
+            .sql
+            .replace("-- Schema Fingerprint:", "-- Model schema fingerprint:");
+        sql.push_str(include_str!("mysql_queue.sql"));
+        let mut server = backend::emit_mysql_server(program);
+        if options.minify {
+            server = minify::minify_js(&server);
+        }
+        let manifest = r#"{"private":true,"type":"module","dependencies":{"mysql2":"^3.11.5"}}"#;
+        for (name, contents) in [
+            ("schema.sql", sql),
+            ("server.mjs", server),
+            ("package.json", manifest.to_string()),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, contents).map_err(|e| e.to_string())?;
+            artifacts.push(BuildArtifact {
+                target: "mysql".to_string(),
+                path,
+            });
+        }
+        copy_extern_modules(program, files, &dir, "mysql", &mut artifacts)?;
+    }
+    if target == BuildTarget::Mongo {
+        use crate::migrate::{build_migration_with_dialect, SqlDialect};
+        let dir = out_dir.join("mongo");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let migration = build_migration_with_dialect(program, SqlDialect::Mongo);
+        let mut server = backend::emit_mongo_server(program);
+        if options.minify {
+            server = minify::minify_js(&server);
+        }
+        let manifest = r#"{"private":true,"type":"module","dependencies":{"mongodb":"^6.12.0"}}"#;
+        for (name, contents) in [
+            ("schema.mongosh.js", migration.sql),
+            ("server.mjs", server),
+            ("package.json", manifest.to_string()),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, contents).map_err(|e| e.to_string())?;
+            artifacts.push(BuildArtifact {
+                target: "mongo".to_string(),
+                path,
+            });
+        }
+        copy_extern_modules(program, files, &dir, "mongo", &mut artifacts)?;
     }
     if matches!(target, BuildTarget::All | BuildTarget::Server) {
         let server_dir = out_dir.join("server");

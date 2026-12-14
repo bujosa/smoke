@@ -464,7 +464,8 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str(&format!(
             "static void ae_json_M_{mn}(AeStrBuf *b, M_{mn} v) {{\n  ae_sb_putc(b, '{{');\n"
         ));
-        for (i, f) in m.fields.iter().enumerate() {
+        let visible_fields: Vec<_> = m.fields.iter().filter(|f| !f.secret).collect();
+        for (i, f) in visible_fields.iter().enumerate() {
             if i > 0 {
                 out.push_str("  ae_sb_putc(b, ',');\n");
             }
@@ -706,59 +707,100 @@ fn emit_c_sqlite_models(
         if !matches!(id_ty, CTy::Str | CTy::Int) {
             continue;
         }
-        let mut cols: Vec<(&str, CTy)> = Vec::new();
+        let mut cols: Vec<(&str, CTy, bool)> = Vec::new();
         let mut scalar_ok = true;
         for f in &m.fields {
             let ft = map_c_ty(&f.ty, models)?;
-            if !matches!(ft, CTy::Int | CTy::Float | CTy::Bool | CTy::Str) {
+            let is_supported = match &ft {
+                CTy::Int | CTy::Float | CTy::Bool | CTy::Str => true,
+                CTy::Option(inner) => {
+                    matches!(inner.as_ref(), CTy::Int | CTy::Float | CTy::Bool | CTy::Str)
+                }
+                _ => false,
+            };
+            if !is_supported {
                 scalar_ok = false;
                 break;
             }
-            cols.push((f.name.as_str(), ft));
+            cols.push((f.name.as_str(), ft, f.immutable));
         }
         if !scalar_ok {
             continue;
         }
 
         let mn = &m.name;
+        let tname = m.table_name();
         init_calls.push_str(&format!("  ae_db_init_M_{mn}();\n"));
 
         let mut ddl_cols = Vec::new();
+        let mut pg_ddl_cols = Vec::new();
         let id_sql_type = if id_ty == CTy::Int { "INTEGER" } else { "TEXT" };
+        let id_pg_type = if id_ty == CTy::Int { "BIGINT" } else { "TEXT" };
         ddl_cols.push(format!("\\\"id\\\" {id_sql_type} PRIMARY KEY"));
         ddl_cols.push("\\\"_seq\\\" INTEGER NOT NULL".to_string());
-        for (cname, cty) in &cols {
+        pg_ddl_cols.push(format!("\\\"id\\\" {id_pg_type} PRIMARY KEY"));
+        pg_ddl_cols.push("\\\"_seq\\\" BIGINT NOT NULL".to_string());
+        for (cname, cty, _) in &cols {
             if *cname == "id" {
                 continue;
             }
-            let stype = match cty {
+            let base = match cty {
+                CTy::Option(inner) => inner.as_ref(),
+                other => other,
+            };
+            let stype = match base {
                 CTy::Int | CTy::Bool => "INTEGER",
                 CTy::Float => "REAL",
                 CTy::Str => "TEXT",
                 _ => "TEXT",
             };
+            let pgtype = match base {
+                CTy::Int => "BIGINT",
+                CTy::Bool => "BOOLEAN",
+                CTy::Float => "DOUBLE PRECISION",
+                CTy::Str => "TEXT",
+                _ => "TEXT",
+            };
             ddl_cols.push(format!("\\\"{cname}\\\" {stype}"));
+            pg_ddl_cols.push(format!("\\\"{cname}\\\" {pgtype}"));
         }
         let create_sql = format!(
-            "CREATE TABLE IF NOT EXISTS \\\"{mn}\\\" ({})",
+            "CREATE TABLE IF NOT EXISTS \\\"{tname}\\\" ({})",
             ddl_cols.join(", ")
         );
+        let pg_create_sql = format!(
+            "CREATE TABLE IF NOT EXISTS \\\"{tname}\\\" ({})",
+            pg_ddl_cols.join(", ")
+        );
 
-        let select_cols: Vec<String> = cols.iter().map(|(c, _)| format!("\\\"{c}\\\"")).collect();
+        let select_cols: Vec<String> = cols
+            .iter()
+            .map(|(c, _, _)| format!("\\\"{c}\\\""))
+            .collect();
         let select_list = select_cols.join(", ");
+        let soft_and = if m.soft_delete {
+            " AND \\\"deleted_at\\\" IS NULL"
+        } else {
+            ""
+        };
+        let soft_where = if m.soft_delete {
+            " WHERE \\\"deleted_at\\\" IS NULL"
+        } else {
+            ""
+        };
 
         out.push_str(&format!(
             "static _Thread_local sqlite3_stmt *ae_tls_get_M_{mn} = NULL;\nstatic _Thread_local sqlite3_stmt *ae_tls_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_get_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_all_M_{mn} = NULL;\nstatic sqlite3_stmt *ae_st_save_M_{mn} = NULL;\n"
         ));
 
         out.push_str(&format!(
-            "static void ae_db_init_M_{mn}(void) {{\n  ae_sqlite.exec(ae_db, \"{create_sql}\", NULL, NULL, NULL);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) {{ int64_t mx = ae_sqlite.column_int64(st, 0); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    ae_sqlite.finalize(st);\n  }}\n}}\n"
+            "static void ae_db_init_M_{mn}(void) {{\n  if (ae_db_is_pg) {{\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"{pg_create_sql}\");\n    if (r) ae_pq.clear(r);\n    PGresult *mr = ae_pq.exec(ae_pg_conn, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{tname}\\\"\");\n    if (mr && ae_pq.ntuples(mr) > 0) {{ int64_t mx = strtoll(ae_pq.getvalue(mr, 0, 0), NULL, 10); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    if (mr) ae_pq.clear(mr);\n    return;\n  }}\n  ae_sqlite.exec(ae_db, \"{create_sql}\", NULL, NULL, NULL);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COALESCE(MAX(\\\"_seq\\\"), 0) FROM \\\"{tname}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) {{ int64_t mx = ae_sqlite.column_int64(st, 0); if (mx > ae_db_seq) ae_db_seq = mx; }}\n    ae_sqlite.finalize(st);\n  }}\n}}\n"
         ));
 
         out.push_str(&format!(
             "static M_{mn} ae_db_read_M_{mn}(AeArena *__a, sqlite3_stmt *st) {{\n  M_{mn} r;\n  memset(&r, 0, sizeof(r));\n"
         ));
-        for (i, (cname, cty)) in cols.iter().enumerate() {
+        for (i, (cname, cty, _)) in cols.iter().enumerate() {
             match cty {
                 CTy::Int => {
                     out.push_str(&format!("  r.f_{cname} = ae_sqlite.column_int64(st, {i});\n"))
@@ -772,39 +814,149 @@ fn emit_c_sqlite_models(
                 CTy::Str => out.push_str(&format!(
                     "  {{ const unsigned char *t = ae_sqlite.column_text(st, {i}); r.f_{cname} = ae_arena_strdup(__a, t ? (const char*)t : \"\"); }}\n"
                 )),
+                CTy::Option(inner) => match inner.as_ref() {
+                    CTy::Int => out.push_str(&format!(
+                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_int64(st, {i}); }}\n"
+                    )),
+                    CTy::Float => out.push_str(&format!(
+                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_double(st, {i}); }}\n"
+                    )),
+                    CTy::Bool => out.push_str(&format!(
+                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_sqlite.column_int64(st, {i}) != 0; }}\n"
+                    )),
+                    CTy::Str => out.push_str(&format!(
+                        "  if (ae_sqlite.column_type(st, {i}) != 5) {{ const unsigned char *t = ae_sqlite.column_text(st, {i}); r.f_{cname}.some = true; r.f_{cname}.val = ae_arena_strdup(__a, t ? (const char*)t : \"\"); }}\n"
+                    )),
+                    _ => {}
+                },
                 _ => {}
             }
         }
-        out.push_str("  return r;\n}\n");
+        out.push_str("  (void)__a;\n  return r;\n}\n");
+
+        out.push_str(&format!(
+            "static M_{mn} ae_db_read_pg_M_{mn}(AeArena *__a, PGresult *res, int row) {{\n  M_{mn} r;\n  memset(&r, 0, sizeof(r));\n"
+        ));
+        for (i, (cname, cty, _)) in cols.iter().enumerate() {
+            match cty {
+                CTy::Int => out.push_str(&format!(
+                    "  if (!ae_pq.getisnull(res, row, {i})) r.f_{cname} = strtoll(ae_pq.getvalue(res, row, {i}), NULL, 10);\n"
+                )),
+                CTy::Float => out.push_str(&format!(
+                    "  if (!ae_pq.getisnull(res, row, {i})) r.f_{cname} = strtod(ae_pq.getvalue(res, row, {i}), NULL);\n"
+                )),
+                CTy::Bool => out.push_str(&format!(
+                    "  if (!ae_pq.getisnull(res, row, {i})) {{ const char *bv = ae_pq.getvalue(res, row, {i}); r.f_{cname} = (bv[0] == 't' || bv[0] == '1'); }}\n"
+                )),
+                CTy::Str => out.push_str(&format!(
+                    "  r.f_{cname} = ae_arena_strdup(__a, ae_pq.getisnull(res, row, {i}) ? \"\" : ae_pq.getvalue(res, row, {i}));\n"
+                )),
+                CTy::Option(inner) => match inner.as_ref() {
+                    CTy::Int => out.push_str(&format!(
+                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = strtoll(ae_pq.getvalue(res, row, {i}), NULL, 10); }}\n"
+                    )),
+                    CTy::Float => out.push_str(&format!(
+                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = strtod(ae_pq.getvalue(res, row, {i}), NULL); }}\n"
+                    )),
+                    CTy::Bool => out.push_str(&format!(
+                        "  if (!ae_pq.getisnull(res, row, {i})) {{ const char *bv = ae_pq.getvalue(res, row, {i}); r.f_{cname}.some = true; r.f_{cname}.val = (bv[0] == 't' || bv[0] == '1'); }}\n"
+                    )),
+                    CTy::Str => out.push_str(&format!(
+                        "  if (!ae_pq.getisnull(res, row, {i})) {{ r.f_{cname}.some = true; r.f_{cname}.val = ae_arena_strdup(__a, ae_pq.getvalue(res, row, {i})); }}\n"
+                    )),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        out.push_str("  (void)__a;\n  return r;\n}\n");
 
         let mut ins_cols = vec!["\\\"id\\\"".to_string(), "\\\"_seq\\\"".to_string()];
         let mut upd_sets = Vec::new();
-        for (cname, _) in &cols {
+        for (cname, _, immutable) in &cols {
             if *cname == "id" {
                 continue;
             }
             ins_cols.push(format!("\\\"{cname}\\\""));
-            upd_sets.push(format!("\\\"{cname}\\\"=excluded.\\\"{cname}\\\""));
+            if !*immutable {
+                upd_sets.push(format!("\\\"{cname}\\\"=excluded.\\\"{cname}\\\""));
+            }
         }
         let phs = vec!["?"; ins_cols.len()].join(", ");
+        let pg_phs = (1..=ins_cols.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let upsert_sql = if upd_sets.is_empty() {
             format!(
-                "INSERT INTO \\\"{mn}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
+                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
                 ins_cols.join(", ")
             )
         } else {
             format!(
-                "INSERT INTO \\\"{mn}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
+                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
+                ins_cols.join(", "),
+                upd_sets.join(", ")
+            )
+        };
+        let pg_upsert_sql = if upd_sets.is_empty() {
+            format!(
+                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({pg_phs}) ON CONFLICT(\\\"id\\\") DO NOTHING",
+                ins_cols.join(", ")
+            )
+        } else {
+            format!(
+                "INSERT INTO \\\"{tname}\\\" ({}) VALUES ({pg_phs}) ON CONFLICT(\\\"id\\\") DO UPDATE SET {}",
                 ins_cols.join(", "),
                 upd_sets.join(", ")
             )
         };
         out.push_str(&format!(
-            "static M_{mn} ae_db_save_M_{mn}(AeArena *__a, M_{mn} rec) {{\n  pthread_mutex_lock(&ae_db_mu);\n  int64_t seq = ++ae_db_seq;\n"
+            "static M_{mn} ae_db_save_M_{mn}(AeArena *__a, M_{mn} rec) {{\n"
         ));
+        if m.timestamps {
+            out.push_str("  int64_t __ts = ae_now_ms();\n  if (rec.f_created_at == 0) rec.f_created_at = __ts;\n  rec.f_updated_at = __ts;\n");
+        }
+        out.push_str("  pthread_mutex_lock(&ae_db_mu);\n  int64_t seq = ++ae_db_seq;\n");
         if id_ty == CTy::Str {
             out.push_str("  if (!rec.f_id || !*rec.f_id) { char tmp[40]; snprintf(tmp, sizeof(tmp), \"id-%lld\", (long long)seq); rec.f_id = ae_arena_strdup(__a, tmp); }\n");
         }
+        let n_params = ins_cols.len();
+        out.push_str(&format!(
+            "  if (ae_db_is_pg) {{\n    const char *pv[{n_params}];\n    char pbuf[{n_params}][64];\n"
+        ));
+        if id_ty == CTy::Int {
+            out.push_str(
+                "    snprintf(pbuf[0], 64, \"%lld\", (long long)rec.f_id); pv[0] = pbuf[0];\n",
+            );
+        } else {
+            out.push_str("    pv[0] = rec.f_id ? rec.f_id : \"\";\n");
+        }
+        out.push_str("    snprintf(pbuf[1], 64, \"%lld\", (long long)seq); pv[1] = pbuf[1];\n");
+        let mut pidx = 2usize;
+        for (cname, cty, _) in &cols {
+            if *cname == "id" {
+                continue;
+            }
+            match cty {
+                CTy::Int => out.push_str(&format!("    snprintf(pbuf[{pidx}], 64, \"%lld\", (long long)rec.f_{cname}); pv[{pidx}] = pbuf[{pidx}];\n")),
+                CTy::Float => out.push_str(&format!("    snprintf(pbuf[{pidx}], 64, \"%.17g\", rec.f_{cname}); pv[{pidx}] = pbuf[{pidx}];\n")),
+                CTy::Bool => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname} ? \"true\" : \"false\";\n")),
+                CTy::Str => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname} ? rec.f_{cname} : \"\";\n")),
+                CTy::Option(inner) => match inner.as_ref() {
+                    CTy::Int => out.push_str(&format!("    if (rec.f_{cname}.some) {{ snprintf(pbuf[{pidx}], 64, \"%lld\", (long long)rec.f_{cname}.val); pv[{pidx}] = pbuf[{pidx}]; }} else pv[{pidx}] = NULL;\n")),
+                    CTy::Float => out.push_str(&format!("    if (rec.f_{cname}.some) {{ snprintf(pbuf[{pidx}], 64, \"%.17g\", rec.f_{cname}.val); pv[{pidx}] = pbuf[{pidx}]; }} else pv[{pidx}] = NULL;\n")),
+                    CTy::Bool => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname}.some ? (rec.f_{cname}.val ? \"true\" : \"false\") : NULL;\n")),
+                    CTy::Str => out.push_str(&format!("    pv[{pidx}] = rec.f_{cname}.some ? (rec.f_{cname}.val ? rec.f_{cname}.val : \"\") : NULL;\n")),
+                    _ => out.push_str(&format!("    pv[{pidx}] = NULL;\n")),
+                },
+                _ => out.push_str(&format!("    pv[{pidx}] = NULL;\n")),
+            }
+            pidx += 1;
+        }
+        out.push_str(&format!(
+            "    (void)pbuf;\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"{pg_upsert_sql}\", {n_params}, NULL, pv, NULL, NULL, 0);\n    if (r) ae_pq.clear(r);\n    __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);\n    __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);\n    pthread_mutex_unlock(&ae_db_mu);\n    return rec;\n  }}\n"
+        ));
         out.push_str(&format!(
             "  if (!ae_st_save_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"{upsert_sql}\", -1, &ae_st_save_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_save_M_{mn};\n  if (st) {{\n"
         ));
@@ -817,7 +969,7 @@ fn emit_c_sqlite_models(
         }
         out.push_str("    ae_sqlite.bind_int64(st, 2, seq);\n");
         let mut bidx = 3usize;
-        for (cname, cty) in &cols {
+        for (cname, cty, _) in &cols {
             if *cname == "id" {
                 continue;
             }
@@ -826,12 +978,19 @@ fn emit_c_sqlite_models(
                 CTy::Float => out.push_str(&format!("    ae_sqlite.bind_double(st, {bidx}, rec.f_{cname});\n")),
                 CTy::Bool => out.push_str(&format!("    ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname} ? 1 : 0);\n")),
                 CTy::Str => out.push_str(&format!("    ae_sqlite.bind_text(st, {bidx}, rec.f_{cname} ? rec.f_{cname} : \"\", -1, AE_SQLITE_TRANSIENT);\n")),
+                CTy::Option(inner) => match inner.as_ref() {
+                    CTy::Int => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname}.val); else ae_sqlite.bind_null(st, {bidx});\n")),
+                    CTy::Float => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_double(st, {bidx}, rec.f_{cname}.val); else ae_sqlite.bind_null(st, {bidx});\n")),
+                    CTy::Bool => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_int64(st, {bidx}, rec.f_{cname}.val ? 1 : 0); else ae_sqlite.bind_null(st, {bidx});\n")),
+                    CTy::Str => out.push_str(&format!("    if (rec.f_{cname}.some) ae_sqlite.bind_text(st, {bidx}, rec.f_{cname}.val ? rec.f_{cname}.val : \"\", -1, AE_SQLITE_TRANSIENT); else ae_sqlite.bind_null(st, {bidx});\n")),
+                    _ => out.push_str(&format!("    ae_sqlite.bind_null(st, {bidx});\n")),
+                },
                 _ => {}
             }
             bidx += 1;
         }
         out.push_str(
-            "    ae_sqlite.step(st);\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }\n  __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);\n  __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);\n  pthread_mutex_unlock(&ae_db_mu);\n  return rec;\n}\n",
+            "    ae_sqlite.step(st);\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }\n  __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);\n  __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);\n  pthread_mutex_unlock(&ae_db_mu);\n  (void)__a;\n  return rec;\n}\n",
         );
 
         let id_c_arg = if id_ty == CTy::Int {
@@ -844,24 +1003,45 @@ fn emit_c_sqlite_models(
         } else {
             "ae_sqlite.bind_text(st, 1, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
         };
+        let pg_id_1 = if id_ty == CTy::Int {
+            "char idb[32]; snprintf(idb, sizeof(idb), \"%lld\", (long long)id); const char *pv[1] = { idb };"
+        } else {
+            "const char *pv[1] = { id ? id : \"\" };"
+        };
         out.push_str(&format!(
-            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_get_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_tls_get_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_get_M_{mn};\n    if (st) {{\n      {bind_id_1}\n      if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n      ae_sqlite.reset(st);\n      ae_sqlite.clear_bindings(st);\n    }}\n    return out;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
+            "static AeOpt_M_{mn} ae_db_get_M_{mn}(AeArena *__a, {id_c_arg}) {{\n  AeOpt_M_{mn} out;\n  memset(&out, 0, sizeof(out));\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1{soft_and} LIMIT 1\", 1, NULL, pv, NULL, NULL, 0);\n    if (r && ae_pq.ntuples(r) > 0) {{ out.some = true; out.val = ae_db_read_pg_M_{mn}(__a, r, 0); }}\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return out;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_get_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &ae_tls_get_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_get_M_{mn};\n    if (st) {{\n      {bind_id_1}\n      if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n      ae_sqlite.reset(st);\n      ae_sqlite.clear_bindings(st);\n    }}\n    return out;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  if (!ae_st_get_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &ae_st_get_M_{mn}, NULL);\n  sqlite3_stmt *st = ae_st_get_M_{mn};\n  if (st) {{\n    {bind_id_1}\n    if (ae_sqlite.step(st) == 100) {{ out.some = true; out.val = ae_db_read_M_{mn}(__a, st); }}\n    ae_sqlite.reset(st);\n    ae_sqlite.clear_bindings(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return out;\n}}\n"
         ));
 
         out.push_str(&format!(
-            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_all_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_tls_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n  }} else {{\n    pthread_mutex_lock(&ae_db_mu);\n    if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{mn}\\\" ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_st_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n    pthread_mutex_unlock(&ae_db_mu);\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
+            "static AeListM_{mn} ae_db_all_M_{mn}(AeArena *__a) {{\n  if (ae_db_is_pg) {{\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\");\n    int n = r ? ae_pq.ntuples(r) : 0;\n    M_{mn} *arr = n > 0 ? (M_{mn}*)ae_arena_alloc(__a, (size_t)n * sizeof(M_{mn})) : NULL;\n    for (int i = 0; i < n; ++i) arr[i] = ae_db_read_pg_M_{mn}(__a, r, i);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return (AeListM_{mn}){{ arr, (size_t)n, (size_t)n }};\n  }}\n  size_t cap = 16, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    if (!ae_tls_all_M_{mn}) ae_sqlite.prepare_v2(rdb, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\", -1, &ae_tls_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_tls_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n  }} else {{\n    pthread_mutex_lock(&ae_db_mu);\n    if (!ae_st_all_M_{mn}) ae_sqlite.prepare_v2(ae_db, \"SELECT {select_list} FROM \\\"{tname}\\\"{soft_where} ORDER BY \\\"_seq\\\" ASC\", -1, &ae_st_all_M_{mn}, NULL);\n    sqlite3_stmt *st = ae_st_all_M_{mn};\n    if (st) {{\n      while (ae_sqlite.step(st) == 100) {{\n        if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n        tmp[len++] = ae_db_read_M_{mn}(__a, st);\n      }}\n      ae_sqlite.reset(st);\n    }}\n    pthread_mutex_unlock(&ae_db_mu);\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(__a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  return (AeListM_{mn}){{ arr, len, len }};\n}}\n"
+        ));
+
+        if m.soft_delete {
+            let bind_id_2 = if id_ty == CTy::Int {
+                "ae_sqlite.bind_int64(st, 2, id);"
+            } else {
+                "ae_sqlite.bind_text(st, 2, id ? id : \"\", -1, AE_SQLITE_TRANSIENT);"
+            };
+            let pg_del_2 = if id_ty == CTy::Int {
+                "char idb[32]; snprintf(idb, sizeof(idb), \"%lld\", (long long)id); char tsb[32]; snprintf(tsb, sizeof(tsb), \"%lld\", (long long)ae_now_ms()); const char *pv[2] = { tsb, idb };"
+            } else {
+                "char tsb[32]; snprintf(tsb, sizeof(tsb), \"%lld\", (long long)ae_now_ms()); const char *pv[2] = { tsb, id ? id : \"\" };"
+            };
+            out.push_str(&format!(
+                "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  if (ae_db_is_pg) {{\n    {pg_del_2}\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"UPDATE \\\"{tname}\\\" SET \\\"deleted_at\\\" = $1 WHERE \\\"id\\\" = $2 AND \\\"deleted_at\\\" IS NULL\", 2, NULL, pv, NULL, NULL, 0);\n    if (r) {{ ok = strtol(ae_pq.cmd_tuples(r), NULL, 10) > 0; ae_pq.clear(r); }}\n  }} else {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(ae_db, \"UPDATE \\\"{tname}\\\" SET \\\"deleted_at\\\" = ? WHERE \\\"id\\\" = ? AND \\\"deleted_at\\\" IS NULL\", -1, &st, NULL) == 0 && st) {{\n      ae_sqlite.bind_int64(st, 1, ae_now_ms());\n      {bind_id_2}\n      ae_sqlite.step(st);\n      ok = ae_sqlite.changes(ae_db) > 0;\n      ae_sqlite.finalize(st);\n    }}\n  }}\n  if (ok) {{ __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED); }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"DELETE FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1\", 1, NULL, pv, NULL, NULL, 0);\n    if (r) {{ ok = strtol(ae_pq.cmd_tuples(r), NULL, 10) > 0; ae_pq.clear(r); }}\n  }} else {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(ae_db, \"DELETE FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ae_sqlite.step(st);\n      ok = ae_sqlite.changes(ae_db) > 0;\n      ae_sqlite.finalize(st);\n    }}\n  }}\n  if (ok) {{ __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED); }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
+            ));
+        }
+
+        out.push_str(&format!(
+            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  if (ae_db_is_pg) {{\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec(ae_pg_conn, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\");\n    if (r && ae_pq.ntuples(r) > 0) c = strtoll(ae_pq.getvalue(r, 0, 0), NULL, 10);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return c;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\", -1, &st, NULL) == 0 && st) {{\n      if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n      ae_sqlite.finalize(st);\n    }}\n    return c;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{tname}\\\"{soft_where}\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
         ));
 
         out.push_str(&format!(
-            "static bool ae_db_delete_M_{mn}({id_c_arg}) {{\n  bool ok = false;\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"DELETE FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ?\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ae_sqlite.step(st);\n    ok = ae_sqlite.changes(ae_db) > 0;\n    ae_sqlite.finalize(st);\n  }}\n  if (ok) {{ __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED); }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ok;\n}}\n"
-        ));
-
-        out.push_str(&format!(
-            "static int64_t ae_db_count_M_{mn}(void) {{\n  int64_t c = 0;\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n      if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n      ae_sqlite.finalize(st);\n    }}\n    return c;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT COUNT(*) FROM \\\"{mn}\\\"\", -1, &st, NULL) == 0 && st) {{\n    if (ae_sqlite.step(st) == 100) c = ae_sqlite.column_int64(st, 0);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return c;\n}}\n"
-        ));
-
-        out.push_str(&format!(
-            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ex = (ae_sqlite.step(st) == 100);\n      ae_sqlite.finalize(st);\n    }}\n    return ex;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{mn}\\\" WHERE \\\"id\\\" = ? LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
+            "static bool ae_db_exists_M_{mn}({id_c_arg}) {{\n  bool ex = false;\n  if (ae_db_is_pg) {{\n    {pg_id_1}\n    pthread_mutex_lock(&ae_db_mu);\n    PGresult *r = ae_pq.exec_params(ae_pg_conn, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = $1{soft_and} LIMIT 1\", 1, NULL, pv, NULL, NULL, 0);\n    ex = (r && ae_pq.ntuples(r) > 0);\n    if (r) ae_pq.clear(r);\n    pthread_mutex_unlock(&ae_db_mu);\n    return ex;\n  }}\n  sqlite3 *rdb = ae_db_reader();\n  if (rdb) {{\n    sqlite3_stmt *st = NULL;\n    if (ae_sqlite.prepare_v2(rdb, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n      {bind_id_1}\n      ex = (ae_sqlite.step(st) == 100);\n      ae_sqlite.finalize(st);\n    }}\n    return ex;\n  }}\n  pthread_mutex_lock(&ae_db_mu);\n  sqlite3_stmt *st = NULL;\n  if (ae_sqlite.prepare_v2(ae_db, \"SELECT 1 FROM \\\"{tname}\\\" WHERE \\\"id\\\" = ?{soft_and} LIMIT 1\", -1, &st, NULL) == 0 && st) {{\n    {bind_id_1}\n    ex = (ae_sqlite.step(st) == 100);\n    ae_sqlite.finalize(st);\n  }}\n  pthread_mutex_unlock(&ae_db_mu);\n  return ex;\n}}\n"
         ));
     }
 
@@ -1145,28 +1325,19 @@ fn emit_c_http_server(
     }
 
     let db_init = if uses_db {
-        "  if (!ae_db_open()) { fprintf(stderr, \"[orkalio-native-c11] Failed to open SQLite\\n\"); return 1; }\n  ae_db_init_all();\n"
+        "  if (!ae_db_open()) { fprintf(stderr, \"[orkalio-native-c11] Failed to open database (SQLite / libpq)\\n\"); return 1; }\n  ae_db_init_all();\n"
     } else {
         ""
     };
-    let health_json = match (uses_db, has_views) {
-        (true, true) => {
-            "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\",\\\"mode\\\":\\\"fullstack\\\",\\\"db\\\":\\\"sqlite\\\"}"
-        }
-        (true, false) => {
-            "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\",\\\"db\\\":\\\"sqlite\\\"}"
-        }
-        (false, true) => {
-            "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\",\\\"mode\\\":\\\"fullstack\\\"}"
-        }
-        (false, false) => "{\\\"ok\\\":true,\\\"runtime\\\":\\\"orkalio-native-c11\\\"}",
-    };
+    let has_db_flag = if uses_db { "1" } else { "0" };
+    let has_views_flag = if has_views { "1" } else { "0" };
 
     Ok(C_HTTP_SERVER
         .replace("__C_STATIC_BLOBS__", &static_blobs)
         .replace("__C_DISPATCH__", &dispatch)
         .replace("__C_DB_INIT__", db_init)
-        .replace("__C_HEALTH_JSON__", health_json))
+        .replace("__C_HAS_DB__", has_db_flag)
+        .replace("__C_HAS_VIEWS__", has_views_flag))
 }
 
 fn emit_c_parse_value(var: &str, expr: &str, ty: &CTy) -> Result<String, &'static str> {
@@ -1921,6 +2092,13 @@ impl<'a> CScope<'a> {
                                 _ => Err(C_LIMIT),
                             };
                         }
+                        if m == "net" && field == "dns" && args.len() == 1 {
+                            let (host, _) = self.expr(&args[0].value)?;
+                            return Ok((
+                                format!("ae_net_dns(__a, {host})"),
+                                CTy::Result(Box::new(CTy::ListStr)),
+                            ));
+                        }
                         if m == "math" {
                             let mut vals = Vec::new();
                             for a in args {
@@ -2052,7 +2230,18 @@ impl<'a> CScope<'a> {
                             .clone()
                             .or_else(|| m.fields.get(pos).map(|f| f.name.clone()))
                             .ok_or(C_LIMIT)?;
-                        let (v, _) = self.expr(&a.value)?;
+                        let fty = m
+                            .fields
+                            .iter()
+                            .find(|f| f.name == fname)
+                            .and_then(|f| map_c_ty(&f.ty, self.models).ok());
+                        let prev = self.expected_ret.clone();
+                        if let Some(t) = fty {
+                            self.expected_ret = Some(t);
+                        }
+                        let val_res = self.expr(&a.value);
+                        self.expected_ret = prev;
+                        let (v, _) = val_res?;
                         by_name.insert(fname, v);
                     }
                     let mut inits = Vec::with_capacity(m.fields.len());
@@ -2060,7 +2249,11 @@ impl<'a> CScope<'a> {
                         let v = if let Some(given) = by_name.remove(&f.name) {
                             given
                         } else if let Some(def) = &f.default {
-                            self.expr(def)?.0
+                            let fty = map_c_ty(&f.ty, self.models)?;
+                            let prev = self.expected_ret.replace(fty);
+                            let res = self.expr(def);
+                            self.expected_ret = prev;
+                            res?.0
                         } else if f.name == "id" && f.ty.name == "String" {
                             "\"\"".to_string()
                         } else {
@@ -2211,6 +2404,8 @@ const C_PRELUDE: &str = r#"/* Generated by Orkalio C11 + LLVM Full-Stack Native 
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 
 static uint64_t ae_db_write_gen = 0;
 static uint64_t ae_uid_seq = 0;
@@ -2497,6 +2692,38 @@ static inline const char *ae_str_cat(AeArena *a, const char *x, const char *y) {
   memcpy(out, x, lx);
   memcpy(out + lx, y, ly + 1);
   return out;
+}
+static inline AeRes_ListStr ae_net_dns(AeArena *a, const char *host) {
+  AeRes_ListStr res;
+  memset(&res, 0, sizeof(res));
+  if (!host || !*host) { res.ok = false; res.err = "net.dns: host must not be empty"; return res; }
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *ai = NULL;
+  int rc = getaddrinfo(host, NULL, &hints, &ai);
+  if (rc != 0 || !ai) {
+    res.ok = false;
+    res.err = ae_arena_strdup(a, gai_strerror(rc));
+    return res;
+  }
+  const char *addrs[64];
+  size_t n = 0;
+  for (struct addrinfo *rp = ai; rp && n < 64; rp = rp->ai_next) {
+    char ipbuf[INET6_ADDRSTRLEN];
+    const void *src = NULL;
+    if (rp->ai_family == AF_INET) src = &((struct sockaddr_in*)rp->ai_addr)->sin_addr;
+    else if (rp->ai_family == AF_INET6) src = &((struct sockaddr_in6*)rp->ai_addr)->sin6_addr;
+    if (!src || !inet_ntop(rp->ai_family, src, ipbuf, sizeof(ipbuf))) continue;
+    bool dup = false;
+    for (size_t i = 0; i < n; ++i) { if (strcmp(addrs[i], ipbuf) == 0) { dup = true; break; } }
+    if (!dup) addrs[n++] = ae_arena_strdup(a, ipbuf);
+  }
+  freeaddrinfo(ai);
+  res.ok = true;
+  res.val = ae_list_str_from(a, addrs, n);
+  return res;
 }
 static inline size_t ae_fmt_u64(char *dst, uint64_t v) {
   char rev[24];
@@ -2856,6 +3083,8 @@ const C_SQLITE_RUNTIME: &str = r#"
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
+typedef struct pg_conn PGconn;
+typedef struct pg_result PGresult;
 typedef void (*ae_sqlite_destructor)(void*);
 #define AE_SQLITE_TRANSIENT ((ae_sqlite_destructor)-1)
 
@@ -2868,16 +3097,35 @@ static struct {
   int (*reset)(sqlite3_stmt*);
   int (*clear_bindings)(sqlite3_stmt*);
   int (*finalize)(sqlite3_stmt*);
+  int (*bind_null)(sqlite3_stmt*, int);
   int (*bind_text)(sqlite3_stmt*, int, const char*, int, ae_sqlite_destructor);
   int (*bind_int64)(sqlite3_stmt*, int, int64_t);
   int (*bind_double)(sqlite3_stmt*, int, double);
+  int (*column_type)(sqlite3_stmt*, int);
   const unsigned char *(*column_text)(sqlite3_stmt*, int);
   int64_t (*column_int64)(sqlite3_stmt*, int);
   double (*column_double)(sqlite3_stmt*, int);
   int (*changes)(sqlite3*);
 } ae_sqlite;
 
+static struct {
+  PGconn *(*connectdb)(const char*);
+  int (*status)(const PGconn*);
+  void (*finish)(PGconn*);
+  PGresult *(*exec)(PGconn*, const char*);
+  PGresult *(*exec_params)(PGconn*, const char*, int, const unsigned int*, const char *const *, const int*, const int*, int);
+  int (*result_status)(const PGresult*);
+  int (*ntuples)(const PGresult*);
+  char *(*getvalue)(const PGresult*, int, int);
+  int (*getisnull)(const PGresult*, int, int);
+  char *(*cmd_tuples)(PGresult*);
+  void (*clear)(PGresult*);
+  char *(*error_message)(const PGconn*);
+} ae_pq;
+
 static sqlite3 *ae_db = NULL;
+static PGconn *ae_pg_conn = NULL;
+static bool ae_db_is_pg = false;
 static pthread_mutex_t ae_db_mu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t ae_db_seq = 0;
 static char ae_db_path_buf[512];
@@ -2885,7 +3133,7 @@ static bool ae_db_is_mem = false;
 static _Thread_local sqlite3 *ae_tls_reader_db = NULL;
 
 static inline sqlite3 *ae_db_reader(void) {
-  if (ae_db_is_mem) return NULL;
+  if (ae_db_is_mem || ae_db_is_pg) return NULL;
   if (!ae_tls_reader_db) {
     if (ae_sqlite.open(ae_db_path_buf, &ae_tls_reader_db) == 0 && ae_tls_reader_db) {
       ae_sqlite.exec(ae_tls_reader_db, "PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
@@ -2902,8 +3150,49 @@ static inline sqlite3 *ae_db_reader(void) {
   memcpy(&(dst), &_sym_p, sizeof(dst)); \
 } while (0)
 
+static bool ae_db_open_pg(const char *url) {
+  const char *libs[] = {
+    "libpq.5.dylib",
+    "/opt/homebrew/opt/libpq/lib/libpq.5.dylib",
+    "/usr/local/opt/libpq/lib/libpq.5.dylib",
+    "libpq.so.5",
+    "libpq.so",
+    NULL
+  };
+  void *h = NULL;
+  for (int i = 0; libs[i] && !h; ++i) h = dlopen(libs[i], RTLD_LAZY);
+  if (!h) {
+    fprintf(stderr, "[orkalio-native-c11] ORKALIO_POSTGRES_URL is set but libpq could not be loaded via dlopen\n");
+    return false;
+  }
+  AE_LOAD_SYM(h, ae_pq.connectdb, "PQconnectdb");
+  AE_LOAD_SYM(h, ae_pq.status, "PQstatus");
+  AE_LOAD_SYM(h, ae_pq.finish, "PQfinish");
+  AE_LOAD_SYM(h, ae_pq.exec, "PQexec");
+  AE_LOAD_SYM(h, ae_pq.exec_params, "PQexecParams");
+  AE_LOAD_SYM(h, ae_pq.result_status, "PQresultStatus");
+  AE_LOAD_SYM(h, ae_pq.ntuples, "PQntuples");
+  AE_LOAD_SYM(h, ae_pq.getvalue, "PQgetvalue");
+  AE_LOAD_SYM(h, ae_pq.getisnull, "PQgetisnull");
+  AE_LOAD_SYM(h, ae_pq.cmd_tuples, "PQcmdTuples");
+  AE_LOAD_SYM(h, ae_pq.clear, "PQclear");
+  AE_LOAD_SYM(h, ae_pq.error_message, "PQerrorMessage");
+  ae_pg_conn = ae_pq.connectdb(url);
+  if (!ae_pg_conn || ae_pq.status(ae_pg_conn) != 0) {
+    fprintf(stderr, "[orkalio-native-c11] PostgreSQL connection failed: %s\n",
+      ae_pg_conn ? ae_pq.error_message(ae_pg_conn) : "out of memory");
+    if (ae_pg_conn) { ae_pq.finish(ae_pg_conn); ae_pg_conn = NULL; }
+    return false;
+  }
+  ae_db_is_pg = true;
+  return true;
+}
+
 static bool ae_db_open(void) {
-  if (ae_db) return true;
+  if (ae_db || ae_pg_conn) return true;
+  const char *pg_url = getenv("ORKALIO_POSTGRES_URL");
+  if (pg_url && *pg_url) return ae_db_open_pg(pg_url);
+
   const char *libs[] = {
     "/usr/lib/libsqlite3.dylib",
     "libsqlite3.dylib",
@@ -2922,9 +3211,11 @@ static bool ae_db_open(void) {
   AE_LOAD_SYM(h, ae_sqlite.reset, "sqlite3_reset");
   AE_LOAD_SYM(h, ae_sqlite.clear_bindings, "sqlite3_clear_bindings");
   AE_LOAD_SYM(h, ae_sqlite.finalize, "sqlite3_finalize");
+  AE_LOAD_SYM(h, ae_sqlite.bind_null, "sqlite3_bind_null");
   AE_LOAD_SYM(h, ae_sqlite.bind_text, "sqlite3_bind_text");
   AE_LOAD_SYM(h, ae_sqlite.bind_int64, "sqlite3_bind_int64");
   AE_LOAD_SYM(h, ae_sqlite.bind_double, "sqlite3_bind_double");
+  AE_LOAD_SYM(h, ae_sqlite.column_type, "sqlite3_column_type");
   AE_LOAD_SYM(h, ae_sqlite.column_text, "sqlite3_column_text");
   AE_LOAD_SYM(h, ae_sqlite.column_int64, "sqlite3_column_int64");
   AE_LOAD_SYM(h, ae_sqlite.column_double, "sqlite3_column_double");
@@ -2944,6 +3235,40 @@ static bool ae_db_open(void) {
   if (ae_sqlite.open(dbp, &ae_db) != 0 || !ae_db) return false;
   ae_sqlite.exec(ae_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
   return true;
+}
+
+static inline const char *ae_db_driver_name(void) {
+  return ae_db_is_pg ? "postgres-libpq" : "sqlite-wal";
+}
+
+static inline bool ae_db_ping(void) {
+  if (ae_db_is_pg) {
+    pthread_mutex_lock(&ae_db_mu);
+    PGresult *r = ae_pq.exec(ae_pg_conn, "SELECT 1");
+    bool ok = (r != NULL && (ae_pq.result_status(r) == 1 || ae_pq.result_status(r) == 2));
+    if (r) ae_pq.clear(r);
+    pthread_mutex_unlock(&ae_db_mu);
+    return ok;
+  }
+  sqlite3 *rdb = ae_db_reader();
+  if (rdb) {
+    sqlite3_stmt *st = NULL;
+    bool ok = false;
+    if (ae_sqlite.prepare_v2(rdb, "SELECT 1", -1, &st, NULL) == 0 && st) {
+      ok = (ae_sqlite.step(st) == 100);
+      ae_sqlite.finalize(st);
+    }
+    return ok;
+  }
+  pthread_mutex_lock(&ae_db_mu);
+  sqlite3_stmt *st = NULL;
+  bool ok = false;
+  if (ae_db && ae_sqlite.prepare_v2(ae_db, "SELECT 1", -1, &st, NULL) == 0 && st) {
+    ok = (ae_sqlite.step(st) == 100);
+    ae_sqlite.finalize(st);
+  }
+  pthread_mutex_unlock(&ae_db_mu);
+  return ok;
 }
 "#;
 
@@ -2965,10 +3290,15 @@ const C_HTTP_SERVER: &str = r#"
 #define AE_USE_EPOLL 1
 #endif
 
+#define AE_HAS_DB __C_HAS_DB__
+#define AE_HAS_VIEWS __C_HAS_VIEWS__
+
 __C_STATIC_BLOBS__
 
 static size_t ae_max_req_bytes = 4u * 1024u * 1024u;
 static int64_t ae_idle_timeout_ms = 30000LL;
+static uint64_t ae_req_seq = 0;
+static bool ae_log_json = false;
 
 static inline const char *ae_url_decode(AeArena *a, const char *s) {
   if (!strchr(s, '%') && !strchr(s, '+')) return s;
@@ -3046,6 +3376,8 @@ typedef struct {
   const char *static_body;
   size_t static_len;
   bool keep_alive;
+  char req_id[64];
+  double dur_ms;
 } AeRespMeta;
 
 static void ae_auth_verify_token(AeArena *a, const char *tok, AeAuthUser *u) {
@@ -3175,8 +3507,84 @@ static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path
   const char *path = raw_path;
   if (path[1] == '_') {
     if (strcmp(path, "/_aether/health") == 0 || strcmp(path, "/_orkalio/health") == 0) {
-      const char *h = "__C_HEALTH_JSON__";
-      ae_sb_puts(out, h, strlen(h));
+#define AE_SB_LIT(b, s) ae_sb_puts((b), (s), sizeof(s) - 1)
+      const char *deep_v = ae_query_param(arena, query, "deep");
+      bool deep = deep_v && (strcmp(deep_v, "1") == 0 || strcmp(deep_v, "true") == 0);
+      bool healthy = true;
+      AE_SB_LIT(out, "{\"ok\":");
+      size_t ok_pos = out->len;
+      AE_SB_LIT(out, "true,\"runtime\":\"orkalio-native-c11\"");
+#if AE_HAS_VIEWS
+      AE_SB_LIT(out, ",\"mode\":\"fullstack\"");
+#endif
+#if AE_HAS_DB
+      const char *drv = ae_db_driver_name();
+      AE_SB_LIT(out, ",\"db\":\"sqlite\",\"db_driver\":");
+      ae_sb_json_str(out, drv);
+#else
+      AE_SB_LIT(out, ",\"db_driver\":\"none\"");
+#endif
+      if (deep) {
+        AE_SB_LIT(out, ",\"checks\":{");
+        bool first_chk = true;
+#if AE_HAS_DB
+        struct timespec dt0, dt1;
+        clock_gettime(CLOCK_MONOTONIC, &dt0);
+        bool db_ok = ae_db_ping();
+        clock_gettime(CLOCK_MONOTONIC, &dt1);
+        double db_ms = (double)(dt1.tv_sec - dt0.tv_sec) * 1000.0 + (double)(dt1.tv_nsec - dt0.tv_nsec) / 1e6;
+        if (!db_ok) healthy = false;
+        char dbbuf[96];
+        int dbn = snprintf(dbbuf, sizeof(dbbuf), "\"db\":{\"ok\":%s,\"latency_ms\":%.2f}", db_ok ? "true" : "false", db_ms);
+        ae_sb_puts(out, dbbuf, (size_t)dbn);
+        first_chk = false;
+#endif
+        const char *dns_host = ae_query_param(arena, query, "dns");
+        if (dns_host && *dns_host) {
+          bool safe = true;
+          for (const char *p = dns_host; *p; ++p) {
+            if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '-')) { safe = false; break; }
+          }
+          if (safe) {
+            if (!first_chk) ae_sb_putc(out, ',');
+            struct timespec nt0, nt1;
+            clock_gettime(CLOCK_MONOTONIC, &nt0);
+            AeRes_ListStr dr = ae_net_dns(arena, dns_host);
+            clock_gettime(CLOCK_MONOTONIC, &nt1);
+            double dns_ms = (double)(nt1.tv_sec - nt0.tv_sec) * 1000.0 + (double)(nt1.tv_nsec - nt0.tv_nsec) / 1e6;
+            if (!dr.ok) healthy = false;
+            AE_SB_LIT(out, "\"dns\":{\"ok\":");
+            ae_sb_bool(out, dr.ok);
+            AE_SB_LIT(out, ",\"host\":");
+            ae_sb_json_str(out, dns_host);
+            if (dr.ok) {
+              AE_SB_LIT(out, ",\"addresses\":");
+              ae_sb_list_str(out, dr.val);
+            } else {
+              AE_SB_LIT(out, ",\"error\":");
+              ae_sb_json_str(out, dr.err ? dr.err : "lookup failed");
+            }
+            char lbuf[32];
+            int ln = snprintf(lbuf, sizeof(lbuf), ",\"latency_ms\":%.2f}", dns_ms);
+            ae_sb_puts(out, lbuf, (size_t)ln);
+          }
+        }
+        ae_sb_putc(out, '}');
+      }
+      ae_sb_putc(out, '}');
+#undef AE_SB_LIT
+      if (!healthy) {
+        /* Rewrite leading "true" to "false" */
+        AeStrBuf tmp;
+        ae_sb_init(&tmp, out->len + 2);
+        ae_sb_puts(&tmp, out->data, ok_pos);
+        ae_sb_puts(&tmp, "false", 5);
+        ae_sb_puts(&tmp, out->data + ok_pos + 4, out->len - ok_pos - 4);
+        out->len = 0;
+        ae_sb_puts(out, tmp.data, tmp.len);
+        free(tmp.data);
+        return 503;
+      }
       return 200;
     }
     if (strcmp(path, "/_aether/openapi.json") == 0 || strcmp(path, "/_orkalio/openapi.json") == 0) {
@@ -3274,6 +3682,16 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
     ae_sb_puts(resp, "\r\nX-RateLimit-Remaining: ", 25);
     ae_sb_u64(resp, (uint64_t)(meta->rl_rem > 0 ? meta->rl_rem : 0));
     ae_sb_puts(resp, "\r\n", 2);
+  }
+  if (meta->req_id[0]) {
+    ae_sb_puts(resp, "X-Request-Id: ", 14);
+    ae_sb_puts(resp, meta->req_id, strlen(meta->req_id));
+    ae_sb_puts(resp, "\r\n", 2);
+  }
+  {
+    char stbuf[128];
+    int stn = snprintf(stbuf, sizeof(stbuf), "Server-Timing: app;dur=%.2f\r\nAccess-Control-Expose-Headers: X-Request-Id, Server-Timing\r\n", meta->dur_ms);
+    if (stn > 0 && (size_t)stn < sizeof(stbuf)) ae_sb_puts(resp, stbuf, (size_t)stn);
   }
   if (status != 204 && status != 304) {
     ae_sb_puts(resp, "Content-Length: ", 16);
@@ -3553,6 +3971,26 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
       inm_buf[inm_vlen] = '\0';
     }
 
+    char req_id_buf[64];
+    req_id_buf[0] = '\0';
+    size_t rid_vlen = 0;
+    const char *rid_v = ae_find_header(hdr_lines, "x-request-id", &rid_vlen);
+    if (rid_v && rid_vlen > 0 && rid_vlen < sizeof(req_id_buf)) {
+      bool valid_rid = true;
+      for (size_t ri = 0; ri < rid_vlen; ++ri) {
+        unsigned char ch = (unsigned char)rid_v[ri];
+        if (!(isalnum(ch) || ch == '_' || ch == '.' || ch == ':' || ch == '-')) { valid_rid = false; break; }
+      }
+      if (valid_rid) {
+        memcpy(req_id_buf, rid_v, rid_vlen);
+        req_id_buf[rid_vlen] = '\0';
+      }
+    }
+    if (!req_id_buf[0]) {
+      uint64_t rseq = __atomic_fetch_add(&ae_req_seq, 1, __ATOMIC_RELAXED) + 1;
+      snprintf(req_id_buf, sizeof(req_id_buf), "req-%d-%llx", (int)getpid(), (unsigned long long)rseq);
+    }
+
     req[hdr_len] = '\r';
     *sp1 = '\0';
     *sp2 = '\0';
@@ -3564,14 +4002,30 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     json_out->len = 0;
     ae_tls_user.valid = false;
     if (bearer_tok[0]) ae_auth_verify_token(arena, bearer_tok, &ae_tls_user);
-    AeRespMeta meta = {
-      c->peer_ip, NULL, 0, 0, NULL, NULL, NULL,
-      inm_buf[0] ? inm_buf : NULL, NULL, 0, keep_alive
-    };
+    AeRespMeta meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.peer_ip = c->peer_ip;
+    meta.if_none_match = inm_buf[0] ? inm_buf : NULL;
+    meta.keep_alive = keep_alive;
+    memcpy(meta.req_id, req_id_buf, sizeof(meta.req_id));
+    struct timespec rt0, rt1;
+    clock_gettime(CLOCK_MONOTONIC, &rt0);
     int status = ae_dispatch(arena, req, tstart, body, &meta, json_out);
+    clock_gettime(CLOCK_MONOTONIC, &rt1);
+    meta.dur_ms = (double)(rt1.tv_sec - rt0.tv_sec) * 1000.0 + (double)(rt1.tv_nsec - rt0.tv_nsec) / 1e6;
     __atomic_fetch_add(&ae_stat_requests, 1, __ATOMIC_RELAXED);
     if (status >= 400) __atomic_fetch_add(&ae_stat_errors, 1, __ATOMIC_RELAXED);
     ae_append_http_resp(resp_out, status, &meta, json_out);
+    if (ae_log_json) {
+      char ipstr[INET_ADDRSTRLEN];
+      struct in_addr ina;
+      ina.s_addr = c->peer_ip;
+      if (!inet_ntop(AF_INET, &ina, ipstr, sizeof(ipstr))) snprintf(ipstr, sizeof(ipstr), "unknown");
+      const char *lvl = status >= 500 ? "error" : (status >= 400 ? "warn" : "info");
+      fprintf(stdout, "{\"ts_ms\":%lld,\"level\":\"%s\",\"request_id\":\"%s\",\"method\":\"%s\",\"path\":\"%s\",\"status\":%d,\"duration_ms\":%.2f,\"ip\":\"%s\"}\n",
+        (long long)ae_now_ms(), lvl, meta.req_id, req, tstart, status, meta.dur_ms, ipstr);
+      fflush(stdout);
+    }
 
     req[total] = saved_ch;
     consumed += total;
@@ -3784,6 +4238,9 @@ int main(void) {
   if (idle_s && atoll(idle_s) >= 100) ae_idle_timeout_ms = (int64_t)atoll(idle_s);
   const char *maxb_s = getenv("ORKALIO_MAX_BODY_BYTES");
   if (maxb_s && atoll(maxb_s) >= 1024) ae_max_req_bytes = (size_t)atoll(maxb_s);
+  const char *log_s = getenv("ORKALIO_LOG");
+  if (!log_s || !*log_s) log_s = getenv("AETHER_LOG");
+  if (log_s && strcmp(log_s, "json") == 0) ae_log_json = true;
 
 __C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
   if (!host || !*host) host = "127.0.0.1";

@@ -54,9 +54,13 @@ const db = (() => {
     }
     return record;
   }
+  const hasDeletedFilter = f => Boolean(f && Object.keys(f).some(k => k === "deleted_at" || k.startsWith("deleted_at_")));
   function queryParts(t, filters, mode, search) {
     const values = [], conditions = [];
     const bind = v => "$" + values.push(v);
+    if (t.softDelete && !hasDeletedFilter(filters)) {
+      conditions.push('"deleted_at" IS NULL');
+    }
     let order = "_seq", limit = "", offset = "";
     if (search) {
       const p = bind(search);
@@ -99,29 +103,42 @@ const db = (() => {
   async function read(name, filters, mode, search) {
     const t = table(name);
     const {sql, values} = queryParts(t, filters, mode, search);
-    const head = mode === "delete" ? "DELETE FROM " : mode === "count" ? "SELECT count(*) AS n FROM " : "SELECT * FROM ";
-    const result = await __pgQuery(head + t.sql + sql, values);
     if (mode === "delete") {
+      if (t.softDelete) {
+        const tsParam = "$" + (values.length + 1);
+        const result = await __pgQuery(`UPDATE ${t.sql} SET "deleted_at" = ${tsParam}${sql}`, [...values, Date.now()]);
+        if (result.rowCount) changed(name);
+        return result.rowCount;
+      }
+      const result = await __pgQuery("DELETE FROM " + t.sql + sql, values);
       if (result.rowCount) changed(name);
       return result.rowCount;
     }
+    const head = mode === "count" ? "SELECT count(*) AS n FROM " : "SELECT * FROM ";
+    const result = await __pgQuery(head + t.sql + sql, values);
     if (mode === "count") return integer(result.rows[0].n);
     if (mode === "first") return result.rowCount ? some(hydrate(t, result.rows[0])) : None;
     return result.rows.map(row => hydrate(t, row));
   }
   async function save(name, record, upsert) {
     const t = table(name);
-    t.validate?.(record);
-    if (!record.id) throw new Error("Expected a record with an id");
+    const nowMs = Date.now();
+    const rec = { ...record };
+    if (t.timestamps) {
+      if (!rec.created_at) rec.created_at = nowMs;
+      rec.updated_at = nowMs;
+    }
+    t.validate?.(rec);
+    if (!rec.id) throw new Error("Expected a record with an id");
     const fields = [...t.fields.values()];
-    const values = fields.map(f => encode(f, record[f.name] === undefined ? f.def?.() : record[f.name]));
+    const values = fields.map(f => encode(f, rec[f.name] === undefined ? f.def?.() : rec[f.name]));
     const columns = fields.map(f => quote(f.name));
-    const updates = fields.filter(f => f.name !== "id").map(f => `${quote(f.name)} = EXCLUDED.${quote(f.name)}`);
+    const updates = fields.filter(f => f.name !== "id" && !f.immutable).map(f => `${quote(f.name)} = EXCLUDED.${quote(f.name)}`);
     let sql = `INSERT INTO ${t.sql} (${columns.join(", ")}) VALUES (${values.map((_, i) => "$" + (i + 1)).join(", ")})`;
     if (upsert) sql += " ON CONFLICT (id) " + (updates.length ? "DO UPDATE SET " + updates.join(", ") : "DO NOTHING");
     const result = await __pgQuery(sql, values);
     if (result.rowCount) changed(name);
-    return record;
+    return rec;
   }
   async function transaction(fn) {
     const parent = __pgTx.getStore();
@@ -164,14 +181,20 @@ const db = (() => {
     async __init(schema) {
       for (const [name, model] of Object.entries(schema)) {
         const fields = new Map(model.fields.map(f => [f.name, f]));
-        const sql = quote(name);
+        const sql = quote(model.table || name);
         await __pgQuery(`SELECT _seq, ${[...fields.keys()].map(quote).join(", ")} FROM ${sql} LIMIT 0`);
-        tables.set(name, {fields, sql, validate: model.validate});
+        tables.set(name, {
+          fields, sql, validate: model.validate,
+          timestamps: Boolean(model.timestamps),
+          softDelete: Boolean(model.softDelete),
+        });
       }
       await __pgQuery('SELECT id FROM "orkalio:jobs" LIMIT 0');
     },
     __onChange(fn) { onChange = fn; },
     close() { return __pgPool.end(); },
+    async ping() { await __pgQuery("SELECT 1"); return true; },
+    stores() { return { default: { driver: "postgres" } }; },
     transaction,
     all(name) { return read(name, {}, "where"); },
     find(name, id) { return read(name, {id}, "first"); },
@@ -184,17 +207,35 @@ const db = (() => {
     search(name, query, opts) { return read(name, opts, "where", String(query ?? "").trim()); },
     insert(name, record) { return save(name, record, false); },
     upsert(name, record) { return save(name, record, true); },
-    async update(name, id, record) { await this.patch(name, id, record); return record; },
+    async update(name, id, record) {
+      const t = table(name);
+      const mutable = {};
+      for (const k of Object.keys(record || {})) {
+        if (k === "id") continue;
+        const f = t.fields.get(k);
+        if (f && !f.immutable) mutable[k] = record[k];
+      }
+      const res = await this.patch(name, id, mutable);
+      return res?._tag === "Some" ? res.value : record;
+    },
     async patch(name, id, fields) {
       const t = table(name);
-      t.validate?.(fields);
-      const values = [id];
-      const sets = Object.keys(fields).filter(k => k !== "id").map(k => {
+      const patchObj = { ...fields };
+      if (t.timestamps) patchObj.updated_at = Date.now();
+      for (const k of Object.keys(patchObj)) {
+        if (k === "id") continue;
         const f = column(t, k);
-        return quote(k) + " = $" + values.push(encode(f, fields[k]));
+        if (f.immutable) throw new Error(`Cannot modify immutable field '${name}.${k}'`);
+      }
+      t.validate?.(patchObj);
+      const values = [id];
+      const sets = Object.keys(patchObj).filter(k => k !== "id").map(k => {
+        const f = column(t, k);
+        return quote(k) + " = $" + values.push(encode(f, patchObj[k]));
       });
       if (!sets.length) return this.find(name, id);
-      const result = await __pgQuery(`UPDATE ${t.sql} SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, values);
+      const softGuard = t.softDelete ? ' AND "deleted_at" IS NULL' : "";
+      const result = await __pgQuery(`UPDATE ${t.sql} SET ${sets.join(", ")} WHERE id = $1${softGuard} RETURNING *`, values);
       if (!result.rowCount) return None;
       changed(name);
       return some(hydrate(t, result.rows[0]));

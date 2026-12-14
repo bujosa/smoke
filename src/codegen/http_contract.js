@@ -43,8 +43,12 @@ function __ae_restJson(value) {
   if (value._tag === "Some" && keys.length === 2 && Object.prototype.hasOwnProperty.call(value, "value")) {
     return __ae_restJson(value.value);
   }
+  const redact = typeof __ae_secretKeysFor === "function" ? __ae_secretKeysFor(value) : null;
   const out = {};
-  for (const k of keys) out[k] = __ae_restJson(value[k]);
+  for (const k of keys) {
+    if (redact && redact.has(k)) continue;
+    out[k] = __ae_restJson(value[k]);
+  }
   return out;
 }
 
@@ -105,8 +109,10 @@ function __ae_rpcArguments(meta, body) {
 // Return only compiler-authored validation messages. Driver errors may include
 // queries or values, which must never be copied into a response.
 function __ae_dataFailure(error) {
-  if (error?.__aeValidation) return {status: 400, message: error.message};
+  if (error?.__aeValidation || error?.__aeImmutable) return {status: 400, message: error.message};
   if (error?.__aeConflict || error?.code === "23505" ||
+      error?.code === "ER_DUP_ENTRY" || error?.errno === 1062 ||
+      error?.code === 11000 ||
       error?.code === "SQLITE_CONSTRAINT_UNIQUE" || error?.code === "SQLITE_CONSTRAINT_PRIMARYKEY" ||
       error?.errcode === 2067 || error?.errcode === 1555 ||
       /^UNIQUE constraint failed:/.test(error?.message || "")) {

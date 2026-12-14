@@ -1,7 +1,7 @@
-//! Deterministic SQLite & PostgreSQL DDL migration generator (`aether migrate`).
+//! Deterministic SQLite, PostgreSQL, MariaDB/MySQL, and MongoDB schema/migration generator (`orkalio migrate`).
 //!
 //! Topologically orders models so `@ref(Parent)` tables are created before child tables,
-//! emits idempotent `CREATE TABLE IF NOT EXISTS` + `CREATE [UNIQUE] INDEX IF NOT EXISTS`,
+//! emits idempotent DDL / MongoDB `$jsonSchema` + indexes,
 //! and stamps a deterministic SHA-256 schema fingerprint for CI/CD drift detection.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,8 @@ pub use delta::{build_delta, plan_delta, MigrationDelta};
 pub enum SqlDialect {
     Sqlite,
     Postgres,
+    Mysql,
+    Mongo,
 }
 
 impl std::str::FromStr for SqlDialect {
@@ -26,8 +28,10 @@ impl std::str::FromStr for SqlDialect {
         match s.to_ascii_lowercase().as_str() {
             "sqlite" | "sqlite3" | "libsql" | "turso" => Ok(SqlDialect::Sqlite),
             "postgres" | "postgresql" | "pg" => Ok(SqlDialect::Postgres),
+            "mysql" | "mariadb" | "maria" => Ok(SqlDialect::Mysql),
+            "mongo" | "mongodb" => Ok(SqlDialect::Mongo),
             other => Err(format!(
-                "Unknown SQL dialect '{}'. Expected 'sqlite' or 'postgres'.",
+                "Unknown database dialect '{}'. Expected 'sqlite', 'postgres', 'mysql' (or 'mariadb'), or 'mongo'.",
                 other
             )),
         }
@@ -39,6 +43,8 @@ impl SqlDialect {
         match self {
             SqlDialect::Sqlite => "sqlite",
             SqlDialect::Postgres => "postgres",
+            SqlDialect::Mysql => "mysql",
+            SqlDialect::Mongo => "mongo",
         }
     }
 }
@@ -52,16 +58,20 @@ pub struct MigrationPlan {
     pub foreign_keys: usize,
 }
 
-fn sql_type(ty: &TypeExpr, dialect: SqlDialect) -> &'static str {
+fn sql_type_for_field(ty: &TypeExpr, dialect: SqlDialect, needs_key_len: bool) -> &'static str {
     if ty.name == "Option" {
         // The SQLite adapter stores nested options as tagged JSON.
         if ty.args.first().is_some_and(|t| t.name == "Option") {
-            return "TEXT";
+            return if dialect == SqlDialect::Mysql && needs_key_len {
+                "VARCHAR(255)"
+            } else {
+                "TEXT"
+            };
         }
         return ty
             .args
             .first()
-            .map(|t| sql_type(t, dialect))
+            .map(|t| sql_type_for_field(t, dialect, needs_key_len))
             .unwrap_or("TEXT");
     }
     match dialect {
@@ -77,6 +87,29 @@ fn sql_type(ty: &TypeExpr, dialect: SqlDialect) -> &'static str {
             "List" | "Map" => "JSONB",
             _ => "TEXT",
         },
+        SqlDialect::Mysql => match ty.name.as_str() {
+            "Int" => "BIGINT",
+            "Float" => "DOUBLE",
+            "Bool" => "TINYINT(1)",
+            "List" | "Map" => "JSON",
+            _ if needs_key_len => "VARCHAR(255)",
+            _ => "TEXT",
+        },
+        SqlDialect::Mongo => match ty.name.as_str() {
+            "Int" => "long",
+            "Float" => "double",
+            "Bool" => "bool",
+            "List" => "array",
+            "Map" => "object",
+            _ => "string",
+        },
+    }
+}
+
+fn ident_quote(name: &str, dialect: SqlDialect) -> String {
+    match dialect {
+        SqlDialect::Mysql => format!("`{}`", name.replace('`', "``")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
 }
 
@@ -148,16 +181,21 @@ pub fn migration_plan_json(plan: &MigrationPlan) -> String {
     .to_pretty()
 }
 
-fn references(fk: &ForeignKeyRef) -> String {
+fn references_for(fk: &ForeignKeyRef, dialect: SqlDialect) -> String {
     let action = match fk.on_delete {
         OnDeletePolicy::Restrict => "RESTRICT",
         OnDeletePolicy::Cascade => "CASCADE",
         OnDeletePolicy::SetNull => "SET NULL",
     };
     format!(
-        r#"REFERENCES "{}"("id") ON DELETE {action}"#,
-        fk.target_model
+        "REFERENCES {}({}) ON DELETE {action}",
+        ident_quote(&fk.target_model, dialect),
+        ident_quote("id", dialect)
     )
+}
+
+fn references(fk: &ForeignKeyRef) -> String {
+    references_for(fk, SqlDialect::Sqlite)
 }
 
 // Never evaluate Aether expressions or splice raw source into a migration.
@@ -173,8 +211,9 @@ fn literal_default(field: &ModelField, dialect: SqlDialect) -> Option<String> {
             }
         }
         ("Bool", ExprKind::Bool(b)) => Some(match dialect {
-            SqlDialect::Sqlite => i32::from(*b).to_string(),
+            SqlDialect::Sqlite | SqlDialect::Mysql => i32::from(*b).to_string(),
             SqlDialect::Postgres => b.to_string().to_uppercase(),
+            SqlDialect::Mongo => b.to_string(),
         }),
         ("Int" | "Float", ExprKind::Int(n)) => Some(n.to_string()),
         ("Float", ExprKind::Float(n)) if n.is_finite() => Some(n.to_string()),
@@ -194,7 +233,17 @@ fn literal_default(field: &ModelField, dialect: SqlDialect) -> Option<String> {
 }
 
 fn column(f: &ModelField, dialect: SqlDialect) -> String {
-    let mut def = format!(r#""{}" {}"#, f.name, sql_type(&f.ty, dialect));
+    let needs_key_len = dialect == SqlDialect::Mysql
+        && (f.name == "id"
+            || f.indexed
+            || f.unique
+            || f.foreign_key.is_some()
+            || literal_default(f, dialect).is_some());
+    let mut def = format!(
+        "{} {}",
+        ident_quote(&f.name, dialect),
+        sql_type_for_field(&f.ty, dialect, needs_key_len)
+    );
     if f.name == "id" {
         def.push_str(" PRIMARY KEY NOT NULL");
     } else if !is_optional(&f.ty) {
@@ -207,37 +256,143 @@ fn column(f: &ModelField, dialect: SqlDialect) -> String {
 }
 
 fn index_sql(table: &str, f: &ModelField, dialect: SqlDialect, guard: &str) -> String {
+    if dialect == SqlDialect::Mongo {
+        let idx_name = if f.unique {
+            format!("uidx_{table}_{}", f.name)
+        } else {
+            format!("idx_{table}_{}", f.name)
+        };
+        let opts = if f.unique {
+            format!(", {{ name: \"{}\", unique: true }}", idx_name)
+        } else {
+            format!(", {{ name: \"{}\" }}", idx_name)
+        };
+        return format!(
+            "db.getCollection(\"{table}\").createIndex({{ \"{}\": 1 }}{opts});\n",
+            f.name
+        );
+    }
     let (kind, name) = match (f.unique, dialect) {
-        (true, SqlDialect::Sqlite) => ("UNIQUE ", format!("uidx_{table}_{}", f.name)),
+        (true, SqlDialect::Sqlite | SqlDialect::Mysql) => {
+            ("UNIQUE ", format!("uidx_{table}_{}", f.name))
+        }
         (true, SqlDialect::Postgres) => ("UNIQUE ", format!("idx_{table}_{}_uniq", f.name)),
         (false, SqlDialect::Sqlite) if f.name.eq_ignore_ascii_case("seq") => {
             ("", format!("aether_seq_field_{table}"))
         }
         _ => ("", format!("idx_{table}_{}", f.name)),
     };
+    let idx_guard = if dialect == SqlDialect::Mysql {
+        ""
+    } else {
+        guard
+    };
     format!(
-        "CREATE {kind}INDEX {guard}\"{name}\" ON \"{table}\" (\"{}\");\n",
-        f.name
+        "CREATE {kind}INDEX {idx_guard}{} ON {} ({});\n",
+        ident_quote(&name, dialect),
+        ident_quote(table, dialect),
+        ident_quote(&f.name, dialect)
     )
 }
 
+fn mongo_bson_type(ty: &TypeExpr) -> Json {
+    if ty.name == "Option" {
+        let inner = ty.args.first().map(mongo_bson_type);
+        return match inner {
+            Some(Json::Str(s)) => Json::Arr(vec![Json::Str(s), Json::s("null")]),
+            Some(Json::Arr(mut xs)) => {
+                xs.push(Json::s("null"));
+                Json::Arr(xs)
+            }
+            _ => Json::Arr(vec![Json::s("string"), Json::s("null")]),
+        };
+    }
+    match ty.name.as_str() {
+        "Int" => Json::Arr(vec![Json::s("int"), Json::s("long")]),
+        "Float" => Json::Arr(vec![Json::s("double"), Json::s("int"), Json::s("long")]),
+        "Bool" => Json::s("bool"),
+        "List" => Json::s("array"),
+        "Map" => Json::s("object"),
+        _ => Json::s("string"),
+    }
+}
+
+fn create_mongo_collection(model: &ModelDecl) -> String {
+    let name = model.table_name();
+    let mut props = Vec::new();
+    let mut required = Vec::new();
+    props.push((
+        "_id".to_string(),
+        Json::obj(vec![("bsonType", Json::s("string"))]),
+    ));
+    props.push((
+        "_seq".to_string(),
+        Json::obj(vec![(
+            "bsonType",
+            Json::Arr(vec![Json::s("int"), Json::s("long")]),
+        )]),
+    ));
+    for f in &model.fields {
+        props.push((
+            f.name.clone(),
+            Json::obj(vec![("bsonType", mongo_bson_type(&f.ty))]),
+        ));
+        if !is_optional(&f.ty) {
+            required.push(Json::s(&f.name));
+        }
+    }
+    let schema = Json::obj(vec![(
+        "$jsonSchema",
+        Json::obj(vec![
+            ("bsonType", Json::s("object")),
+            ("required", Json::Arr(required)),
+            ("properties", Json::Obj(props)),
+        ]),
+    )]);
+    let mut out = format!(
+        "if (!db.getCollectionNames().includes(\"{name}\")) {{\n  db.createCollection(\"{name}\", {{ validator: {} }});\n}}\n",
+        schema.to_pretty()
+    );
+    out.push_str(&format!(
+        "db.getCollection(\"{name}\").createIndex({{ \"_seq\": 1 }}, {{ name: \"idx_{name}_seq\" }});\n"
+    ));
+    for f in &model.fields {
+        if f.unique || f.indexed {
+            out.push_str(&index_sql(name, f, SqlDialect::Mongo, ""));
+        }
+    }
+    out
+}
+
 fn create_table(model: &ModelDecl, dialect: SqlDialect, guard: &str) -> String {
-    let name = &model.name;
+    if dialect == SqlDialect::Mongo {
+        return create_mongo_collection(model);
+    }
+    let name = model.table_name();
     let mut columns: Vec<_> = model.fields.iter().map(|f| column(f, dialect)).collect();
     if dialect == SqlDialect::Sqlite {
         columns.push(r#""_seq" INTEGER NOT NULL DEFAULT 0"#.to_string());
+    } else if dialect == SqlDialect::Mysql {
+        columns.push("`_seq` BIGINT NOT NULL AUTO_INCREMENT".to_string());
+        columns.push(format!("KEY `idx_{name}_seq` (`_seq`)"));
     }
     for field in &model.fields {
         if let Some(fk) = &field.foreign_key {
             columns.push(format!(
-                r#"FOREIGN KEY ("{}") {}"#,
-                field.name,
-                references(fk)
+                "FOREIGN KEY ({}) {}",
+                ident_quote(&field.name, dialect),
+                references_for(fk, dialect)
             ));
         }
     }
+    let suffix = if dialect == SqlDialect::Mysql {
+        " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    } else {
+        ""
+    };
     let mut sql = format!(
-        "CREATE TABLE {guard}\"{name}\" (\n  {}\n);\n",
+        "CREATE TABLE {guard}{} (\n  {}\n){suffix};\n",
+        ident_quote(name, dialect),
         columns.join(",\n  ")
     );
     if dialect == SqlDialect::Sqlite {
@@ -257,26 +412,38 @@ pub fn build_migration_with_dialect(program: &Program, dialect: SqlDialect) -> M
     let mut body = String::new();
     if dialect == SqlDialect::Sqlite {
         body.push_str("PRAGMA foreign_keys = ON;\n\n");
+    } else if dialect == SqlDialect::Mysql {
+        body.push_str("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 1;\n\n");
     }
     let mut tables = Vec::new();
     let mut indexes = 0;
     let mut foreign_keys = 0;
     for m in ordered_models(program) {
-        tables.push(m.name.clone());
+        tables.push(m.table_name().to_string());
         body.push_str(&create_table(m, dialect, "IF NOT EXISTS "));
         body.push('\n');
         indexes += m.fields.iter().filter(|f| f.indexed || f.unique).count();
-        indexes += usize::from(dialect == SqlDialect::Sqlite);
+        indexes += usize::from(matches!(
+            dialect,
+            SqlDialect::Sqlite | SqlDialect::Mysql | SqlDialect::Mongo
+        ));
         foreign_keys += m.fields.iter().filter(|f| f.foreign_key.is_some()).count();
     }
     let fingerprint = format!("sha256:{}", sha256_hex(body.as_bytes()));
     let label = match dialect {
         SqlDialect::Sqlite => "SQLite",
         SqlDialect::Postgres => "PostgreSQL",
+        SqlDialect::Mysql => "MariaDB / MySQL",
+        SqlDialect::Mongo => "MongoDB",
     };
     let title = crate::brand::Brand::for_program(program).title();
+    let comment_prefix = if dialect == SqlDialect::Mongo {
+        "//"
+    } else {
+        "--"
+    };
     let sql = format!(
-        "-- {title} {label} Migration\n-- Schema Fingerprint: {fingerprint}\n-- Tables: {} · Indexes: {indexes} · Foreign Keys: {foreign_keys}\n\n{body}",
+        "{comment_prefix} {title} {label} Migration\n{comment_prefix} Schema Fingerprint: {fingerprint}\n{comment_prefix} Tables: {} · Indexes: {indexes} · Foreign Keys: {foreign_keys}\n\n{body}",
         tables.len()
     );
     MigrationPlan {

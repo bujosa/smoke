@@ -244,6 +244,12 @@ fn field_schema(field: &ModelField, known: &HashSet<String>, prefix: &str) -> Js
     let Json::Obj(pairs) = &mut prop else {
         return prop;
     };
+    if field.secret {
+        pairs.push(("writeOnly".into(), Json::Bool(true)));
+    }
+    if field.immutable {
+        pairs.push(("readOnly".into(), Json::Bool(true)));
+    }
     if let (COMPONENTS, Some(fk)) = (prefix, &field.foreign_key) {
         pairs.push((
             "x-aether-ref".into(),
@@ -288,6 +294,18 @@ fn definitions(program: &Program, known: &HashSet<String>, prefix: &str) -> Vec<
                     ("type", Json::s("object")),
                     ("properties", Json::Obj(props)),
                 ];
+                if let Some(db) = &m.db {
+                    fields.push(("x-orkalio-db", Json::s(db)));
+                }
+                if let Some(tbl) = &m.table {
+                    fields.push(("x-orkalio-table", Json::s(tbl)));
+                }
+                if m.timestamps {
+                    fields.push(("x-orkalio-timestamps", Json::Bool(true)));
+                }
+                if m.soft_delete {
+                    fields.push(("x-orkalio-soft-delete", Json::Bool(true)));
+                }
                 if !required.is_empty() {
                     fields.push(("required", Json::Arr(required)));
                 }

@@ -415,7 +415,8 @@ impl SymbolIndex {
                 "net" => &[
                     ("get", "method", "net.get(url: String, headers:, timeout_ms:) -> Result<String, String>"),
                     ("post", "method", "net.post(url: String, body: String, headers:, timeout_ms:) -> Result<String, String>"),
-                    ("mock", "method", "net.mock(pattern: String, body: String, status:, method:) (test-only)"),
+                    ("dns", "method", "net.dns(host: String) -> Result<List<String>, String>"),
+                    ("mock", "method", "net.mock(pattern: String, status: Int, body: String) (test-only)"),
                 ],
                 "json" => &[
                     ("encode", "method", "json.encode(value) -> String"),

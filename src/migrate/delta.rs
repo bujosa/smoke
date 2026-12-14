@@ -127,7 +127,7 @@ fn compare_table(
     plan: &mut MigrationDelta,
     body: &mut String,
 ) {
-    let table = &new.name;
+    let table = new.table_name();
     let dialect = plan.dialect;
     let mut fields: BTreeMap<_, _> = old.fields.iter().map(|f| (&f.name, f)).collect();
     for f in &new.fields {
@@ -171,10 +171,22 @@ fn compare_table(
             let mut def = column(f, dialect);
             if let Some(fk) = &f.foreign_key {
                 def.push(' ');
-                def.push_str(&references(fk));
+                def.push_str(&references_for(fk, dialect));
             }
             plan.changes.push(format!("add_column {path}"));
-            body.push_str(&format!("ALTER TABLE \"{table}\" ADD COLUMN {def};\n"));
+            if dialect == SqlDialect::Mongo {
+                if let Some(default) = literal_default(f, dialect) {
+                    body.push_str(&format!(
+                        "db.getCollection(\"{table}\").updateMany({{ \"{}\": {{ $exists: false }} }}, {{ $set: {{ \"{}\": {default} }} }});\n",
+                        f.name, f.name
+                    ));
+                }
+            } else {
+                body.push_str(&format!(
+                    "ALTER TABLE {} ADD COLUMN {def};\n",
+                    ident_quote(table, dialect)
+                ));
+            }
         }
         if f.indexed || f.unique {
             plan.changes.push(format!("create_index {path}"));
@@ -211,7 +223,7 @@ pub fn build_delta(before: &Program, after: &Program, dialect: SqlDialect) -> Mi
             continue;
         }
         available.insert(&m.name);
-        if dialect == SqlDialect::Postgres {
+        if matches!(dialect, SqlDialect::Postgres | SqlDialect::Mysql) {
             for fk in m.fields.iter().filter_map(|f| f.foreign_key.as_ref()) {
                 if !available.contains(fk.target_model.as_str()) {
                     plan.blockers.push(format!(
@@ -234,15 +246,24 @@ pub fn build_delta(before: &Program, after: &Program, dialect: SqlDialect) -> Mi
             .push(format!("{name}: table removed or renamed"));
     }
     if plan.status() == "ready" {
-        let begin = match dialect {
-            SqlDialect::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN IMMEDIATE;",
-            SqlDialect::Postgres => "BEGIN;",
-        };
         let title = crate::brand::Brand::for_program(after).title();
-        plan.sql = format!(
-            "-- {title} {} incremental migration (apply once)\n-- From: {}\n-- To: {}\n{begin}\n{creates}{alters}COMMIT;\n",
-            dialect.as_str(), plan.from_fingerprint, plan.fingerprint
-        );
+        if dialect == SqlDialect::Mongo {
+            plan.sql = format!(
+                "// {title} mongo incremental migration (apply once)\n// From: {}\n// To: {}\n{creates}{alters}",
+                plan.from_fingerprint, plan.fingerprint
+            );
+        } else {
+            let begin = match dialect {
+                SqlDialect::Sqlite => "PRAGMA foreign_keys = ON;\nBEGIN IMMEDIATE;",
+                SqlDialect::Postgres => "BEGIN;",
+                SqlDialect::Mysql => "SET FOREIGN_KEY_CHECKS = 1;\nSTART TRANSACTION;",
+                SqlDialect::Mongo => unreachable!(),
+            };
+            plan.sql = format!(
+                "-- {title} {} incremental migration (apply once)\n-- From: {}\n-- To: {}\n{begin}\n{creates}{alters}COMMIT;\n",
+                dialect.as_str(), plan.from_fingerprint, plan.fingerprint
+            );
+        }
     }
     plan
 }

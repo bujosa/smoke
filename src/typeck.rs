@@ -2994,6 +2994,7 @@ impl TypeChecker {
                     positional += 1;
                     match (method, positional) {
                         ("get" | "post", 1) => (Ty::Str, format!("url of 'net.{}'", method)),
+                        ("dns", 1) => (Ty::Str, "host of 'net.dns'".to_string()),
                         ("mock", 1) => (Ty::Str, "url pattern of 'net.mock'".to_string()),
                         ("mock", 2) => (Ty::Int, "status of 'net.mock'".to_string()),
                         ("mock", 3) => (Ty::Str, "body of 'net.mock'".to_string()),
@@ -3005,6 +3006,7 @@ impl TypeChecker {
         }
         match method {
             "get" | "post" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+            "dns" => Ty::Result(Box::new(Ty::List(Box::new(Ty::Str))), Box::new(Ty::Str)),
             "mock" => Ty::Void,
             _ => Ty::Unknown,
         }

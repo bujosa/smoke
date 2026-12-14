@@ -160,6 +160,14 @@ pub struct ModelDecl {
     pub name: String,
     pub name_span: Span,
     pub fields: Vec<ModelField>,
+    /// Optional `@db("name")` store/database binding for polyglot multi-database apps.
+    pub db: Option<String>,
+    /// Optional `@table("physical_name")` table / collection name override.
+    pub table: Option<String>,
+    /// `@timestamps` automatically adds and maintains `created_at` and `updated_at`.
+    pub timestamps: bool,
+    /// `@soft_delete` automatically adds `deleted_at: Option<Int>` and soft-deletes records.
+    pub soft_delete: bool,
     pub span: Span,
 }
 
@@ -170,6 +178,10 @@ impl ModelDecl {
                 .fields
                 .iter()
                 .any(|f| f.name == "id" && matches!(f.ty.name.as_str(), "String" | "Id"))
+    }
+
+    pub fn table_name(&self) -> &str {
+        self.table.as_deref().unwrap_or(self.name.as_str())
     }
 }
 
@@ -207,6 +219,9 @@ pub struct ModelField {
     pub default: Option<Expr>,
     pub indexed: bool,
     pub unique: bool,
+    pub secret: bool,
+    pub immutable: bool,
+    pub synthetic: bool,
     pub foreign_key: Option<ForeignKeyRef>,
     pub span: Span,
 }

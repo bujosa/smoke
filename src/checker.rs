@@ -5247,7 +5247,7 @@ impl<'a> Checker<'a> {
                 if root == "time" && field == "wait" {
                     return Some(("time.wait".to_string(), true));
                 }
-                if root == "net" && (field == "get" || field == "post") {
+                if root == "net" && (field == "get" || field == "post" || field == "dns") {
                     return Some((format!("net.{}", field), false));
                 }
                 if root == "realtime" && (field == "publish" || field == "presence") {
@@ -5871,6 +5871,10 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "dns" => {
+                effects.entry("net".to_string()).or_insert(call_span);
+                self.expect_arg_count("net.dns", 1, args, call_span);
+            }
             "mock" => {
                 self.test_only("net.mock", ctx, call_span);
                 self.expect_arg_count("net.mock", 3, args, call_span);
@@ -5880,12 +5884,14 @@ impl<'a> Checker<'a> {
                 self.unknown_capability_method(
                     "net",
                     other,
-                    &["get", "post", "mock"],
+                    &["get", "post", "dns", "mock"],
                     &[
                         ("fetch", "get"),
                         ("request", "get"),
                         ("put", "post"),
                         ("send", "post"),
+                        ("resolve", "dns"),
+                        ("lookup", "dns"),
                     ],
                     callee,
                 );

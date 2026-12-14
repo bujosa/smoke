@@ -7,10 +7,11 @@
 
 Write models, services, reactive UI views, animations, and tests in clean **`.oki`** files. Orkalio is a **zero-dependency Rust compiler** (`~3.7 MB` single binary) that verifies types, effects, and client/server boundaries at compile time and emits:
 
-- **Full-Stack Server (`--target server`)** — Zero-npm-dependency `server.mjs` running on **Node.js** or **Bun** with SQLite/PostgreSQL, typed RPC, REST, OpenAPI 3.1, WebSockets, SSE, cron jobs, queues, uploads, and AI streaming.
+- **Polyglot Multi-Database Backends (`--target server`, `postgres`, `mysql`/`mariadb`, `mongo`)** — Built-in zero-setup **SQLite WAL** (plus isolated per-model `@db("store")` polyglot routing), dedicated pooled **PostgreSQL** (`pg`), **MariaDB / MySQL 8+** (`mysql2/promise`), and **MongoDB 6/7/8** (`mongodb`) server targets with ACID transactions, durable queues, full DDL/`$jsonSchema` + incremental delta migrations (`orkalio migrate --dialect sqlite|postgres|mysql|mariadb|mongo`), and strong model contracts (`@db`, `@table`/`@collection`, `@timestamps`, `@soft_delete`, `@secret`, `@immutable`, `@check`).
+- **Built-in Observability & DNS** — Every HTTP response emits `X-Request-Id` and `Server-Timing`; enable structured JSON access logs with `ORKALIO_LOG=json` (JS and C11), resolve DNS with `net.dns(host)` (`uses [net]`), and run live database ping + DNS diagnostics via `/_aether/health?deep=1&dns=localhost`.
 - **Zero-Toolchain Direct Native Binary (`--target bin`)** — Pure-Rust machine-code compiler emitting signed **macOS ARM64 Mach-O**, static **Linux x86_64/ARM64 ELF64**, and **Windows x86_64 PE32+** executables with `Int`, `Float`, `math.sqrt`, magic-number strength reduction, and fused branches. Compiles in **~2–3 ms** into a **`~16 KB` standalone executable** with **zero `clang`, zero `rustc`, zero linker, and zero `codesign`**, and powers instant **~3.8 ms** `orkalio run`.
-- **Smart Auto-Native (`--target auto`)** — Automatically picks `--target bin` (pure compute), `--target c` (REST, RPC, SQLite WAL, and full-stack Web SPA + API single binary), or falls back seamlessly to `--target server` / `--target all` for WebSockets/AI apps.
-- **Full-Stack Native C11 + LLVM (`--target c`)** — Compiles APIs **and complete full-stack Web + RPC + SQLite apps** (e.g. a 1,165-line Todo app into **one ~182 KB binary**) with a multi-core `kqueue`/`epoll` + Linux `SO_REUSEPORT` reactor, non-blocking async write queues (`EVFILT_WRITE`/`EPOLLOUT`), idle/slowloris reaping, `db.where` parameterized SQLite WAL readers, embedded static SPA assets (`ETag`/`304`), OpenAPI 3.1, HMAC-SHA256 `@auth`, `@rate_limit`, `@cache`, and `orkalio deploy --native` (~10 MB Alpine container).
+- **Smart Auto-Native (`--target auto`)** — Automatically picks `--target bin` (pure compute), `--target c` (REST, RPC, SQLite WAL / `libpq` Postgres, and full-stack Web SPA + API single binary), or falls back seamlessly to `--target server` / `--target all` for WebSockets/AI apps.
+- **Full-Stack Native C11 + LLVM (`--target c`)** — Compiles APIs **and complete full-stack Web + RPC + DB apps** (e.g. a 1,165-line Todo app into **one ~182 KB binary**) with a multi-core `kqueue`/`epoll` + Linux `SO_REUSEPORT` reactor, non-blocking async write queues (`EVFILT_WRITE`/`EPOLLOUT`), idle/slowloris reaping, zero-header `dlopen` **SQLite WAL** + runtime **`libpq` PostgreSQL** (`ORKALIO_POSTGRES_URL`), POSIX `getaddrinfo` DNS, `X-Request-Id` + `ORKALIO_LOG=json`, embedded static SPA assets (`ETag`/`304`), OpenAPI 3.1, HMAC-SHA256 `@auth`, `@rate_limit`, `@cache`, and `orkalio deploy --native` (~10 MB Alpine container).
 - **Memory-Safe Native Rust (`--target native`)** — `#![forbid(unsafe_code)]` Rust/LLVM standalone binaries for compute CLIs and multi-threaded typed JSON HTTP services.
 - **Zero-Dependency WebAssembly (`--target wasm`)** — Direct WASM 1.0 binary emission (`module.wasm` + ESM loader + `.d.ts`) with zero-copy linear-memory vector kernels (`sumF64`, `dotF64`, `sumI64`).
 - **Native Zig (`--target zig`)** — Zig 0.13+ `main.zig` + `build.zig` with `ArenaAllocator`, `@Vector(4, f64)`/`@Vector(4, i64)` SIMD, and multi-threaded HTTP.
@@ -89,7 +90,10 @@ orkalio deploy app.oki --native --out deploy     # ~10 MB multi-stage Alpine nat
 orkalio build api.oki --target native --minify   # Native Rust/LLVM (#![forbid(unsafe_code)])
 orkalio build math.oki --target wasm --minify    # Zero-dep binary .wasm + ESM loader + .d.ts
 orkalio build api.oki --target zig --minify      # Native Zig 0.13+ (ArenaAllocator + @Vector SIMD)
-orkalio build api.oki --target server --minify   # Full-stack Node.js / Bun server (SQLite, WS, AI, queues)
+orkalio build api.oki --target server --minify   # Full-stack Node.js / Bun server (SQLite WAL + polyglot @db)
+orkalio build api.oki --target postgres --minify # Dedicated pooled PostgreSQL server + schema.sql
+orkalio build api.oki --target mariadb --minify  # Dedicated pooled MariaDB/MySQL server + schema.sql
+orkalio build api.oki --target mongo --minify    # Dedicated MongoDB server + $jsonSchema mongosh script
 orkalio build api.oki --target edge --minify     # Cloudflare Workers / Deno / Web-Standard Fetch
 ```
 

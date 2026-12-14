@@ -277,7 +277,7 @@ impl Parser {
                         items.push(Item::Import(imp));
                     }
                 }
-                TokenKind::Model => {
+                TokenKind::Model | TokenKind::At => {
                     if let Some(m) = self.parse_model() {
                         items.push(Item::Model(m));
                     }
@@ -764,7 +764,105 @@ impl Parser {
     }
 
     fn parse_model(&mut self) -> Option<ModelDecl> {
-        let start = self.expect(&TokenKind::Model, "'model'")?.span;
+        let mut model_db: Option<String> = None;
+        let mut model_table: Option<String> = None;
+        let mut timestamps = false;
+        let mut soft_delete = false;
+        let mut deco_start: Option<Span> = None;
+
+        while let Some(at_tok) = self.eat(&TokenKind::At) {
+            if deco_start.is_none() {
+                deco_start = Some(at_tok.span);
+            }
+            let Some((attr, attr_span)) = self
+                .expect_ident("model attribute ('db', 'table', 'timestamps', or 'soft_delete')")
+            else {
+                break;
+            };
+            match attr.as_str() {
+                "db" => {
+                    if self.expect(&TokenKind::LParen, "'(' after '@db'").is_some() {
+                        let name_val = match self.peek_kind().clone() {
+                            TokenKind::StringLit(s) => {
+                                self.advance();
+                                Some(s)
+                            }
+                            TokenKind::Ident(s) => {
+                                self.advance();
+                                Some(s)
+                            }
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0022",
+                                        "syntax",
+                                        "Expected database name inside '@db(...)'",
+                                        self.peek().span,
+                                    )
+                                    .with_hint("Example: @db(\"mariadb\") or @db(\"mongo\")"),
+                                );
+                                None
+                            }
+                        };
+                        let _ = self.expect(&TokenKind::RParen, "')'");
+                        if let Some(v) = name_val {
+                            if !v.trim().is_empty() {
+                                model_db = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+                }
+                "table" | "collection" => {
+                    if self
+                        .expect(&TokenKind::LParen, "'(' after '@table'")
+                        .is_some()
+                    {
+                        let name_val =
+                            match self.peek_kind().clone() {
+                                TokenKind::StringLit(s) => {
+                                    self.advance();
+                                    Some(s)
+                                }
+                                TokenKind::Ident(s) => {
+                                    self.advance();
+                                    Some(s)
+                                }
+                                _ => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                    "E0022",
+                                    "syntax",
+                                    "Expected table or collection name inside '@table(...)'",
+                                    self.peek().span,
+                                ).with_hint("Example: @table(\"orders\")"));
+                                    None
+                                }
+                            };
+                        let _ = self.expect(&TokenKind::RParen, "')'");
+                        if let Some(v) = name_val {
+                            if !v.trim().is_empty() {
+                                model_table = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+                }
+                "timestamps" => timestamps = true,
+                "soft_delete" => soft_delete = true,
+                other => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            "syntax",
+                            format!("Unknown model attribute '@{other}'"),
+                            at_tok.span.merge(attr_span),
+                        )
+                        .with_hint("Supported model attributes are '@db(\"name\")', '@table(\"name\")', '@timestamps', and '@soft_delete'."),
+                    );
+                }
+            }
+        }
+
+        let model_kw_span = self.expect(&TokenKind::Model, "'model'")?.span;
+        let start = deco_start.unwrap_or(model_kw_span);
         let (name, name_span) = self.expect_ident("model name")?;
         let type_params = self.parse_type_params(false)?;
         self.expect(&TokenKind::LBrace, "'{'")?;
@@ -772,18 +870,34 @@ impl Parser {
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let mut indexed = false;
             let mut unique = false;
+            let mut secret = false;
+            let mut immutable = false;
+            let mut check_attr: Option<Expr> = None;
             let mut foreign_key: Option<ForeignKeyRef> = None;
             let mut attr_start: Option<Span> = None;
             while let Some(at_tok) = self.eat(&TokenKind::At) {
                 if attr_start.is_none() {
                     attr_start = Some(at_tok.span);
                 }
-                if let Some((attr, attr_span)) =
-                    self.expect_ident("field attribute ('index', 'unique', or 'ref')")
-                {
+                if let Some((attr, attr_span)) = self.expect_ident(
+                    "field attribute ('index', 'unique', 'ref', 'secret', 'immutable', or 'check')",
+                ) {
                     match attr.as_str() {
                         "index" => indexed = true,
                         "unique" => unique = true,
+                        "secret" | "hidden" => secret = true,
+                        "immutable" | "readonly" => immutable = true,
+                        "check" => {
+                            if self
+                                .expect(&TokenKind::LParen, "'(' after '@check'")
+                                .is_some()
+                            {
+                                if let Some(expr) = self.parse_expr() {
+                                    check_attr = Some(expr);
+                                }
+                                let _ = self.expect(&TokenKind::RParen, "')'");
+                            }
+                        }
                         "ref" => {
                             if self
                                 .expect(&TokenKind::LParen, "'(' after '@ref'")
@@ -850,7 +964,7 @@ impl Parser {
                                     format!("Unknown model field attribute '@{}'", other),
                                     at_tok.span.merge(attr_span),
                                 )
-                                .with_hint("Supported model field attributes are '@index', '@unique', and '@ref(Model[, cascade|restrict|set_null])'."),
+                                .with_hint("Supported model field attributes are '@index', '@unique', '@ref(Model[, cascade|restrict|set_null])', '@secret', '@immutable', and '@check(expr)'."),
                             );
                         }
                     }
@@ -871,7 +985,7 @@ impl Parser {
                 end = c.span;
                 Some(c)
             } else {
-                None
+                check_attr
             };
             let default = if self.eat(&TokenKind::Eq).is_some() {
                 let d = self.parse_expr()?;
@@ -891,16 +1005,78 @@ impl Parser {
                 default,
                 indexed,
                 unique,
+                secret,
+                immutable,
+                synthetic: false,
                 foreign_key,
                 span: attr_start.unwrap_or(fspan).merge(end),
             });
         }
         let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+        // Auto-synthesize strongly typed fields for `@timestamps` and `@soft_delete`
+        if timestamps {
+            for (cname, imm) in [("created_at", true), ("updated_at", false)] {
+                if !fields.iter().any(|f| f.name == cname) {
+                    fields.push(ModelField {
+                        name: cname.into(),
+                        name_span,
+                        ty: TypeExpr {
+                            name: "Int".into(),
+                            args: vec![],
+                            span: name_span,
+                        },
+                        constraint: None,
+                        default: Some(Expr {
+                            kind: ExprKind::Int(0),
+                            span: name_span,
+                        }),
+                        indexed: cname == "created_at",
+                        unique: false,
+                        secret: false,
+                        immutable: imm,
+                        synthetic: true,
+                        foreign_key: None,
+                        span: name_span,
+                    });
+                }
+            }
+        }
+        if soft_delete && !fields.iter().any(|f| f.name == "deleted_at") {
+            fields.push(ModelField {
+                name: "deleted_at".into(),
+                name_span,
+                ty: TypeExpr {
+                    name: "Option".into(),
+                    args: vec![TypeExpr {
+                        name: "Int".into(),
+                        args: vec![],
+                        span: name_span,
+                    }],
+                    span: name_span,
+                },
+                constraint: None,
+                default: Some(Expr {
+                    kind: ExprKind::Ident("none".into()),
+                    span: name_span,
+                }),
+                indexed: true,
+                unique: false,
+                secret: false,
+                immutable: false,
+                synthetic: true,
+                foreign_key: None,
+                span: name_span,
+            });
+        }
         Some(ModelDecl {
             type_params,
             name,
             name_span,
             fields,
+            db: model_db,
+            table: model_table,
+            timestamps,
+            soft_delete,
             span: start.merge(end),
         })
     }

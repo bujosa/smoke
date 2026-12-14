@@ -286,7 +286,7 @@ fn tools_manifest(brand: Brand) -> Json {
             vec![
                 ("file", str_prop("Path to the entry .ae file")),
                 ("from", str_prop("Optional previous .ae entry file for a schema comparison")),
-                ("dialect", str_prop("SQL dialect: 'sqlite' (default) or 'postgres'")),
+                ("dialect", str_prop("Database dialect: 'sqlite' (default), 'postgres', 'mysql', 'mariadb', or 'mongo'")),
             ],
             vec!["file"],
         ),
