@@ -387,3 +387,62 @@ fn motion_effects_compile_without_a_vector_dependency() {
     assert!(!demo.has_errors(), "{:?}", demo.diagnostics);
     assert!(emit_mobile_package_json(&demo.program).contains("react-native-svg"));
 }
+
+#[test]
+fn checkbox_bind_wires_state_on_web_and_mobile() {
+    use aether::codegen::mobile::emit_mobile;
+    use aether::codegen::web::emit_web;
+
+    let src = r#"
+view Prefs() uses [ui] {
+  state kids: Bool = false
+  state alerts: Bool = true
+  state last_alert: Bool = true
+
+  render {
+    Page(title: "Prefs") {
+      Checkbox(checked: bind kids, label: "Kids Safe Mode")
+      Checkbox(checked: bind alerts, label: "Alerts", on_change: (v) => { last_alert = v })
+    }
+  }
+}
+
+route "/" -> Prefs
+"#;
+    let res = analyze("checkbox_bind.oki", src);
+    assert!(!res.has_errors(), "Errors: {:#?}", res.diagnostics);
+
+    let web_js = emit_web(&res.program).js;
+    assert!(
+        web_js.contains("checked: Boolean(state.kids)"),
+        "Web Checkbox bind must read state.kids:\n{}",
+        web_js
+    );
+    assert!(
+        web_js.contains("state.kids = Boolean(e.target.checked); __ae_schedule();"),
+        "Web Checkbox bind must write state.kids and schedule render:\n{}",
+        web_js
+    );
+    assert!(
+        web_js.contains("state.alerts = __next; __ae_schedule();"),
+        "Web Checkbox bind with on_change must update state.alerts and invoke callback:\n{}",
+        web_js
+    );
+
+    let mobile_tsx = emit_mobile(&res.program);
+    assert!(
+        mobile_tsx.contains("value={Boolean(snap.kids)}"),
+        "Mobile Checkbox bind must read snap.kids:\n{}",
+        mobile_tsx
+    );
+    assert!(
+        mobile_tsx.contains("state.kids = v; __ae_sync();"),
+        "Mobile Checkbox bind must write state.kids and sync:\n{}",
+        mobile_tsx
+    );
+    assert!(
+        mobile_tsx.contains("state.alerts = v; __ae_sync();"),
+        "Mobile Checkbox bind with on_change must write state.alerts and invoke callback:\n{}",
+        mobile_tsx
+    );
+}

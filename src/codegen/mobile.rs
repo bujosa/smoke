@@ -1433,13 +1433,46 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     )
                 }
                 "Checkbox" => {
-                    let checked = opt_rn(props, "checked", ctx, "false");
                     let label = opt_rn(props, "label", ctx, "undefined");
                     let disabled = opt_rn(props, "disabled", ctx, "false");
                     let focus = focus_ref(props, ctx, "ref");
-                    let on_change = opt_rn(props, "on_change", &handler_ctx, "() => {}");
+                    let user_on_change =
+                        get_prop(props, "on_change").map(|e| emit_expr(e, &handler_ctx));
+                    let (checked, on_change) = match (get_prop(props, "checked"), user_on_change) {
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            Some(cb),
+                        ) => (
+                            format!("snap.{}", name),
+                            format!(
+                                "(v: boolean) => {{ state.{} = v; __ae_sync(); ({})(v); }}",
+                                name, cb
+                            ),
+                        ),
+                        (
+                            Some(Expr {
+                                kind: ExprKind::Bind(name),
+                                ..
+                            }),
+                            None,
+                        ) => (
+                            format!("snap.{}", name),
+                            format!("(v: boolean) => {{ state.{} = v; __ae_sync(); }}", name),
+                        ),
+                        (Some(e), Some(cb)) => {
+                            (emit_expr(e, ctx), format!("(v: boolean) => ({})(v)", cb))
+                        }
+                        (Some(e), None) => (emit_expr(e, ctx), "() => {}".to_string()),
+                        (None, Some(cb)) => {
+                            ("false".to_string(), format!("(v: boolean) => ({})(v)", cb))
+                        }
+                        (None, None) => ("false".to_string(), "() => {}".to_string()),
+                    };
                     format!(
-                        "{}<Switch{}{} accessibilityLabel={{{}}} disabled={{Boolean({})}} value={{Boolean({})}} onValueChange={{(v: boolean) => ({})(v)}} trackColor={{{{ false: __ae_palette.borderStrong, true: __ae_palette.accent }}}} />\n",
+                        "{}<Switch{}{} accessibilityLabel={{{}}} disabled={{Boolean({})}} value={{Boolean({})}} onValueChange={{{}}} trackColor={{{{ false: __ae_palette.borderStrong, true: __ae_palette.accent }}}} />\n",
                         indent, key_attr, focus, label, disabled, checked, on_change
                     )
                 }

@@ -1709,21 +1709,60 @@ fn emit_element_web(
             ));
         }
         "Checkbox" => {
-            let checked = opt_expr(props, "checked", ctx, "false");
             let label = opt_expr(props, "label", ctx, "null");
             let disabled = opt_expr(props, "disabled", ctx, "false");
             let control_id = opt_expr(props, "control_id", ctx, "null");
-            let on_change = match get_prop(props, "on_change") {
-                Some(handler) => format!(
-                    "(e) => {{ const __next = Boolean(e.target.checked); e.target.checked = Boolean({}); ({})(__next); }}",
-                    checked,
-                    emit_expr(handler, ctx)
+            let user_on_change = get_prop(props, "on_change").map(|e| emit_expr(e, ctx));
+            let (checked_js, on_change_js) = match (get_prop(props, "checked"), user_on_change) {
+                (
+                    Some(Expr {
+                        kind: ExprKind::Bind(state_name),
+                        ..
+                    }),
+                    Some(cb),
+                ) => (
+                    format!("state.{}", state_name),
+                    format!(
+                        "(e) => {{ const __next = Boolean(e.target.checked); state.{} = __next; __ae_schedule(); ({})(__next); }}",
+                        state_name, cb
+                    ),
                 ),
-                None => "null".to_string(),
+                (
+                    Some(Expr {
+                        kind: ExprKind::Bind(state_name),
+                        ..
+                    }),
+                    None,
+                ) => (
+                    format!("state.{}", state_name),
+                    format!(
+                        "(e) => {{ state.{} = Boolean(e.target.checked); __ae_schedule(); }}",
+                        state_name
+                    ),
+                ),
+                (Some(e), Some(cb)) => {
+                    let expr_js = emit_expr(e, ctx);
+                    (
+                        expr_js.clone(),
+                        format!(
+                            "(e) => {{ const __next = Boolean(e.target.checked); e.target.checked = Boolean({}); ({})(__next); }}",
+                            expr_js, cb
+                        ),
+                    )
+                }
+                (Some(e), None) => (emit_expr(e, ctx), "null".to_string()),
+                (None, Some(cb)) => (
+                    "false".to_string(),
+                    format!(
+                        "(e) => {{ const __next = Boolean(e.target.checked); e.target.checked = false; ({})(__next); }}",
+                        cb
+                    ),
+                ),
+                (None, None) => ("false".to_string(), "null".to_string()),
             };
             out.push_str(&format!(
                 "{}{}.push(__ae_h(\"input\", {{ type: \"checkbox\", className: \"ae-checkbox\", checked: Boolean({}), \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {} }}, [], {}));\n",
-                indent, target, checked, label, disabled, control_id, on_change, node_args
+                indent, target, checked_js, label, disabled, control_id, on_change_js, node_args
             ));
         }
         "Link" => {
