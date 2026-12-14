@@ -244,10 +244,13 @@ impl<'a> Loader<'a> {
                             Ok(resolved) => (resolved.file_path, Some(resolved.origin)),
                             Err(msg) => {
                                 let pkg_head = imp.path.split('/').next().unwrap_or(&imp.path);
+                                let cli = crate::brand::Brand::from_source(&canonical)
+                                    .unwrap_or(crate::brand::Brand::Orkalio)
+                                    .binary();
                                 self.diagnostics.push(
                                     Diagnostic::error("E0046", "package", msg, imp.path_span)
                                         .with_hint(format!(
-                                            "Add '{}' via `aether add {} --path <dir>` or `aether add {} --git <url>` (or use `./{}` for a local file).",
+                                            "Add '{}' via `{cli} add {} --path <dir>` or `{cli} add {} --git <url>` (or use `./{}` for a local file or folder).",
                                             pkg_head, pkg_head, pkg_head, imp.path
                                         )),
                                 );

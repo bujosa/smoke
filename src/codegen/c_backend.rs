@@ -17,8 +17,8 @@
 
 use super::console;
 use crate::ast::{
-    BinaryOp, Block, CallArg, ConstDecl, Expr, ExprKind, FnDecl, Item, ModelDecl, Pattern, Program,
-    ServiceDecl, Stmt, TemplatePart, TypeExpr, UnaryOp,
+    BinaryOp, Block, CallArg, ConstDecl, Expr, ExprKind, FnDecl, HttpHookKind, Item, ModelDecl,
+    Pattern, Program, ServiceDecl, Stmt, TemplatePart, TypeExpr, UnaryOp,
 };
 use crate::checker::route_param_names;
 use std::collections::{HashMap, HashSet};
@@ -280,6 +280,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                                 | "auth"
                                 | "secrets"
                                 | "net"
+                                | "log"
                         )
                     }) || !m.requires.is_empty()
                         || !m.ensures.is_empty()
@@ -328,8 +329,19 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     // When `has_views` is true, skip client-only view helper functions!
     let reachable_fns: HashSet<String> = if has_views {
         let mut seeds = HashSet::new();
+        for (name, f) in &all_fns {
+            if f.http_hook.is_some() {
+                seeds.insert((*name).to_string());
+            }
+        }
         for s in &services {
+            for (mw, _) in &s.middlewares {
+                seeds.insert(mw.clone());
+            }
             for m in &s.methods {
+                for (mw, _) in &m.middlewares {
+                    seeds.insert(mw.clone());
+                }
                 collect_called_idents_block(&m.body, &mut seeds);
             }
         }
@@ -376,6 +388,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                             | "auth"
                             | "secrets"
                             | "net"
+                            | "log"
                     )
                 })
                 || !f.requires.is_empty()
@@ -552,12 +565,40 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             functions["main"].0
         ));
     } else {
+        let mut before_hooks: Vec<(&FnDecl, String, CTy)> = Vec::new();
+        let mut after_hooks: Vec<(&FnDecl, String, CTy)> = Vec::new();
+        let mut on_error_hook: Option<(&FnDecl, String, CTy)> = None;
+        for (cname, f, ret) in &fn_list {
+            if let Some(hook) = &f.http_hook {
+                match &hook.kind {
+                    HttpHookKind::Before(_) => before_hooks.push((f, cname.clone(), ret.clone())),
+                    HttpHookKind::After(_) => after_hooks.push((f, cname.clone(), ret.clone())),
+                    HttpHookKind::OnError => {
+                        on_error_hook = Some((f, cname.clone(), ret.clone()));
+                    }
+                    HttpHookKind::Middleware => {}
+                }
+            }
+        }
+        let has_hooks = !before_hooks.is_empty()
+            || !after_hooks.is_empty()
+            || on_error_hook.is_some()
+            || services.iter().any(|s| {
+                !s.middlewares.is_empty() || s.methods.iter().any(|m| !m.middlewares.is_empty())
+            });
+        let uses_http_ctx = has_hooks || super::js_expr::program_uses_ident(program, "http");
         out.push_str(&emit_c_http_server(
             program,
             &svc_methods,
+            &functions,
+            &before_hooks,
+            &after_hooks,
+            on_error_hook.as_ref(),
             &models,
             uses_db,
             has_views,
+            has_hooks,
+            uses_http_ctx,
         )?);
     }
 
@@ -1051,17 +1092,87 @@ fn emit_c_sqlite_models(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_c_http_server(
     program: &Program,
     svc_methods: &[(&ServiceDecl, &FnDecl, String, CTy)],
+    functions: &HashMap<String, (String, CTy)>,
+    before_hooks: &[(&FnDecl, String, CTy)],
+    after_hooks: &[(&FnDecl, String, CTy)],
+    on_error_hook: Option<&(&FnDecl, String, CTy)>,
     models: &HashMap<&str, &ModelDecl>,
     uses_db: bool,
     has_views: bool,
+    has_hooks: bool,
+    uses_http_ctx: bool,
 ) -> Result<String, &'static str> {
+    let mut hook_helpers = String::new();
+    if has_hooks {
+        hook_helpers.push_str("static void ae_run_after_hooks(AeArena *arena, const char *path, int status) {\n  (void)arena; (void)path; (void)status;\n");
+        for (f, cname, _) in after_hooks {
+            let pat = match f.http_hook.as_ref().map(|h| &h.kind) {
+                Some(HttpHookKind::After(Some(p))) => Some(p.as_str()),
+                _ => None,
+            };
+            let call = if f.params.is_empty() {
+                format!("{cname}(arena);")
+            } else {
+                format!("{cname}(arena, (int64_t)status);")
+            };
+            if let Some(p) = pat {
+                hook_helpers.push_str(&format!(
+                    "  if (ae_hook_matches({}, path)) {{ {call} }}\n",
+                    c_escape(p)
+                ));
+            } else {
+                hook_helpers.push_str(&format!("  {call}\n"));
+            }
+        }
+        hook_helpers.push_str("}\n");
+
+        hook_helpers.push_str("static int ae_finish_err(AeArena *arena, const char *path, int status, const char *msg, AeStrBuf *out) {\n  (void)arena; (void)path;\n  const char *safe_msg = msg ? msg : \"Request failed\";\n");
+        if let Some((oe_fn, oe_cname, oe_ret)) = on_error_hook {
+            let call = if oe_fn.params.len() >= 3 {
+                format!("{oe_cname}(arena, (int64_t)status, safe_msg, path)")
+            } else {
+                format!("{oe_cname}(arena, (int64_t)status, safe_msg)")
+            };
+            hook_helpers.push_str(&format!("  {} __oe = {call};\n", oe_ret.c_type()));
+            hook_helpers.push_str(&emit_c_json_write("out", "__oe", oe_ret));
+        } else {
+            hook_helpers.push_str("  ae_sb_puts(out, \"{\\\"error\\\":\", 9);\n  ae_sb_json_str(out, safe_msg);\n  ae_sb_putc(out, '}');\n");
+        }
+        hook_helpers.push_str("  ae_run_after_hooks(arena, path, status);\n  return status;\n}\n");
+
+        hook_helpers.push_str("static int ae_run_global_before(AeArena *arena, const char *path, const char **err_out) {\n  (void)arena; (void)path; (void)err_out;\n");
+        for (f, cname, ret) in before_hooks {
+            let pat = match f.http_hook.as_ref().map(|h| &h.kind) {
+                Some(HttpHookKind::Before(Some(p))) => Some(p.as_str()),
+                _ => None,
+            };
+            let body = match ret {
+                CTy::Result(_) => format!(
+                    "{} __hr = {cname}(arena); if (!__hr.ok) {{ int __hs = 400; ae_parse_hook_err(__hr.err, &__hs, err_out); return __hs; }}",
+                    ret.c_type()
+                ),
+                _ => format!("{cname}(arena);"),
+            };
+            if let Some(p) = pat {
+                hook_helpers.push_str(&format!(
+                    "  if (ae_hook_matches({}, path)) {{ {body} }}\n",
+                    c_escape(p)
+                ));
+            } else {
+                hook_helpers.push_str(&format!("  {{ {body} }}\n"));
+            }
+        }
+        hook_helpers.push_str("  return 0;\n}\n");
+    }
+
     let mut dispatch = String::new();
 
     // 1. Declarative HTTP routes (@get/@post/@put/@patch/@delete)
-    for (route_idx, (_, m, cname, ret_ty)) in svc_methods.iter().enumerate() {
+    for (route_idx, (s, m, cname, ret_ty)) in svc_methods.iter().enumerate() {
         let Some(route) = &m.http_route else { continue };
         let path_params = route_param_names(&route.path);
         let path_set: HashSet<&str> = path_params.iter().map(|s| s.as_str()).collect();
@@ -1095,16 +1206,50 @@ fn emit_c_http_server(
         let needs_admin = m.uses.iter().any(|u| u.name == "auth.admin");
         let needs_user = needs_admin || m.uses.iter().any(|u| u.name == "auth.user");
         if needs_user {
-            dispatch.push_str("    if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+            if has_hooks {
+                dispatch.push_str("    if (!ae_tls_user.valid) return ae_finish_err(arena, path, 401, \"Unauthorized: missing or invalid bearer token\", out);\n");
+            } else {
+                dispatch.push_str("    if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+            }
         }
         if needs_admin {
-            dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+            if has_hooks {
+                dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) return ae_finish_err(arena, path, 403, \"Forbidden: admin role required\", out);\n");
+            } else {
+                dispatch.push_str("    if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+            }
         }
 
         if let Some((rpm, _)) = m.rate_limit_rpm {
-            dispatch.push_str(&format!(
-                "    if (!ae_rl_check(meta->peer_ip, {route_idx}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n      __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n      ae_sb_puts(out, \"{{\\\"error\\\":\\\"Too Many Requests\\\"}}\", 29);\n      return 429;\n    }}\n"
-            ));
+            if has_hooks {
+                dispatch.push_str(&format!(
+                    "    if (!ae_rl_check(meta->peer_ip, {route_idx}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n      __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n      return ae_finish_err(arena, path, 429, \"Too Many Requests\", out);\n    }}\n"
+                ));
+            } else {
+                dispatch.push_str(&format!(
+                    "    if (!ae_rl_check(meta->peer_ip, {route_idx}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n      __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n      ae_sb_puts(out, \"{{\\\"error\\\":\\\"Too Many Requests\\\"}}\", 29);\n      return 429;\n    }}\n"
+                ));
+            }
+        }
+
+        if has_hooks {
+            dispatch.push_str("    { const char *__he = NULL; int __hs = ae_run_global_before(arena, path, &__he); if (__hs) return ae_finish_err(arena, path, __hs, __he, out); }\n");
+            for (mw_name, _) in s.middlewares.iter().chain(m.middlewares.iter()) {
+                let Some((mw_cname, mw_ret)) = functions.get(mw_name) else {
+                    return Err(C_LIMIT);
+                };
+                match mw_ret {
+                    CTy::Result(_) => {
+                        dispatch.push_str(&format!(
+                            "    {{ {} __mr = {mw_cname}(arena); if (!__mr.ok) {{ int __hs = 400; const char *__hm = NULL; ae_parse_hook_err(__mr.err, &__hs, &__hm); return ae_finish_err(arena, path, __hs, __hm, out); }} }}\n",
+                            mw_ret.c_type()
+                        ));
+                    }
+                    _ => {
+                        dispatch.push_str(&format!("    {mw_cname}(arena);\n"));
+                    }
+                }
+            }
         }
 
         let cache_ttl = if route.method == "GET" {
@@ -1113,8 +1258,13 @@ fn emit_c_http_server(
             None
         };
         if cache_ttl.is_some() {
+            let after_hit = if has_hooks {
+                "      ae_run_after_hooks(arena, path, 200);\n"
+            } else {
+                ""
+            };
             dispatch.push_str(&format!(
-                "    char __ckey[256];\n    snprintf(__ckey, sizeof(__ckey), \"%d:%s?%s:%s\", {route_idx}, path, query, ae_tls_user.valid ? ae_tls_user.role : \"anon\");\n    uint64_t __cgen_before = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);\n    if (ae_cache_get(__ckey, __cgen_before, out)) {{\n      __atomic_fetch_add(&ae_stat_cache_hits, 1, __ATOMIC_RELAXED);\n      meta->cache_hdr = \"HIT\";\n      return 200;\n    }}\n"
+                "    char __ckey[256];\n    snprintf(__ckey, sizeof(__ckey), \"%d:%s?%s:%s\", {route_idx}, path, query, ae_tls_user.valid ? ae_tls_user.role : \"anon\");\n    uint64_t __cgen_before = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);\n    if (ae_cache_get(__ckey, __cgen_before, out)) {{\n      __atomic_fetch_add(&ae_stat_cache_hits, 1, __ATOMIC_RELAXED);\n      meta->cache_hdr = \"HIT\";\n{after_hit}      return 200;\n    }}\n"
             ));
         }
 
@@ -1132,18 +1282,21 @@ fn emit_c_http_server(
                     &var,
                     &format!("ae_url_decode(arena, segs[{seg_idx}])"),
                     &pty,
+                    has_hooks,
                 )?);
             } else if has_body {
                 dispatch.push_str(&emit_c_parse_value(
                     &var,
                     &format!("ae_json_field(arena, body, {})", c_escape(&p.name)),
                     &pty,
+                    has_hooks,
                 )?);
             } else {
                 dispatch.push_str(&emit_c_parse_value(
                     &var,
                     &format!("ae_query_param(arena, query, {})", c_escape(&p.name)),
                     &pty,
+                    has_hooks,
                 )?);
             }
             call_args.push(var);
@@ -1156,25 +1309,40 @@ fn emit_c_http_server(
         } else {
             String::new()
         };
+        let after_ok = if has_hooks {
+            "    ae_run_after_hooks(arena, path, 200);\n"
+        } else {
+            ""
+        };
 
         match ret_ty {
             CTy::Void => {
                 dispatch.push_str(&format!(
-                    "    {cname}({});\n    ae_sb_puts(out, \"null\", 4);\n{cache_store}    return 200;\n  }}\n",
+                    "    {cname}({});\n    ae_sb_puts(out, \"null\", 4);\n{cache_store}{after_ok}    return 200;\n  }}\n",
                     call_args.join(", ")
                 ));
             }
             CTy::Option(inner) => {
+                let on_none = if has_hooks {
+                    "    return ae_finish_err(arena, path, 404, \"Not found\", out);\n"
+                } else {
+                    "    ae_sb_puts(out, \"{\\\"error\\\":\\\"Not found\\\"}\", 21);\n    return 404;\n"
+                };
                 dispatch.push_str(&format!(
-                    "    {} __r = {cname}({});\n    if (__r.some) {{\n{}{cache_store}      return 200;\n    }}\n    ae_sb_puts(out, \"{{\\\"error\\\":\\\"Not found\\\"}}\", 21);\n    return 404;\n  }}\n",
+                    "    {} __r = {cname}({});\n    if (__r.some) {{\n{}{cache_store}{after_ok}      return 200;\n    }}\n{on_none}  }}\n",
                     ret_ty.c_type(),
                     call_args.join(", "),
                     emit_c_json_write("out", "__r.val", inner)
                 ));
             }
             CTy::Result(inner) => {
+                let on_err = if has_hooks {
+                    "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    return ae_finish_err(arena, path, __es, __em, out);\n"
+                } else {
+                    "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    ae_sb_puts(out, \"{\\\"error\\\":\", 9);\n    ae_sb_json_str(out, __em);\n    ae_sb_putc(out, '}');\n    return __es;\n"
+                };
                 dispatch.push_str(&format!(
-                    "    {} __r = {cname}({});\n    if (__r.ok) {{\n{}{cache_store}      return 200;\n    }}\n    ae_sb_puts(out, \"{{\\\"error\\\":\", 9);\n    ae_sb_json_str(out, __r.err ? __r.err : \"Request failed\");\n    ae_sb_putc(out, '}}');\n    return ae_err_status(__r.err);\n  }}\n",
+                    "    {} __r = {cname}({});\n    if (__r.ok) {{\n{}{cache_store}{after_ok}      return 200;\n    }}\n{on_err}  }}\n",
                     ret_ty.c_type(),
                     call_args.join(", "),
                     emit_c_json_write("out", "__r.val", inner)
@@ -1182,7 +1350,7 @@ fn emit_c_http_server(
             }
             _ => {
                 dispatch.push_str(&format!(
-                    "    {} __r = {cname}({});\n{}{cache_store}    return 200;\n  }}\n",
+                    "    {} __r = {cname}({});\n{}{cache_store}{after_ok}    return 200;\n  }}\n",
                     ret_ty.c_type(),
                     call_args.join(", "),
                     emit_c_json_write("out", "__r", ret_ty)
@@ -1206,16 +1374,49 @@ fn emit_c_http_server(
             let needs_admin = m.uses.iter().any(|u| u.name == "auth.admin");
             let needs_user = needs_admin || m.uses.iter().any(|u| u.name == "auth.user");
             if needs_user {
-                dispatch.push_str("      if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+                if has_hooks {
+                    dispatch.push_str("      if (!ae_tls_user.valid) return ae_finish_err(arena, path, 401, \"Unauthorized: missing or invalid bearer token\", out);\n");
+                } else {
+                    dispatch.push_str("      if (!ae_tls_user.valid) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Unauthorized: missing or invalid bearer token\\\"}\", 53); return 401; }\n");
+                }
             }
             if needs_admin {
-                dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+                if has_hooks {
+                    dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) return ae_finish_err(arena, path, 403, \"Forbidden: admin role required\", out);\n");
+                } else {
+                    dispatch.push_str("      if (strcmp(ae_tls_user.role, \"admin\") != 0) { ae_sb_puts(out, \"{\\\"error\\\":\\\"Forbidden: admin role required\\\"}\", 41); return 403; }\n");
+                }
             }
             if let Some((rpm, _)) = m.rate_limit_rpm {
                 let rl_id = 10000 + rpc_idx;
-                dispatch.push_str(&format!(
-                    "      if (!ae_rl_check(meta->peer_ip, {rl_id}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n        __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n        ae_sb_puts(out, \"{{\\\"error\\\":\\\"Too Many Requests\\\"}}\", 29);\n        return 429;\n      }}\n"
-                ));
+                if has_hooks {
+                    dispatch.push_str(&format!(
+                        "      if (!ae_rl_check(meta->peer_ip, {rl_id}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n        __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n        return ae_finish_err(arena, path, 429, \"Too Many Requests\", out);\n      }}\n"
+                    ));
+                } else {
+                    dispatch.push_str(&format!(
+                        "      if (!ae_rl_check(meta->peer_ip, {rl_id}, {rpm}, &meta->rl_limit, &meta->rl_rem)) {{\n        __atomic_fetch_add(&ae_stat_rate_limited, 1, __ATOMIC_RELAXED);\n        ae_sb_puts(out, \"{{\\\"error\\\":\\\"Too Many Requests\\\"}}\", 29);\n        return 429;\n      }}\n"
+                    ));
+                }
+            }
+            if has_hooks {
+                dispatch.push_str("      { const char *__he = NULL; int __hs = ae_run_global_before(arena, path, &__he); if (__hs) return ae_finish_err(arena, path, __hs, __he, out); }\n");
+                for (mw_name, _) in s.middlewares.iter().chain(m.middlewares.iter()) {
+                    let Some((mw_cname, mw_ret)) = functions.get(mw_name) else {
+                        return Err(C_LIMIT);
+                    };
+                    match mw_ret {
+                        CTy::Result(_) => {
+                            dispatch.push_str(&format!(
+                                "      {{ {} __mr = {mw_cname}(arena); if (!__mr.ok) {{ int __hs = 400; const char *__hm = NULL; ae_parse_hook_err(__mr.err, &__hs, &__hm); return ae_finish_err(arena, path, __hs, __hm, out); }} }}\n",
+                                mw_ret.c_type()
+                            ));
+                        }
+                        _ => {
+                            dispatch.push_str(&format!("      {mw_cname}(arena);\n"));
+                        }
+                    }
+                }
             }
             let mut call_args = vec!["arena".to_string()];
             for (idx, p) in m.params.iter().enumerate() {
@@ -1228,19 +1429,25 @@ fn emit_c_http_server(
                     &var,
                     &format!("(__rf_{idx} ? __rv_{idx} : NULL)"),
                     &pty,
+                    has_hooks,
                 )?);
                 call_args.push(var);
             }
+            let after_ok = if has_hooks {
+                "      ae_run_after_hooks(arena, path, 200);\n"
+            } else {
+                ""
+            };
             match ret_ty {
                 CTy::Void => {
                     dispatch.push_str(&format!(
-                        "      {cname}({});\n      ae_sb_puts(out, \"{{\\\"result\\\":null}}\", 15);\n      return 200;\n    }}\n",
+                        "      {cname}({});\n      ae_sb_puts(out, \"{{\\\"result\\\":null}}\", 15);\n{after_ok}      return 200;\n    }}\n",
                         call_args.join(", ")
                     ));
                 }
                 _ => {
                     dispatch.push_str(&format!(
-                        "      {} __r = {cname}({});\n{}      return 200;\n    }}\n",
+                        "      {} __r = {cname}({});\n{}{after_ok}      return 200;\n    }}\n",
                         ret_ty.c_type(),
                         call_args.join(", "),
                         emit_c_rpc_json_write("out", "__r", ret_ty)
@@ -1351,47 +1558,80 @@ fn emit_c_http_server(
     let has_auth_flag = if uses_auth { "1" } else { "0" };
     let has_rl_flag = if uses_rate_limit { "1" } else { "0" };
     let has_cache_flag = if uses_cache { "1" } else { "0" };
+    let has_http_ctx_flag = if uses_http_ctx { "1" } else { "0" };
 
     Ok(C_HTTP_SERVER
         .replace("__C_STATIC_BLOBS__", &static_blobs)
+        .replace("__C_HOOK_HELPERS__", &hook_helpers)
         .replace("__C_DISPATCH__", &dispatch)
         .replace("__C_DB_INIT__", db_init)
         .replace("__C_HAS_DB__", has_db_flag)
         .replace("__C_HAS_VIEWS__", has_views_flag)
         .replace("__C_HAS_AUTH__", has_auth_flag)
         .replace("__C_HAS_RATE_LIMIT__", has_rl_flag)
-        .replace("__C_HAS_CACHE__", has_cache_flag))
+        .replace("__C_HAS_CACHE__", has_cache_flag)
+        .replace("__C_HAS_HTTP_CTX__", has_http_ctx_flag))
 }
 
-fn emit_c_parse_value(var: &str, expr: &str, ty: &CTy) -> Result<String, &'static str> {
+fn emit_c_parse_value(
+    var: &str,
+    expr: &str,
+    ty: &CTy,
+    has_hooks: bool,
+) -> Result<String, &'static str> {
+    let fail = |msg: &str| -> String {
+        if has_hooks {
+            format!(
+                "return ae_finish_err(arena, path, 400, {}, out);",
+                c_escape(msg)
+            )
+        } else {
+            let body = format!("{{\"error\":\"{msg}\"}}");
+            format!(
+                "ae_sb_puts(out, {}, {}); return 400;",
+                c_escape(&body),
+                body.len()
+            )
+        }
+    };
     match ty {
         CTy::Str => Ok(format!(
-            "    const char *{var} = {expr};\n    if (!{var}) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"missing parameter\\\"}}\", 29); return 400; }}\n"
+            "    const char *{var} = {expr};\n    if (!{var}) {{ {} }}\n",
+            fail("missing parameter")
         )),
         CTy::Int => Ok(format!(
-            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"missing parameter\\\"}}\", 29); return 400; }}\n    char *{var}_e = NULL; int64_t {var} = strtoll({var}_s, &{var}_e, 10);\n    if ({var}_e == {var}_s) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid Int\\\"}}\", 23); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ {} }}\n    char *{var}_e = NULL; int64_t {var} = strtoll({var}_s, &{var}_e, 10);\n    if ({var}_e == {var}_s) {{ {} }}\n",
+            fail("missing parameter"),
+            fail("invalid Int")
         )),
         CTy::Float => Ok(format!(
-            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"missing parameter\\\"}}\", 29); return 400; }}\n    char *{var}_e = NULL; double {var} = strtod({var}_s, &{var}_e);\n    if ({var}_e == {var}_s) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid Float\\\"}}\", 25); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ {} }}\n    char *{var}_e = NULL; double {var} = strtod({var}_s, &{var}_e);\n    if ({var}_e == {var}_s) {{ {} }}\n",
+            fail("missing parameter"),
+            fail("invalid Float")
         )),
         CTy::Bool => Ok(format!(
-            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"missing parameter\\\"}}\", 29); return 400; }}\n    bool {var} = (strcmp({var}_s, \"true\") == 0 || strcmp({var}_s, \"1\") == 0);\n"
+            "    const char *{var}_s = {expr};\n    if (!{var}_s) {{ {} }}\n    bool {var} = (strcmp({var}_s, \"true\") == 0 || strcmp({var}_s, \"1\") == 0);\n",
+            fail("missing parameter")
         )),
         CTy::Model(m) => Ok(format!(
-            "    const char *{var}_s = {expr};\n    M_{m} {var}; memset(&{var}, 0, sizeof({var}));\n    if (!{var}_s || !ae_parse_M_{m}(arena, {var}_s, &{var})) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid {m}\\\"}}\", {}); return 400; }}\n",
-            19 + m.len()
+            "    const char *{var}_s = {expr};\n    M_{m} {var}; memset(&{var}, 0, sizeof({var}));\n    if (!{var}_s || !ae_parse_M_{m}(arena, {var}_s, &{var})) {{ {} }}\n",
+            fail(&format!("invalid {m}"))
         )),
         CTy::ListInt => Ok(format!(
-            "    const char *{var}_s = {expr};\n    AeListI64 {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_i64(arena, {var}_s, &{var})) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid List<Int>\\\"}}\", 29); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    AeListI64 {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_i64(arena, {var}_s, &{var})) {{ {} }}\n",
+            fail("invalid List<Int>")
         )),
         CTy::ListFloat => Ok(format!(
-            "    const char *{var}_s = {expr};\n    AeListF64 {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_f64(arena, {var}_s, &{var})) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid List<Float>\\\"}}\", 31); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    AeListF64 {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_f64(arena, {var}_s, &{var})) {{ {} }}\n",
+            fail("invalid List<Float>")
         )),
         CTy::ListStr => Ok(format!(
-            "    const char *{var}_s = {expr};\n    AeListStr {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_str(arena, {var}_s, &{var})) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid List<String>\\\"}}\", 32); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    AeListStr {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_str(arena, {var}_s, &{var})) {{ {} }}\n",
+            fail("invalid List<String>")
         )),
         CTy::ListModel(m) => Ok(format!(
-            "    const char *{var}_s = {expr};\n    AeListM_{m} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_M_{m}(arena, {var}_s, &{var})) {{ ae_sb_puts(out, \"{{\\\"error\\\":\\\"invalid List\\\"}}\", 24); return 400; }}\n"
+            "    const char *{var}_s = {expr};\n    AeListM_{m} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_M_{m}(arena, {var}_s, &{var})) {{ {} }}\n",
+            fail("invalid List")
         )),
         _ => Err(C_LIMIT),
     }
@@ -2122,6 +2362,86 @@ impl<'a> CScope<'a> {
                                 CTy::Result(Box::new(CTy::ListStr)),
                             ));
                         }
+                        if m == "http" {
+                            let mut vals = Vec::new();
+                            for a in args {
+                                vals.push(self.expr(&a.value)?);
+                            }
+                            return match field.as_str() {
+                                "header" if vals.len() == 1 => Ok((
+                                    format!("ae_http_header(__a, {})", vals[0].0),
+                                    CTy::Option(Box::new(CTy::Str)),
+                                )),
+                                "cookie" if vals.len() == 1 => Ok((
+                                    format!("ae_http_cookie(__a, {})", vals[0].0),
+                                    CTy::Option(Box::new(CTy::Str)),
+                                )),
+                                "ctx" if vals.len() == 1 => Ok((
+                                    format!("ae_http_ctx({})", vals[0].0),
+                                    CTy::Option(Box::new(CTy::Str)),
+                                )),
+                                "set_ctx" if vals.len() == 2 => Ok((
+                                    format!(
+                                        "ae_http_set_ctx(__a, {}, {})",
+                                        vals[0].0,
+                                        c_to_str(&vals[1].0, &vals[1].1)
+                                    ),
+                                    CTy::Void,
+                                )),
+                                "set_response_header" if vals.len() == 2 => Ok((
+                                    format!(
+                                        "ae_http_set_response_header(__a, {}, {})",
+                                        vals[0].0,
+                                        c_to_str(&vals[1].0, &vals[1].1)
+                                    ),
+                                    CTy::Void,
+                                )),
+                                "set_cookie" if vals.len() == 2 || vals.len() == 3 => {
+                                    let opts = if vals.len() == 3 {
+                                        vals[2].0.as_str()
+                                    } else {
+                                        "NULL"
+                                    };
+                                    Ok((
+                                        format!(
+                                            "ae_http_set_cookie(__a, {}, {}, {opts})",
+                                            vals[0].0,
+                                            c_to_str(&vals[1].0, &vals[1].1)
+                                        ),
+                                        CTy::Void,
+                                    ))
+                                }
+                                "method" if vals.is_empty() => {
+                                    Ok(("ae_http_method()".into(), CTy::Str))
+                                }
+                                "path" if vals.is_empty() => {
+                                    Ok(("ae_http_path()".into(), CTy::Str))
+                                }
+                                "ip" if vals.is_empty() => Ok(("ae_http_ip(__a)".into(), CTy::Str)),
+                                _ => Err(C_LIMIT),
+                            };
+                        }
+                        if m == "log" && matches!(field.as_str(), "info" | "warn" | "error") {
+                            let mut vals = Vec::new();
+                            for a in args {
+                                vals.push(self.expr(&a.value)?);
+                            }
+                            if vals.len() == 1 {
+                                let s = c_to_str(&vals[0].0, &vals[0].1);
+                                return Ok((
+                                    format!("fprintf(stderr, \"[{field}] %s\\n\", {s})"),
+                                    CTy::Void,
+                                ));
+                            } else if vals.len() == 2 {
+                                let s0 = c_to_str(&vals[0].0, &vals[0].1);
+                                let s1 = c_to_str(&vals[1].0, &vals[1].1);
+                                return Ok((
+                                    format!("fprintf(stderr, \"[{field}] %s %s\\n\", {s0}, {s1})"),
+                                    CTy::Void,
+                                ));
+                            }
+                            return Err(C_LIMIT);
+                        }
                         if m == "math" {
                             let mut vals = Vec::new();
                             for a in args {
@@ -2668,6 +2988,182 @@ static inline const char *ae_arena_strdup(AeArena *a, const char *s) {
   memcpy(p, s, n);
   return p;
 }
+
+static inline bool ae_strncaseeq(const char *a, const char *b, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char ca = (unsigned char)a[i];
+    unsigned char cb = (unsigned char)b[i];
+    if (ca >= 'A' && ca <= 'Z') ca += 32;
+    if (cb >= 'A' && cb <= 'Z') cb += 32;
+    if (ca != cb) return false;
+  }
+  return true;
+}
+
+typedef struct { const char *k; const char *v; } AeKv;
+typedef struct {
+  const char *method;
+  const char *path;
+  const char *raw_hdrs;
+  size_t raw_hdrs_len;
+  uint32_t peer_ip;
+  AeKv ctx[16];
+  int ctx_len;
+  AeKv res_hdrs[16];
+  int res_hdrs_len;
+  const char *cookies[8];
+  int cookies_len;
+} AeHttpCtx;
+static _Thread_local AeHttpCtx ae_tls_http;
+
+static inline AeOpt_Str ae_http_header(AeArena *a, const char *name) {
+  if (!name || !*name || !ae_tls_http.raw_hdrs || ae_tls_http.raw_hdrs_len == 0) {
+    return (AeOpt_Str){ false, "" };
+  }
+  size_t klen = strlen(name);
+  const char *p = ae_tls_http.raw_hdrs;
+  const char *end = p + ae_tls_http.raw_hdrs_len;
+  while (p < end) {
+    const char *eol = (const char*)memchr(p, '\r', (size_t)(end - p));
+    size_t llen = eol ? (size_t)(eol - p) : (size_t)(end - p);
+    const char *colon = (const char*)memchr(p, ':', llen);
+    if (colon && (size_t)(colon - p) == klen && ae_strncaseeq(p, name, klen)) {
+      const char *v = colon + 1;
+      const char *vend = p + llen;
+      while (v < vend && (*v == ' ' || *v == '\t')) ++v;
+      while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) --vend;
+      size_t vlen = (size_t)(vend - v);
+      char *out = (char*)ae_arena_alloc(a, vlen + 1);
+      if (vlen) memcpy(out, v, vlen);
+      out[vlen] = '\0';
+      return (AeOpt_Str){ true, out };
+    }
+    if (!eol) break;
+    p = (eol + 1 < end && eol[1] == '\n') ? (eol + 2) : (eol + 1);
+  }
+  return (AeOpt_Str){ false, "" };
+}
+
+static inline AeOpt_Str ae_http_cookie(AeArena *a, const char *name) {
+  if (!name || !*name) return (AeOpt_Str){ false, "" };
+  AeOpt_Str ch = ae_http_header(a, "cookie");
+  if (!ch.some) return (AeOpt_Str){ false, "" };
+  size_t klen = strlen(name);
+  const char *p = ch.val;
+  while (*p) {
+    while (*p == ' ' || *p == ';' || *p == '\t') ++p;
+    if (!*p) break;
+    const char *semi = strchr(p, ';');
+    const char *seg_end = semi ? semi : (p + strlen(p));
+    const char *eq = (const char*)memchr(p, '=', (size_t)(seg_end - p));
+    if (eq && (size_t)(eq - p) == klen && memcmp(p, name, klen) == 0) {
+      const char *v = eq + 1;
+      const char *vend = seg_end;
+      while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) --vend;
+      size_t vlen = (size_t)(vend - v);
+      char *out = (char*)ae_arena_alloc(a, vlen + 1);
+      if (vlen) memcpy(out, v, vlen);
+      out[vlen] = '\0';
+      return (AeOpt_Str){ true, out };
+    }
+    if (!semi) break;
+    p = semi + 1;
+  }
+  return (AeOpt_Str){ false, "" };
+}
+
+static inline AeOpt_Str ae_http_ctx(const char *key) {
+  if (!key) return (AeOpt_Str){ false, "" };
+  for (int i = 0; i < ae_tls_http.ctx_len; ++i) {
+    if (strcmp(ae_tls_http.ctx[i].k, key) == 0) {
+      return (AeOpt_Str){ true, ae_tls_http.ctx[i].v };
+    }
+  }
+  return (AeOpt_Str){ false, "" };
+}
+
+static inline void ae_http_set_ctx(AeArena *a, const char *key, const char *val) {
+  if (!key) return;
+  const char *dv = ae_arena_strdup(a, val ? val : "");
+  for (int i = 0; i < ae_tls_http.ctx_len; ++i) {
+    if (strcmp(ae_tls_http.ctx[i].k, key) == 0) {
+      ae_tls_http.ctx[i].v = dv;
+      return;
+    }
+  }
+  if (ae_tls_http.ctx_len < 16) {
+    ae_tls_http.ctx[ae_tls_http.ctx_len].k = ae_arena_strdup(a, key);
+    ae_tls_http.ctx[ae_tls_http.ctx_len].v = dv;
+    ae_tls_http.ctx_len++;
+  }
+}
+
+static inline const char *ae_http_clean_hdr(AeArena *a, const char *s) {
+  if (!s) return "";
+  size_t n = strlen(s);
+  char *out = (char*)ae_arena_alloc(a, n + 1);
+  size_t j = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i] != '\r' && s[i] != '\n') out[j++] = s[i];
+  }
+  out[j] = '\0';
+  return out;
+}
+
+static inline void ae_http_set_response_header(AeArena *a, const char *name, const char *val) {
+  if (!name || !*name) return;
+  const char *ck = ae_http_clean_hdr(a, name);
+  const char *cv = ae_http_clean_hdr(a, val ? val : "");
+  size_t klen = strlen(ck);
+  for (int i = 0; i < ae_tls_http.res_hdrs_len; ++i) {
+    if (strlen(ae_tls_http.res_hdrs[i].k) == klen && ae_strncaseeq(ae_tls_http.res_hdrs[i].k, ck, klen)) {
+      ae_tls_http.res_hdrs[i].v = cv;
+      return;
+    }
+  }
+  if (ae_tls_http.res_hdrs_len < 16) {
+    ae_tls_http.res_hdrs[ae_tls_http.res_hdrs_len].k = ck;
+    ae_tls_http.res_hdrs[ae_tls_http.res_hdrs_len].v = cv;
+    ae_tls_http.res_hdrs_len++;
+  }
+}
+
+static inline void ae_http_set_cookie(AeArena *a, const char *name, const char *val, const char *opts) {
+  if (!name || !*name || ae_tls_http.cookies_len >= 8) return;
+  const char *cn = ae_http_clean_hdr(a, name);
+  const char *cv = ae_http_clean_hdr(a, val ? val : "");
+  const char *co = (opts && *opts) ? ae_http_clean_hdr(a, opts) : "Path=/; HttpOnly; SameSite=Lax";
+  size_t n = strlen(cn) + 1 + strlen(cv) + 2 + strlen(co) + 1;
+  char *out = (char*)ae_arena_alloc(a, n);
+  snprintf(out, n, "%s=%s; %s", cn, cv, co);
+  ae_tls_http.cookies[ae_tls_http.cookies_len++] = out;
+}
+
+static inline const char *ae_http_method(void) {
+  return ae_tls_http.method ? ae_tls_http.method : "";
+}
+
+static inline const char *ae_http_path(void) {
+  return ae_tls_http.path ? ae_tls_http.path : "";
+}
+
+static inline const char *ae_http_ip(AeArena *a) {
+  AeOpt_Str xff = ae_http_header(a, "x-forwarded-for");
+  if (xff.some && xff.val[0]) {
+    const char *comma = strchr(xff.val, ',');
+    size_t len = comma ? (size_t)(comma - xff.val) : strlen(xff.val);
+    while (len > 0 && (xff.val[len - 1] == ' ' || xff.val[len - 1] == '\t')) --len;
+    char *out = (char*)ae_arena_alloc(a, len + 1);
+    if (len) memcpy(out, xff.val, len);
+    out[len] = '\0';
+    return out;
+  }
+  char ipbuf[INET_ADDRSTRLEN];
+  struct in_addr ina;
+  ina.s_addr = ae_tls_http.peer_ip;
+  if (!inet_ntop(AF_INET, &ina, ipbuf, sizeof(ipbuf))) return "127.0.0.1";
+  return ae_arena_strdup(a, ipbuf);
+}
 static inline const char *ae_uid(AeArena *a) {
   uint64_t seq = __atomic_fetch_add(&ae_uid_seq, 1, __ATOMIC_RELAXED) + 1;
   uint64_t t = (uint64_t)ae_now_ms();
@@ -2903,7 +3399,36 @@ static inline int ae_err_status(const char *msg) {
   if (strstr(low, "not found") || strstr(low, "no encontrad")) return 404;
   if (strstr(low, "unauthorized") || strstr(low, "no autorizado")) return 401;
   if (strstr(low, "forbidden") || strstr(low, "denegado")) return 403;
+  if (strstr(low, "conflict")) return 409;
+  if (strstr(low, "too many")) return 429;
   return 400;
+}
+
+static inline void ae_parse_hook_err(const char *raw, int *out_status, const char **out_msg) {
+  const char *s = raw ? raw : "Request failed";
+  if ((s[0] == '4' || s[0] == '5') && s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9') {
+    const char *p = s + 3;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == ':') {
+      ++p;
+      while (*p == ' ' || *p == '\t') ++p;
+      *out_status = (s[0] - '0') * 100 + (s[1] - '0') * 10 + (s[2] - '0');
+      *out_msg = (*p) ? p : s;
+      return;
+    }
+  }
+  *out_status = ae_err_status(s);
+  *out_msg = s;
+}
+
+static inline bool ae_hook_matches(const char *pat, const char *path) {
+  if (!pat || !*pat || strcmp(pat, "*") == 0 || strcmp(pat, "/*") == 0) return true;
+  size_t plen = strlen(pat);
+  if (plen >= 2 && pat[plen - 2] == '/' && pat[plen - 1] == '*') {
+    size_t pre = plen - 2;
+    return strncmp(path, pat, pre) == 0 && (path[pre] == '\0' || path[pre] == '/');
+  }
+  return strcmp(path, pat) == 0;
 }
 "#;
 
@@ -3329,6 +3854,7 @@ const C_HTTP_SERVER: &str = r#"
 #define AE_HAS_AUTH __C_HAS_AUTH__
 #define AE_HAS_RATE_LIMIT __C_HAS_RATE_LIMIT__
 #define AE_HAS_CACHE __C_HAS_CACHE__
+#define AE_HAS_HTTP_CTX __C_HAS_HTTP_CTX__
 
 typedef struct {
   const unsigned char *gz;
@@ -3463,17 +3989,6 @@ static const char *ae_query_param(AeArena *a, const char *query, const char *key
     p = amp + 1;
   }
   return NULL;
-}
-
-static inline bool ae_strncaseeq(const char *a, const char *b, size_t n) {
-  for (size_t i = 0; i < n; ++i) {
-    unsigned char ca = (unsigned char)a[i];
-    unsigned char cb = (unsigned char)b[i];
-    if (ca >= 'A' && ca <= 'Z') ca += 32;
-    if (cb >= 'A' && cb <= 'Z') cb += 32;
-    if (ca != cb) return false;
-  }
-  return true;
 }
 
 typedef struct {
@@ -3740,6 +4255,8 @@ static void ae_cache_put(const char *key, const char *json, size_t len, int64_t 
 }
 #endif
 
+__C_HOOK_HELPERS__
+
 static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path, const char *body, AeRespMeta *meta, AeStrBuf *out) {
   if (strcmp(method, "OPTIONS") == 0) return 204;
   char *q = strchr(raw_path, '?');
@@ -3748,6 +4265,9 @@ static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path
   size_t plen = strlen(raw_path);
   while (plen > 1 && raw_path[plen - 1] == '/') raw_path[--plen] = '\0';
   const char *path = raw_path;
+#if AE_HAS_HTTP_CTX
+  ae_tls_http.path = path;
+#endif
   if (path[1] == '_') {
     if (strcmp(path, "/_aether/health") == 0 || strcmp(path, "/_orkalio/health") == 0) {
 #define AE_SB_LIT(b, s) ae_sb_puts((b), (s), sizeof(s) - 1)
@@ -3936,6 +4456,19 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
   ae_sb_puts(resp, "Server-Timing: app;dur=", 23);
   ae_sb_dur_ms(resp, meta->dur_ns);
   ae_sb_puts(resp, "\r\nAccess-Control-Expose-Headers: X-Request-Id, Server-Timing\r\n", 62);
+#if AE_HAS_HTTP_CTX
+  for (int hi = 0; hi < ae_tls_http.res_hdrs_len; ++hi) {
+    ae_sb_puts(resp, ae_tls_http.res_hdrs[hi].k, strlen(ae_tls_http.res_hdrs[hi].k));
+    ae_sb_puts(resp, ": ", 2);
+    ae_sb_puts(resp, ae_tls_http.res_hdrs[hi].v, strlen(ae_tls_http.res_hdrs[hi].v));
+    ae_sb_puts(resp, "\r\n", 2);
+  }
+  for (int ci = 0; ci < ae_tls_http.cookies_len; ++ci) {
+    ae_sb_puts(resp, "Set-Cookie: ", 12);
+    ae_sb_puts(resp, ae_tls_http.cookies[ci], strlen(ae_tls_http.cookies[ci]));
+    ae_sb_puts(resp, "\r\n", 2);
+  }
+#endif
   if (status != 204 && status != 304) {
     ae_sb_puts(resp, "Content-Length: ", 16);
     ae_sb_u64(resp, (uint64_t)body_len);
@@ -4195,6 +4728,14 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     ae_tls_user.valid = false;
 #if AE_HAS_AUTH
     if (ph.auth_tok_len > 0) ae_auth_verify_token(arena, ph.auth_tok, ph.auth_tok_len, &ae_tls_user);
+#endif
+#if AE_HAS_HTTP_CTX
+    memset(&ae_tls_http, 0, sizeof(ae_tls_http));
+    ae_tls_http.method = req;
+    ae_tls_http.path = tstart;
+    ae_tls_http.raw_hdrs = hdr_lines;
+    ae_tls_http.raw_hdrs_len = (*hdr_lines) ? (size_t)((req + hdr_len) - hdr_lines) : 0u;
+    ae_tls_http.peer_ip = c->peer_ip;
 #endif
     AeRespMeta meta;
     memset(&meta, 0, sizeof(meta));

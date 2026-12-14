@@ -184,7 +184,13 @@ pub fn build_context_markdown_for(
     if !services.is_empty() {
         out.push_str("\n## Services\n");
         for s in services {
-            out.push_str(&format!("- service {}:\n", s.name));
+            let svc_use = if s.middlewares.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<&str> = s.middlewares.iter().map(|(n, _)| n.as_str()).collect();
+                format!(" [@use({})]", names.join(", "))
+            };
+            out.push_str(&format!("- service {}{}:\n", s.name, svc_use));
             for m in &s.methods {
                 let ps: Vec<String> = m
                     .params
@@ -199,6 +205,10 @@ pub fn build_context_markdown_for(
                 let mut meta = Vec::new();
                 if let Some(hr) = &m.http_route {
                     meta.push(format!("{} {}", hr.method, hr.path));
+                }
+                if !m.middlewares.is_empty() {
+                    let names: Vec<&str> = m.middlewares.iter().map(|(n, _)| n.as_str()).collect();
+                    meta.push(format!("@use({})", names.join(", ")));
                 }
                 if let Some((ttl, _)) = m.cache_ttl_secs {
                     meta.push(format!("@cache {}", ttl));
@@ -235,6 +245,32 @@ pub fn build_context_markdown_for(
                     suffix
                 ));
             }
+        }
+    }
+
+    let hooks: Vec<&FnDecl> = fns
+        .iter()
+        .map(|f| f.as_ref())
+        .filter(|f| f.http_hook.is_some())
+        .collect();
+    if !hooks.is_empty() {
+        out.push_str("\n## HTTP Hooks & Middleware\n");
+        for f in hooks {
+            let tag = match f.http_hook.as_ref().map(|h| &h.kind) {
+                Some(HttpHookKind::Before(Some(p))) => format!("@before \"{p}\""),
+                Some(HttpHookKind::Before(None)) => "@before".to_string(),
+                Some(HttpHookKind::After(Some(p))) => format!("@after \"{p}\""),
+                Some(HttpHookKind::After(None)) => "@after".to_string(),
+                Some(HttpHookKind::Middleware) => "@middleware".to_string(),
+                Some(HttpHookKind::OnError) => "@on_error".to_string(),
+                None => String::new(),
+            };
+            let ret = f
+                .return_type
+                .as_ref()
+                .map(|t| t.display())
+                .unwrap_or_else(|| "Void".to_string());
+            out.push_str(&format!("- {tag} fn {}() -> {ret}\n", f.name));
         }
     }
 
@@ -324,11 +360,13 @@ pub fn build_context_json(
         })
         .collect();
     let mut http_routes = 0usize;
+    let mut http_hooks = 0usize;
     let mut jobs = 0usize;
     let mut workers = Vec::new();
     let mut tests = 0usize;
     for item in &program.items {
         match item {
+            Item::Fn(f) if f.http_hook.is_some() => http_hooks += 1,
             Item::Service(s) => {
                 for m in &s.methods {
                     if m.http_route.is_some() {
@@ -373,6 +411,7 @@ pub fn build_context_json(
         ("error_count", Json::n(errors.len())),
         ("fixable_count", Json::n(fixable)),
         ("http_routes", Json::n(http_routes)),
+        ("http_hooks", Json::n(http_hooks)),
         ("jobs", Json::n(jobs)),
         ("workers", Json::Arr(workers)),
         ("tests", Json::n(tests)),

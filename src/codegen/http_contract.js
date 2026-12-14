@@ -52,13 +52,21 @@ function __ae_restJson(value) {
   return out;
 }
 
+function __ae_errStatusFromMsg(error) {
+  const m = /^([45]\d\d)\s*:\s*(.*)$/.exec(error);
+  if (m) return {status: Number(m[1]), error: m[2] || error};
+  const status = /not found|no encontrad/i.test(error) ? 404
+    : /unauthorized|no autorizado/i.test(error) ? 401
+    : /forbidden|denegado/i.test(error) ? 403
+    : /conflict/i.test(error) ? 409
+    : /too many/i.test(error) ? 429 : 400;
+  return {status, error};
+}
+
 function __ae_httpResponse(route, result) {
   if (route.returnsResult && result?._tag === "Err") {
-    const error = String(result.error || "Request failed");
-    const status = /not found|no encontrad/i.test(error) ? 404
-      : /unauthorized|no autorizado/i.test(error) ? 401
-      : /forbidden|denegado/i.test(error) ? 403 : 400;
-    return {status, payload: {error}};
+    const parsed = __ae_errStatusFromMsg(String(result.error || "Request failed"));
+    return {status: parsed.status, payload: {error: parsed.error}};
   }
   if (route.returnsOption && result?._tag === "None") {
     return {status: 404, payload: {error: "Not found"}};
@@ -79,11 +87,8 @@ function __ae_json_list(arr, itemFn) {
 
 function __ae_httpResponseJson(route, result) {
   if (route.returnsResult && result?._tag === "Err") {
-    const error = String(result.error || "Request failed");
-    const status = /not found|no encontrad/i.test(error) ? 404
-      : /unauthorized|no autorizado/i.test(error) ? 401
-      : /forbidden|denegado/i.test(error) ? 403 : 400;
-    return {status, json: '{"error":' + JSON.stringify(error) + '}'};
+    const parsed = __ae_errStatusFromMsg(String(result.error || "Request failed"));
+    return {status: parsed.status, json: '{"error":' + JSON.stringify(parsed.error) + '}'};
   }
   if (route.returnsOption && result?._tag === "None") {
     return {status: 404, json: '{"error":"Not found"}'};

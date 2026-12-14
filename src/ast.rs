@@ -230,6 +230,8 @@ pub struct ModelField {
 pub struct ServiceDecl {
     pub name: String,
     pub name_span: Span,
+    /// Optional reusable middlewares attached via `@use(fn_a, fn_b)` on this service.
+    pub middlewares: Vec<(String, Span)>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -324,6 +326,24 @@ pub struct ScheduleAttr {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpHookKind {
+    /// `@before` or `@before "/api/*"` — global or prefix-matched pre-request filter.
+    Before(Option<String>),
+    /// `@after` or `@after "/api/*"` — global or prefix-matched post-response hook.
+    After(Option<String>),
+    /// `@middleware` — named reusable guard attached via `@use(name)`.
+    Middleware,
+    /// `@on_error` — global error interceptor / response formatter.
+    OnError,
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpHookAttr {
+    pub kind: HttpHookKind,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub type_params: Vec<TypeParam>,
@@ -341,6 +361,10 @@ pub struct FnDecl {
     pub extern_from: Option<ExternSource>,
     /// Optional declarative HTTP/REST/Webhook endpoint (`@get "/api/..."`, `@post "/webhooks/..."`, etc.).
     pub http_route: Option<HttpRouteAttr>,
+    /// Optional HTTP request/response/error pipeline hook (`@before`, `@after`, `@middleware`, `@on_error`).
+    pub http_hook: Option<HttpHookAttr>,
+    /// Optional reusable middlewares attached via `@use(fn_a, fn_b)` on a service method.
+    pub middlewares: Vec<(String, Span)>,
     /// Optional declarative background schedule (`@every 60` or `@cron "*/5 * * * *"`).
     pub schedule: Option<ScheduleAttr>,
     /// Optional per-IP rate limit in requests per minute (`@rate_limit 60`).

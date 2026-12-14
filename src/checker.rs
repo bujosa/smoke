@@ -1003,6 +1003,7 @@ impl<'a> Checker<'a> {
 
         // The compact page owns the same route namespace as explicit views.
         let mut routes = HashSet::new();
+        let mut seen_on_error: Option<Span> = None;
         // Pass 2: Validate every item
         for item in &program.items {
             match item {
@@ -1025,7 +1026,12 @@ impl<'a> Checker<'a> {
                     }
                     self.check_route(r);
                 }
-                Item::Fn(f) => self.check_fn(f, ContextKind::SharedFn, None, &HashSet::new()),
+                Item::Fn(f) => {
+                    self.check_fn(f, ContextKind::SharedFn, None, &HashSet::new());
+                    if let Some(hook) = &f.http_hook {
+                        self.check_http_hook(f, hook, &mut seen_on_error);
+                    }
+                }
                 Item::Const(c) => {
                     if let Some(t) = &c.ty {
                         self.check_type(t);
@@ -1615,9 +1621,239 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_http_hook(
+        &mut self,
+        f: &FnDecl,
+        hook: &HttpHookAttr,
+        seen_on_error: &mut Option<Span>,
+    ) {
+        if !f.type_params.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0144",
+                    "http",
+                    format!("HTTP hook '{}' cannot declare generic type parameters", f.name),
+                    hook.span,
+                )
+                .with_hint("Use concrete parameter and return types on @before, @after, @middleware, and @on_error functions."),
+            );
+        }
+        if f.uses.iter().any(|u| {
+            matches!(
+                effect_realm(&u.name),
+                EffectRealm::ClientOnly | EffectRealm::MobileOnly
+            )
+        }) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0301",
+                    "boundary",
+                    format!(
+                        "Server HTTP hook '{}' cannot use client-only effects",
+                        f.name
+                    ),
+                    hook.span,
+                )
+                .with_hint(
+                    "Remove client/mobile effects like 'ui' or 'device.*' from server middleware.",
+                ),
+            );
+        }
+        match &hook.kind {
+            HttpHookKind::Before(pat) => {
+                if let Some(p) = pat {
+                    if !p.starts_with('/') {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0144",
+                                "http",
+                                format!("@before path pattern '{}' must start with '/'", p),
+                                hook.span,
+                            )
+                            .with_hint("Example: @before \"/api/*\""),
+                        );
+                    }
+                }
+                if !f.params.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0144",
+                            "http",
+                            format!("@before hook '{}' takes no parameters (found {})", f.name, f.params.len()),
+                            hook.span,
+                        )
+                        .with_hint("Inspect request metadata via http.header(...), http.path(), http.method(), or http.ip()."),
+                    );
+                }
+                if let Some(ret) = &f.return_type {
+                    if ret.name != "Result" && ret.name != "Void" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0144",
+                                "http",
+                                format!("@before hook '{}' must return Result<Bool, String> or Void, got '{}'", f.name, ret.name),
+                                ret.span,
+                            )
+                            .with_hint("Return ok(true) to continue or err(\"401: Unauthorized\") to stop the request."),
+                        );
+                    }
+                }
+            }
+            HttpHookKind::Middleware => {
+                if !f.params.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0144",
+                            "http",
+                            format!("@middleware '{}' takes no parameters (found {})", f.name, f.params.len()),
+                            hook.span,
+                        )
+                        .with_hint("Read request headers or context via http.header(...) and http.ctx(...)."),
+                    );
+                }
+                if let Some(ret) = &f.return_type {
+                    if ret.name != "Result" && ret.name != "Void" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0144",
+                                "http",
+                                format!("@middleware '{}' must return Result<Bool, String> or Void, got '{}'", f.name, ret.name),
+                                ret.span,
+                            )
+                            .with_hint("Return ok(true) to continue or err(\"403: Forbidden\") to reject the request."),
+                        );
+                    }
+                }
+            }
+            HttpHookKind::After(pat) => {
+                if let Some(p) = pat {
+                    if !p.starts_with('/') {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0144",
+                                "http",
+                                format!("@after path pattern '{}' must start with '/'", p),
+                                hook.span,
+                            )
+                            .with_hint("Example: @after \"/api/*\""),
+                        );
+                    }
+                }
+                let ok_params =
+                    f.params.is_empty() || (f.params.len() == 1 && f.params[0].ty.name == "Int");
+                if !ok_params {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0144",
+                            "http",
+                            format!("@after hook '{}' accepts either no parameters or a single (status: Int)", f.name),
+                            hook.span,
+                        )
+                        .with_hint("Example: @after \"/api/*\" fn audit(status: Int) { ... }"),
+                    );
+                }
+            }
+            HttpHookKind::OnError => {
+                if seen_on_error.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0144",
+                            "http",
+                            "Duplicate @on_error global error handler",
+                            hook.span,
+                        )
+                        .with_hint("Declare a single @on_error function per project."),
+                    );
+                } else {
+                    *seen_on_error = Some(hook.span);
+                }
+                let ok_sig = (f.params.len() == 2
+                    && f.params[0].ty.name == "Int"
+                    && f.params[1].ty.name == "String")
+                    || (f.params.len() == 3
+                        && f.params[0].ty.name == "Int"
+                        && f.params[1].ty.name == "String"
+                        && f.params[2].ty.name == "String");
+                if !ok_sig {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0144",
+                            "http",
+                            format!(
+                                "@on_error handler '{}' must accept (status: Int, message: String) or (status: Int, message: String, path: String)",
+                                f.name
+                            ),
+                            hook.span,
+                        )
+                        .with_hint("Example: @on_error fn handle_error(status: Int, message: String, path: String) -> ApiError { ... }"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_use_middlewares(&mut self, middlewares: &[(String, Span)], target_label: &str) {
+        let mut mw_names: Vec<String> = self
+            .functions
+            .values()
+            .filter(|f| matches!(&f.http_hook, Some(h) if h.kind == HttpHookKind::Middleware))
+            .map(|f| f.name.clone())
+            .collect();
+        mw_names.sort();
+        for (mw_name, mw_span) in middlewares {
+            match self.functions.get(mw_name) {
+                Some(f) => {
+                    if !matches!(&f.http_hook, Some(h) if h.kind == HttpHookKind::Middleware) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0144",
+                                "http",
+                                format!(
+                                    "'{}' used in @use(...) on {} is not marked with @middleware",
+                                    mw_name, target_label
+                                ),
+                                *mw_span,
+                            )
+                            .with_hint(format!(
+                                "Add '@middleware' above 'fn {}()' so it can be attached with @use.",
+                                mw_name
+                            )),
+                        );
+                    }
+                }
+                None => {
+                    let mut diag = Diagnostic::error(
+                        "E0144",
+                        "http",
+                        format!(
+                            "Unknown middleware '{}' in @use(...) on {}",
+                            mw_name, target_label
+                        ),
+                        *mw_span,
+                    );
+                    if let Some(best) = closest_match(mw_name, &mw_names) {
+                        diag = diag.with_hint(format!("Did you mean '{}'?", best));
+                    } else {
+                        diag = diag.with_hint(
+                            "Declare a top-level '@middleware fn name() -> Result<Bool, String> { ... }' function.",
+                        );
+                    }
+                    self.diagnostics.push(diag);
+                }
+            }
+        }
+    }
+
     fn check_service(&mut self, service: &ServiceDecl) {
+        self.check_use_middlewares(&service.middlewares, &format!("service '{}'", service.name));
         let mut seen = HashSet::new();
         for method in &service.methods {
+            if !method.middlewares.is_empty() {
+                self.check_use_middlewares(
+                    &method.middlewares,
+                    &format!("'{}.{}'", service.name, method.name),
+                );
+            }
             if !seen.insert(method.name.clone()) {
                 self.diagnostics.push(Diagnostic::error(
                     "E0100",
@@ -2810,10 +3046,12 @@ impl<'a> Checker<'a> {
         let prev_realm = self.client_realm;
         if ctx == ContextKind::SharedFn {
             // Shared fns without server-only effects are also emitted into client bundles.
-            self.client_realm = !f
-                .uses
-                .iter()
-                .any(|e| effect_realm(&e.name) == EffectRealm::ServerOnly);
+            // HTTP hooks (@before/@after/@middleware/@on_error) are strictly server-only.
+            self.client_realm = f.http_hook.is_none()
+                && !f
+                    .uses
+                    .iter()
+                    .any(|e| effect_realm(&e.name) == EffectRealm::ServerOnly);
         }
         for eff in &f.uses {
             self.check_known_effect(eff);
@@ -4755,7 +4993,7 @@ impl<'a> Checker<'a> {
                                     format!("Server-only 'http.{}' cannot be used inside a client view", field),
                                     call_span,
                                 )
-                                .with_hint("Use 'http.header/method/path/ip' inside a 'service' HTTP route or webhook handler."),
+                                .with_hint("Use 'http.*' inside a 'service', '@middleware', '@before', '@after', or '@on_error' handler."),
                             );
                             return;
                         }
@@ -4765,6 +5003,10 @@ impl<'a> Checker<'a> {
                             "method",
                             "path",
                             "ip",
+                            "ctx",
+                            "set_ctx",
+                            "set_response_header",
+                            "set_cookie",
                             "set_header",
                             "clear",
                         ];
@@ -4773,7 +5015,12 @@ impl<'a> Checker<'a> {
                                 "http",
                                 field,
                                 valid_http,
-                                &[("get_header", "header"), ("headers", "header")],
+                                &[
+                                    ("get_header", "header"),
+                                    ("headers", "header"),
+                                    ("get_ctx", "ctx"),
+                                    ("response_header", "set_response_header"),
+                                ],
                                 callee,
                             );
                             return;

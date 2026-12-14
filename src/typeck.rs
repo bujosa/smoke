@@ -2267,9 +2267,13 @@ impl TypeChecker {
                             self.infer_expr(&a.value, env);
                         }
                         return match field.as_str() {
-                            "header" | "cookie" => Ty::Option(Box::new(Ty::Str)),
+                            "header" | "cookie" | "ctx" => Ty::Option(Box::new(Ty::Str)),
                             "method" | "path" | "ip" => Ty::Str,
-                            "set_header" | "clear" => Ty::Void,
+                            "set_ctx"
+                            | "set_response_header"
+                            | "set_cookie"
+                            | "set_header"
+                            | "clear" => Ty::Void,
                             _ => Ty::Unknown,
                         };
                     }

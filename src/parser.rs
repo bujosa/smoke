@@ -43,6 +43,8 @@ pub(crate) fn script_main(stmts: Vec<Stmt>, start: Span, span: Span) -> FnDecl {
         body: Block { stmts, span },
         extern_from: None,
         http_route: None,
+        http_hook: None,
+        middlewares: Vec::new(),
         schedule: None,
         rate_limit_rpm: None,
         cache_ttl_secs: None,
@@ -277,11 +279,33 @@ impl Parser {
                         items.push(Item::Import(imp));
                     }
                 }
-                TokenKind::Model | TokenKind::At => {
+                TokenKind::Model => {
                     if let Some(m) = self.parse_model() {
                         items.push(Item::Model(m));
                     }
                 }
+                TokenKind::At => match &self.peek_nth(1).kind {
+                    TokenKind::Ident(attr)
+                        if matches!(
+                            attr.as_str(),
+                            "before" | "after" | "middleware" | "on_error"
+                        ) =>
+                    {
+                        if let Some(f) = self.parse_hook_fn() {
+                            items.push(Item::Fn(Box::new(f)));
+                        }
+                    }
+                    TokenKind::Ident(attr) if attr == "use" => {
+                        if let Some(s) = self.parse_service() {
+                            items.push(Item::Service(s));
+                        }
+                    }
+                    _ => {
+                        if let Some(m) = self.parse_model() {
+                            items.push(Item::Model(m));
+                        }
+                    }
+                },
                 TokenKind::Enum => {
                     if let Some(e) = self.parse_enum() {
                         items.push(Item::Enum(e));
@@ -614,6 +638,8 @@ impl Parser {
                 out_rel,
             }),
             http_route: None,
+            http_hook: None,
+            middlewares: Vec::new(),
             schedule: None,
             rate_limit_rpm: None,
             cache_ttl_secs: None,
@@ -1133,8 +1159,186 @@ impl Parser {
         })
     }
 
+    fn parse_use_attr_list(&mut self, out: &mut Vec<(String, Span)>) {
+        if self
+            .expect(&TokenKind::LParen, "'(' after '@use'")
+            .is_none()
+        {
+            return;
+        }
+        let mut parsed_any = false;
+        while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
+            let Some((first, first_sp)) = self.expect_ident("middleware function name") else {
+                break;
+            };
+            let mut full = first;
+            let mut sp = first_sp;
+            if self.eat(&TokenKind::Dot).is_some() {
+                if let Some((member, msp)) = self.expect_ident("middleware name after '.'") {
+                    full = format!("{full}.{member}");
+                    sp = sp.merge(msp);
+                }
+            }
+            out.push((full, sp));
+            parsed_any = true;
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        if !parsed_any {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0022",
+                    "syntax",
+                    "Expected at least one middleware name inside '@use(...)'",
+                    self.peek().span,
+                )
+                .with_hint("Write: @use(require_api_key)"),
+            );
+        }
+        let _ = self.expect(&TokenKind::RParen, "')'");
+    }
+
+    fn parse_hook_fn(&mut self) -> Option<FnDecl> {
+        let mut hook: Option<HttpHookAttr> = None;
+        let mut deco_start: Option<Span> = None;
+
+        while let Some(at_tok) = self.eat(&TokenKind::At) {
+            if deco_start.is_none() {
+                deco_start = Some(at_tok.span);
+            }
+            let Some((attr, attr_span)) = self
+                .expect_ident("hook attribute ('before', 'after', 'middleware', or 'on_error')")
+            else {
+                break;
+            };
+            let mut end_sp = attr_span;
+            let parsed_kind = match attr.as_str() {
+                "before" | "after" => {
+                    let pattern = if !self.peek().newline_before {
+                        if self.eat(&TokenKind::LParen).is_some() {
+                            let pat = match self.peek_kind().clone() {
+                                TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                                    end_sp = self.advance().span;
+                                    Some(s)
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E0022",
+                                            "syntax",
+                                            format!("Expected path string inside '@{attr}(...)'"),
+                                            self.peek().span,
+                                        )
+                                        .with_hint(format!("Write: @{attr} \"/api/*\"")),
+                                    );
+                                    None
+                                }
+                            };
+                            if let Some(rp) = self.expect(&TokenKind::RParen, "')'") {
+                                end_sp = rp.span;
+                            }
+                            pat
+                        } else {
+                            match self.peek_kind().clone() {
+                                TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                                    end_sp = self.advance().span;
+                                    Some(s)
+                                }
+                                _ => None,
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if attr == "before" {
+                        Some(HttpHookKind::Before(pattern))
+                    } else {
+                        Some(HttpHookKind::After(pattern))
+                    }
+                }
+                "middleware" => Some(HttpHookKind::Middleware),
+                "on_error" => Some(HttpHookKind::OnError),
+                other => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            "syntax",
+                            format!("Unknown function attribute '@{other}'"),
+                            at_tok.span.merge(attr_span),
+                        )
+                        .with_hint("Supported top-level function attributes: @before, @after, @middleware, @on_error."),
+                    );
+                    None
+                }
+            };
+            if let Some(kind) = parsed_kind {
+                let sp = at_tok.span.merge(end_sp);
+                if hook.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            "syntax",
+                            "Only one HTTP hook attribute (@before, @after, @middleware, @on_error) is allowed per function",
+                            sp,
+                        ),
+                    );
+                } else {
+                    hook = Some(HttpHookAttr { kind, span: sp });
+                }
+            }
+        }
+
+        if !self.check(&TokenKind::Fn) {
+            let tok = self.peek().clone();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0013",
+                    "syntax",
+                    format!(
+                        "Expected 'fn' after HTTP hook attribute, found {}",
+                        tok.kind.describe()
+                    ),
+                    tok.span,
+                )
+                .with_hint("Attach @before, @after, @middleware, or @on_error directly above a top-level 'fn'."),
+            );
+            return None;
+        }
+        let mut f = self.parse_fn(true)?;
+        if let Some(ds) = deco_start {
+            f.span = ds.merge(f.span);
+        }
+        f.http_hook = hook;
+        Some(f)
+    }
+
     fn parse_service(&mut self) -> Option<ServiceDecl> {
-        let start = self.expect(&TokenKind::Service, "'service'")?.span;
+        let mut service_middlewares: Vec<(String, Span)> = Vec::new();
+        let mut deco_start: Option<Span> = None;
+        while let Some(at_tok) = self.eat(&TokenKind::At) {
+            if deco_start.is_none() {
+                deco_start = Some(at_tok.span);
+            }
+            let Some((attr, attr_span)) = self.expect_ident("service attribute ('use')") else {
+                break;
+            };
+            if attr == "use" {
+                self.parse_use_attr_list(&mut service_middlewares);
+            } else {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0022",
+                        "syntax",
+                        format!("Unknown service attribute '@{attr}'"),
+                        at_tok.span.merge(attr_span),
+                    )
+                    .with_hint("Use '@use(middleware_fn)' above a service declaration."),
+                );
+            }
+        }
+        let svc_kw = self.expect(&TokenKind::Service, "'service'")?.span;
+        let start = deco_start.unwrap_or(svc_kw);
         let (name, name_span) = self.expect_ident("service name")?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
@@ -1145,6 +1349,7 @@ impl Parser {
             let mut cache_ttl_secs: Option<(i64, Span)> = None;
             let mut worker_topic: Option<(String, Span)> = None;
             let mut worker_retries: Option<(i64, Span)> = None;
+            let mut method_middlewares: Vec<(String, Span)> = Vec::new();
             let mut attr_start: Option<Span> = None;
 
             while let Some(at_tok) = self.eat(&TokenKind::At) {
@@ -1428,6 +1633,9 @@ impl Parser {
                             worker_retries = Some((val, span));
                         }
                     }
+                    "use" => {
+                        self.parse_use_attr_list(&mut method_middlewares);
+                    }
                     other => {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -1436,7 +1644,7 @@ impl Parser {
                                 format!("Unknown service method attribute '@{}'", other),
                                 at_tok.span.merge(attr_span),
                             )
-                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @every, @cron, @rate_limit, @cache, @worker, @retries."),
+                            .with_hint("Supported service attributes: @get, @post, @put, @patch, @delete, @use, @every, @cron, @rate_limit, @cache, @worker, @retries."),
                         );
                     }
                 }
@@ -1448,6 +1656,7 @@ impl Parser {
                         m.span = a_sp.merge(m.span);
                     }
                     m.http_route = http_route;
+                    m.middlewares = method_middlewares;
                     m.schedule = schedule;
                     m.rate_limit_rpm = rate_limit_rpm;
                     m.cache_ttl_secs = cache_ttl_secs;
@@ -1473,6 +1682,7 @@ impl Parser {
         Some(ServiceDecl {
             name,
             name_span,
+            middlewares: service_middlewares,
             methods,
             span: start.merge(end),
         })
@@ -1723,6 +1933,8 @@ impl Parser {
             body,
             extern_from: None,
             http_route: None,
+            http_hook: None,
+            middlewares: Vec::new(),
             schedule: None,
             rate_limit_rpm: None,
             cache_ttl_secs: None,

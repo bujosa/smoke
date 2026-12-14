@@ -206,8 +206,9 @@ function __ae_fs_reset() { __aeMemFs.clear(); }
 macro_rules! server_http_ctx_js {
     () => {
         r#"
-// ---- http: per-request server metadata (headers, method, path, ip) ----
+// ---- http: per-request server metadata, context & response headers ----
 const __aeTestHttpHeaders = new Map();
+const __aeTestHttpCtx = new Map();
 const http = {
   header(name) {
     const k = String(name || "").toLowerCase();
@@ -246,14 +247,47 @@ const http = {
     const store = __aeAuthStore.getStore();
     return (store && store.req && store.req.ip) || "";
   },
+  ctx(key) {
+    const k = String(key || "");
+    const store = __aeAuthStore.getStore();
+    if (store && store.req && store.req.ctx && store.req.ctx.has(k)) return some(store.req.ctx.get(k));
+    if (__aeTestHttpCtx.has(k)) return some(__aeTestHttpCtx.get(k));
+    return None;
+  },
+  set_ctx(key, val) {
+    const k = String(key || "");
+    const v = String(val ?? "");
+    const store = __aeAuthStore.getStore();
+    if (store && store.req) {
+      if (!store.req.ctx) store.req.ctx = new Map();
+      store.req.ctx.set(k, v);
+    } else {
+      __aeTestHttpCtx.set(k, v);
+    }
+  },
+  set_response_header(name, val) {
+    const store = __aeAuthStore.getStore();
+    if (store && store.req) {
+      if (!store.req.resHeaders) store.req.resHeaders = Object.create(null);
+      store.req.resHeaders[String(name)] = String(val ?? "");
+    }
+  },
+  set_cookie(name, val) {
+    const store = __aeAuthStore.getStore();
+    if (store && store.req) {
+      if (!store.req.setCookies) store.req.setCookies = [];
+      store.req.setCookies.push(`${String(name)}=${encodeURIComponent(String(val ?? ""))}; Path=/; HttpOnly; SameSite=Lax`);
+    }
+  },
   set_header(name, val) {
     __aeTestHttpHeaders.set(String(name || "").toLowerCase(), String(val ?? ""));
   },
   clear() {
     __aeTestHttpHeaders.clear();
+    __aeTestHttpCtx.clear();
   },
 };
-function __ae_http_reset() { __aeTestHttpHeaders.clear(); }
+function __ae_http_reset() { __aeTestHttpHeaders.clear(); __aeTestHttpCtx.clear(); }
 "#
     };
 }
@@ -1637,6 +1671,138 @@ fn program_uses_cron(program: &Program) -> bool {
     })
 }
 
+pub(crate) fn program_has_http_hooks(program: &Program) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => f.http_hook.is_some(),
+        Item::Service(s) => {
+            !s.middlewares.is_empty() || s.methods.iter().any(|m| !m.middlewares.is_empty())
+        }
+        _ => false,
+    })
+}
+
+pub(crate) fn emit_http_hooks_js(program: &Program) -> String {
+    if !program_has_http_hooks(program) {
+        return String::new();
+    }
+    let mut before_entries = Vec::new();
+    let mut after_entries = Vec::new();
+    let mut on_error: Option<(&str, usize)> = None;
+
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            if let Some(hook) = &f.http_hook {
+                match &hook.kind {
+                    HttpHookKind::Before(pat) => {
+                        let p = pat
+                            .as_deref()
+                            .map(escape_str)
+                            .unwrap_or_else(|| "null".to_string());
+                        before_entries.push(format!("{{ pattern: {p}, fn: {} }}", f.name));
+                    }
+                    HttpHookKind::After(pat) => {
+                        let p = pat
+                            .as_deref()
+                            .map(escape_str)
+                            .unwrap_or_else(|| "null".to_string());
+                        let takes_status = !f.params.is_empty();
+                        after_entries.push(format!(
+                            "{{ pattern: {p}, fn: {}, takesStatus: {takes_status} }}",
+                            f.name
+                        ));
+                    }
+                    HttpHookKind::OnError => {
+                        on_error = Some((f.name.as_str(), f.params.len()));
+                    }
+                    HttpHookKind::Middleware => {}
+                }
+            }
+        }
+    }
+
+    let mut use_entries = Vec::new();
+    for item in &program.items {
+        if let Item::Service(s) = item {
+            for m in &s.methods {
+                let mut chain: Vec<&str> = s.middlewares.iter().map(|(n, _)| n.as_str()).collect();
+                for (n, _) in &m.middlewares {
+                    chain.push(n.as_str());
+                }
+                if !chain.is_empty() {
+                    use_entries.push(format!(
+                        "  {}: [{}]",
+                        escape_str(&format!("{}.{}", s.name, m.name)),
+                        chain.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+
+    let (oe_fn, oe_arity) = match on_error {
+        Some((name, arity)) => (name, arity),
+        None => ("null", 0),
+    };
+
+    format!(
+        r#"
+const __aetherBeforeHooks = [{before}];
+const __aetherAfterHooks = [{after}];
+const __aetherUseMap = {{
+{uses}
+}};
+const __aetherOnError = {oe_fn};
+const __aetherOnErrorArity = {oe_arity};
+
+function __ae_hookMatches(pat, p) {{
+  if (!pat || pat === "*" || pat === "/*") return true;
+  if (pat.endsWith("/*")) {{
+    const pre = pat.slice(0, -2);
+    return p === pre || p.startsWith(pre + "/");
+  }}
+  return p === pat;
+}}
+function __ae_parseHookErr(raw) {{
+  const parsed = __ae_errStatusFromMsg(String(raw || "Request rejected"));
+  return {{ status: parsed.status, message: parsed.error }};
+}}
+async function __ae_runBeforeHooks(pathname, svcKey) {{
+  for (const h of __aetherBeforeHooks) {{
+    if (!__ae_hookMatches(h.pattern, pathname)) continue;
+    const r = await h.fn();
+    if (r && typeof r === "object" && r._tag === "Err") return __ae_parseHookErr(r.error);
+  }}
+  const scoped = svcKey && Object.prototype.hasOwnProperty.call(__aetherUseMap, svcKey) ? __aetherUseMap[svcKey] : null;
+  if (scoped) {{
+    for (const mw of scoped) {{
+      const r = await mw();
+      if (r && typeof r === "object" && r._tag === "Err") return __ae_parseHookErr(r.error);
+    }}
+  }}
+  return null;
+}}
+async function __ae_runAfterHooks(pathname, status) {{
+  for (const h of __aetherAfterHooks) {{
+    if (!__ae_hookMatches(h.pattern, pathname)) continue;
+    if (h.takesStatus) await h.fn(status);
+    else await h.fn();
+  }}
+}}
+async function __ae_applyOnError(status, message, pathname) {{
+  if (!__aetherOnError) return {{ error: message }};
+  return __aetherOnErrorArity >= 3
+    ? await __aetherOnError(status, message, pathname)
+    : await __aetherOnError(status, message);
+}}
+"#,
+        before = before_entries.join(", "),
+        after = after_entries.join(", "),
+        uses = use_entries.join(",\n"),
+        oe_fn = oe_fn,
+        oe_arity = oe_arity,
+    )
+}
+
 /// SQLite storage class for a model field.
 fn field_storage(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> (&'static str, bool) {
     fn scalar(ty: &TypeExpr, ctx: &EmitCtx, program: &Program) -> &'static str {
@@ -2311,6 +2477,7 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
     let uses_fs = program_uses_ident(program, "fs");
     let uses_http_ctx = program_uses_ident(program, "http");
     let uses_env = program_uses_ident(program, "env");
+    let has_hooks = program_has_http_hooks(program);
 
     let mut body = String::new();
     if needs_tasks {
@@ -2379,6 +2546,7 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
     body.push_str(&emit_rpc_decoders_js(program, &ctx));
     body.push_str(HTTP_RUNTIME_JS);
     body.push_str(&emit_http_and_jobs_js(program, &ctx));
+    body.push_str(&emit_http_hooks_js(program));
 
     body.push_str(&format!(
         "const __aetherServices = {{ {} }};\n",
@@ -2393,8 +2561,13 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver) -> 
         ));
     }
 
-    let needs_req_store = uses_auth_api || uses_http_ctx;
+    let needs_req_store = uses_auth_api || uses_http_ctx || has_hooks;
+    let use_hook_pipeline = has_hooks || uses_http_ctx;
     body.push_str(&format!("const __aeNeedsReqStore = {needs_req_store};\n"));
+    body.push_str(&format!("const __aeHasHooks = {has_hooks};\n"));
+    body.push_str(&format!(
+        "const __aeUseHookPipeline = {use_hook_pipeline};\n"
+    ));
     body.push_str(&format!("const __aeCompilerName = \"{brand}\";\n"));
     let out = &mut body;
     out.push_str(
@@ -3022,6 +3195,13 @@ function __ae_reqCtx(req, pathname) {
   const ip = fwd || (req.socket && req.socket.remoteAddress) || "127.0.0.1";
   return { headers: req.headers || {}, method: req.method || "GET", path: pathname || "/", ip };
 }
+function __ae_mergeReqHeaders(reqCtx, extraHdrs) {
+  if (!reqCtx || (!reqCtx.resHeaders && (!reqCtx.setCookies || reqCtx.setCookies.length === 0))) return extraHdrs;
+  const merged = extraHdrs ? Object.assign({}, extraHdrs) : {};
+  if (reqCtx.resHeaders) Object.assign(merged, reqCtx.resHeaders);
+  if (reqCtx.setCookies && reqCtx.setCookies.length > 0) merged["Set-Cookie"] = reqCtx.setCookies;
+  return merged;
+}
 
 const __aeHandleHttp = async (req, res) => {
   if (__aeCloudSync.ready) { try { await __aeCloudSync.ready; } catch (_) {} }
@@ -3419,33 +3599,52 @@ const __aeHandleHttp = async (req, res) => {
       }
       const genBefore = __aeDbWriteGen;
       __aeMetrics.rpcCalls += 1;
-      const result = __aeNeedsReqStore
-        ? await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[methodName](...args))
-        : await svc[methodName](...args);
-      const payload = { result: typeof __ae_redactRpc === "function" ? __ae_redactRpc(result) : result };
-      if (cacheKey) {
-        __aeMetrics.cacheMisses += 1;
-        __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);
-        if (!extraHdrs) extraHdrs = {};
-        extraHdrs["X-Aether-Cache"] = "MISS";
+      const runRpc = async () => {
+        if (__aeHasHooks) {
+          const blocked = await __ae_runBeforeHooks(pathname, rpcKey);
+          if (blocked) {
+            const errPayload = await __ae_applyOnError(blocked.status, blocked.message, pathname);
+            await __ae_runAfterHooks(pathname, blocked.status);
+            sendJson(res, blocked.status, errPayload, __ae_mergeReqHeaders(reqCtx, extraHdrs));
+            return;
+          }
+        }
+        const result = await svc[methodName](...args);
+        const payload = { result: typeof __ae_redactRpc === "function" ? __ae_redactRpc(result) : result };
+        if (cacheKey) {
+          __aeMetrics.cacheMisses += 1;
+          __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);
+          if (!extraHdrs) extraHdrs = {};
+          extraHdrs["X-Aether-Cache"] = "MISS";
+        }
+        if (__aeHasHooks) await __ae_runAfterHooks(pathname, 200);
+        sendJson(res, 200, payload, __ae_mergeReqHeaders(reqCtx, extraHdrs));
+      };
+      if (__aeNeedsReqStore) {
+        await __aeAuthStore.run({ user: reqUser, req: reqCtx }, runRpc);
+      } else {
+        await runRpc();
       }
-      sendJson(res, 200, payload, extraHdrs);
     } catch (e) {
-      if (e && e.statusCode === 413) {
-        sendJson(res, 413, { error: "Request payload exceeds 1 MiB limit" });
-        return;
+      let errStatus = 500;
+      let errMsg = "Internal RPC error";
+      if (e && e.statusCode === 413) { errStatus = 413; errMsg = "Request payload exceeds 1 MiB limit"; }
+      else if (e && (e.statusCode === 401 || e.statusCode === 403)) { errStatus = e.statusCode; errMsg = e.message || "Unauthorized"; }
+      else {
+        const failure = __ae_dataFailure(e);
+        if (failure) { errStatus = failure.status; errMsg = failure.message; }
+        else console.error("[aether] RPC error:", e);
       }
-      if (e && (e.statusCode === 401 || e.statusCode === 403)) {
-        sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
-        return;
+      if (__aeHasHooks) {
+        const errCtx = __ae_reqCtx(req, pathname);
+        await __aeAuthStore.run({ user: reqUser, req: errCtx }, async () => {
+          const errPayload = await __ae_applyOnError(errStatus, errMsg, pathname);
+          await __ae_runAfterHooks(pathname, errStatus);
+          sendJson(res, errStatus, errPayload, __ae_mergeReqHeaders(errCtx, null));
+        });
+      } else {
+        sendJson(res, errStatus, { error: errMsg });
       }
-      const failure = __ae_dataFailure(e);
-      if (failure) {
-        sendJson(res, failure.status, { error: failure.message });
-        return;
-      }
-      console.error("[aether] RPC error:", e);
-      sendJson(res, 500, { error: "Internal RPC error" });
     }
     return;
   }
@@ -3457,32 +3656,44 @@ const __aeHandleHttp = async (req, res) => {
     if (matched.route) {
       const r = matched.route;
       const reqUser = (__aeNeedsReqStore || r.auth) ? extractBearerUser(req) : null;
+      const reqCtx = (r.rateLimit > 0 || __aeNeedsReqStore) ? __ae_reqCtx(req, pathname) : null;
+      const sendRestErr = async (status, message, hdrs = null) => {
+        if (__aeHasHooks) {
+          const ctxObj = reqCtx || __ae_reqCtx(req, pathname);
+          await __aeAuthStore.run({ user: reqUser, req: ctxObj }, async () => {
+            const payload = await __ae_applyOnError(status, message, pathname);
+            await __ae_runAfterHooks(pathname, status);
+            sendJson(res, status, payload, __ae_mergeReqHeaders(ctxObj, hdrs));
+          });
+        } else {
+          sendJson(res, status, { error: message }, __ae_mergeReqHeaders(reqCtx, hdrs));
+        }
+      };
       if (r.auth === "user" || r.auth === "admin") {
         if (!reqUser) {
-          sendJson(res, 401, { error: "Unauthorized: missing or invalid token" });
+          await sendRestErr(401, "Unauthorized: missing or invalid token");
           return;
         }
         if (r.auth === "admin" && reqUser.role !== "admin") {
-          sendJson(res, 403, { error: "Forbidden: admin role required" });
+          await sendRestErr(403, "Forbidden: admin role required");
           return;
         }
       }
       try {
-        const reqCtx = (r.rateLimit > 0 || __aeNeedsReqStore) ? __ae_reqCtx(req, pathname) : null;
         let extraHdrs = null;
         if (r.rateLimit > 0) {
           const rl = __ae_checkRateLimit(`${reqCtx.ip}:http:${r.method}:${r.path}`, r.rateLimit);
           if (rl.headers) extraHdrs = Object.assign({}, rl.headers);
           if (!rl.ok) {
             __aeMetrics.rateLimited += 1;
-            sendJson(res, 429, { error: "Too Many Requests" }, extraHdrs);
+            await sendRestErr(429, "Too Many Requests", extraHdrs);
             return;
           }
         }
         const cacheKey = r.cacheTtl > 0 && r.method === "GET"
           ? `http:${pathname}${search}:${reqUser ? reqUser.id + ":" + reqUser.role : "anon"}`
           : null;
-        if (cacheKey) {
+        if (cacheKey && !__aeHasHooks) {
           const hit = __ae_cacheGet(cacheKey);
           if (hit) {
             __aeMetrics.cacheHits += 1;
@@ -3502,7 +3713,7 @@ const __aeHandleHttp = async (req, res) => {
             try {
               parsedJson = JSON.parse(rawBody);
             } catch (_) {
-              sendJson(res, 400, { error: "Invalid JSON body" });
+              await sendRestErr(400, "Invalid JSON body");
               return;
             }
           }
@@ -3511,39 +3722,76 @@ const __aeHandleHttp = async (req, res) => {
         try {
           args = r.extract(matched.params, r.usesQuery ? getUrl() : null, rawBody, parsedJson);
         } catch (e) {
-          sendJson(res, 400, { error: String((e && e.message) || e) });
+          await sendRestErr(400, String((e && e.message) || e));
           return;
         }
         const genBefore = __aeDbWriteGen;
         __aeMetrics.restCalls += 1;
         const svc = __aetherServices[r.service];
-        const result = __aeNeedsReqStore
-          ? await __aeAuthStore.run({ user: reqUser, req: reqCtx }, () => svc[r.fnName](...args))
-          : await svc[r.fnName](...args);
-        const {status: outStatus, json: outJson} = __ae_httpResponseJson(r, result);
-        if (cacheKey && outStatus === 200) {
-          __aeMetrics.cacheMisses += 1;
-          __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
-          if (!extraHdrs) extraHdrs = {};
-          extraHdrs["X-Aether-Cache"] = "MISS";
+        const routeKey = `${r.service}.${r.fnName}`;
+        const runRoute = async () => {
+          if (__aeHasHooks) {
+            const blocked = await __ae_runBeforeHooks(pathname, routeKey);
+            if (blocked) {
+              const errPayload = await __ae_applyOnError(blocked.status, blocked.message, pathname);
+              await __ae_runAfterHooks(pathname, blocked.status);
+              sendJson(res, blocked.status, errPayload, __ae_mergeReqHeaders(reqCtx, extraHdrs));
+              return;
+            }
+          }
+          if (cacheKey && __aeHasHooks) {
+            const hit = __ae_cacheGet(cacheKey);
+            if (hit) {
+              __aeMetrics.cacheHits += 1;
+              if (!extraHdrs) extraHdrs = {};
+              extraHdrs["X-Aether-Cache"] = "HIT";
+              await __ae_runAfterHooks(pathname, hit.status);
+              const hdrs = __ae_mergeReqHeaders(reqCtx, extraHdrs);
+              if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, hdrs);
+              else sendJson(res, hit.status, hit.payload, hdrs);
+              return;
+            }
+          }
+          const result = await svc[r.fnName](...args);
+          const {status: outStatus, json: outJson} = __ae_httpResponseJson(r, result);
+          if (outStatus >= 400 && __aeHasHooks && __aetherOnError) {
+            let msg = "Request failed";
+            try { const p = JSON.parse(outJson); if (p && typeof p.error === "string") msg = p.error; } catch (_) {}
+            const formatted = await __ae_applyOnError(outStatus, msg, pathname);
+            await __ae_runAfterHooks(pathname, outStatus);
+            sendJson(res, outStatus, formatted, __ae_mergeReqHeaders(reqCtx, extraHdrs));
+            return;
+          }
+          if (cacheKey && outStatus === 200) {
+            __aeMetrics.cacheMisses += 1;
+            __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
+            if (!extraHdrs) extraHdrs = {};
+            extraHdrs["X-Aether-Cache"] = "MISS";
+          }
+          if (__aeHasHooks) await __ae_runAfterHooks(pathname, outStatus);
+          sendRawJson(res, outStatus, outJson, __ae_mergeReqHeaders(reqCtx, extraHdrs));
+        };
+        if (__aeNeedsReqStore) {
+          await __aeAuthStore.run({ user: reqUser, req: reqCtx }, runRoute);
+        } else {
+          await runRoute();
         }
-        sendRawJson(res, outStatus, outJson, extraHdrs);
       } catch (e) {
         if (e && e.statusCode === 413) {
-          sendJson(res, 413, { error: "Request payload exceeds 1 MiB limit" });
+          await sendRestErr(413, "Request payload exceeds 1 MiB limit");
           return;
         }
         if (e && (e.statusCode === 401 || e.statusCode === 403)) {
-          sendJson(res, e.statusCode, { error: e.message || "Unauthorized" });
+          await sendRestErr(e.statusCode, e.message || "Unauthorized");
           return;
         }
         const failure = __ae_dataFailure(e);
         if (failure) {
-          sendJson(res, failure.status, { error: failure.message });
+          await sendRestErr(failure.status, failure.message);
           return;
         }
         console.error("[aether] HTTP route error:", e);
-        sendJson(res, 500, { error: "Internal server error" });
+        await sendRestErr(500, "Internal server error");
       }
       return;
     } else if (matched.allowedMethods.length > 0) {
@@ -3829,7 +4077,7 @@ if (__useBunNative) {
       }
       // Direct native Bun fast path for declarative HTTP routes (zero EventEmitter/Promise/closure overhead)
       const method = webReq.method;
-      if (pathname.charCodeAt(1) !== 95 && __aetherHttpRoutes.length > 0 && method !== "OPTIONS" && !__aeCloudSync.ready) {
+      if (!__aeUseHookPipeline && pathname.charCodeAt(1) !== 95 && __aetherHttpRoutes.length > 0 && method !== "OPTIONS" && !__aeCloudSync.ready) {
         const matched = __ae_matchRoute(__ae_httpTable, pathname, method);
         if (matched.route) {
           const r = matched.route;
@@ -3928,7 +4176,14 @@ if (__useBunNative) {
             writeHead(code, hdrs = {}) {
               status = code;
               this.statusCode = code;
-              for (const [k, v] of Object.entries(hdrs)) if (v !== undefined) outHeaders.set(k, String(v));
+              for (const [k, v] of Object.entries(hdrs)) {
+                if (v === undefined) continue;
+                if (Array.isArray(v)) {
+                  for (const item of v) outHeaders.append(k, String(item));
+                } else {
+                  outHeaders.set(k, String(v));
+                }
+              }
               this.headersSent = true;
               if (isStream() && !resolved) {
                 resolved = true;
@@ -4070,7 +4325,7 @@ if (__useBunNative) {
   server = __aeNodeHttp.createServer((req, res) => {
     // Synchronous zero-Promise fast path for GET/DELETE/HEAD REST routes
     const method = req.method || "GET";
-    if (!__aeCloudSync.ready && !__aeLogJson && __aetherHttpRoutes.length > 0 && (method === "GET" || method === "DELETE" || method === "HEAD")) {
+    if (!__aeUseHookPipeline && !__aeCloudSync.ready && !__aeLogJson && __aetherHttpRoutes.length > 0 && (method === "GET" || method === "DELETE" || method === "HEAD")) {
       const rawUrl = req.url || "/";
       if (rawUrl.charCodeAt(1) !== 95) {
         const qIdx = rawUrl.indexOf("?");

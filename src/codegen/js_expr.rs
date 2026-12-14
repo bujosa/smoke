@@ -1208,6 +1208,9 @@ pub fn program_uses_ident_in_exprs(
 ) -> bool {
     program.items.iter().any(|item| match item {
         Item::Fn(f) => {
+            if !include_services && f.http_hook.is_some() {
+                return false;
+            }
             block_uses_ident(&f.body, target)
                 || f.requires.iter().any(|e| expr_uses_ident(e, target))
                 || f.ensures.iter().any(|e| expr_uses_ident(e, target))
@@ -2370,10 +2373,22 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
         let mut seeds = HashSet::new();
         collect_model_refs(program, &mut seeds);
         for item in &program.items {
-            if let Item::Service(s) = item {
-                for m in &s.methods {
-                    collect_fn_refs(m, &mut seeds);
+            match item {
+                Item::Service(s) => {
+                    for (mw, _) in &s.middlewares {
+                        seeds.insert(mw.clone());
+                    }
+                    for m in &s.methods {
+                        for (mw, _) in &m.middlewares {
+                            seeds.insert(mw.clone());
+                        }
+                        collect_fn_refs(m, &mut seeds);
+                    }
                 }
+                Item::Fn(f) if f.http_hook.is_some() => {
+                    seeds.insert(f.name.clone());
+                }
+                _ => {}
             }
         }
         Some(expand_reachable_fns(program, seeds))
@@ -2477,9 +2492,10 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = emit_consts_js(program, ctx, reachable.as_ref());
     for item in &program.items {
         if let Item::Fn(f) = item {
-            let is_server_only = f.uses.iter().any(|e| {
-                crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly
-            });
+            let is_server_only = f.http_hook.is_some()
+                || f.uses.iter().any(|e| {
+                    crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly
+                });
             if is_server_only {
                 continue;
             }

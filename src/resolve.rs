@@ -347,7 +347,13 @@ impl<'a> Rewriter<'a> {
                 }
             }
             Item::Service(s) => {
+                for (mw_name, mw_span) in &mut s.middlewares {
+                    self.symbol(mw_name, *mw_span);
+                }
                 for m in &mut s.methods {
+                    for (mw_name, mw_span) in &mut m.middlewares {
+                        self.symbol(mw_name, *mw_span);
+                    }
                     self.func(m);
                 }
             }

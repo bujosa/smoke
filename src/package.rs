@@ -98,14 +98,21 @@ pub fn manifest_path(dir: &Path) -> PathBuf {
 }
 
 pub fn module_candidates(name: &str, importer: &Path) -> Vec<String> {
-    if Brand::from_source(Path::new(name)).is_some() {
-        return vec![name.to_owned()];
+    let trimmed = name.trim_end_matches('/');
+    if Brand::from_source(Path::new(trimmed)).is_some() {
+        return vec![trimmed.to_owned()];
     }
-    Brand::from_source(importer)
-        .unwrap_or_default()
+    let brand = Brand::from_source(importer).unwrap_or_default();
+    let mut out: Vec<String> = brand
         .candidates()
-        .map(|b| format!("{name}.{}", b.extension()))
-        .collect()
+        .map(|b| format!("{trimmed}.{}", b.extension()))
+        .collect();
+    for barrel in ["index", "mod", "lib"] {
+        for b in brand.candidates() {
+            out.push(format!("{trimmed}/{barrel}.{}", b.extension()));
+        }
+    }
+    out
 }
 
 fn library_entry(dir: &Path) -> String {
@@ -425,10 +432,14 @@ pub fn resolve_package_import(
 
     let dep_dir = resolve_dep_dir(&manifest.dir, pkg_name, dep_spec);
     if !dep_dir.is_dir() {
+        let cli = Brand::from_manifest(&manifest_path)
+            .unwrap_or(Brand::Orkalio)
+            .binary();
         return Err(format!(
-            "Package '{}' is not installed at '{}'. Run 'aether install' first.",
+            "Package '{}' is not installed at '{}'. Run '{} install' first.",
             pkg_name,
-            dep_dir.display()
+            dep_dir.display(),
+            cli
         ));
     }
 
