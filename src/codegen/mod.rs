@@ -628,6 +628,9 @@ fn copy_extern_modules(
     for item in &program.items {
         let Item::Fn(f) = item else { continue };
         let Some(ext) = &f.extern_from else { continue };
+        if crate::checker::extern_is_package_spec(&ext.path) {
+            continue;
+        }
         let server_only = f
             .uses
             .iter()

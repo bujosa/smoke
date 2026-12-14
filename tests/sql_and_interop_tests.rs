@@ -91,9 +91,29 @@ service Analytics {
     db.exec("UPDATE \"Movie\" SET score = score + ? WHERE id = ?", [delta, movie_id])
   }
 }
+
+test "db.sql and db.exec execute parameterized SQL live on SQLite" {
+  db.insert("Movie", Movie(id: "m1", title: "Alpha", score: 70))
+  db.insert("Movie", Movie(id: "m2", title: "Beta", score: 92))
+  db.insert("Movie", Movie(id: "m3", title: "Gamma", score: 85))
+
+  let high = Analytics.top_movies(80)
+  assert high.len() == 2
+  assert high[0].title == "Beta"
+  assert high[1].title == "Gamma"
+
+  let changed = Analytics.boost_score("m1", 25)
+  assert changed == 1
+  let refreshed = Analytics.top_movies(90)
+  assert refreshed.len() == 2
+  assert refreshed[0].id == "m1"
+  assert refreshed[0].score == 95
+}
 "#;
     let res = analyze("raw_sql_ok.oki", valid);
     assert!(!res.has_errors(), "Diagnostics: {:#?}", res.diagnostics);
+    let (ok, output) = run_inline_tests(&res.program).expect("raw SQL inline test runner failed");
+    assert!(ok, "raw SQL inline test failed:\n{}", output);
 
     // Mutating SQL inside read-only db.sql must be rejected with E0305,
     // and missing db.write on db.exec must be rejected!

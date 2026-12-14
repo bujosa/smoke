@@ -1386,6 +1386,22 @@ function createSqliteDb(SqliteCtor, dbPath) {
       }
       return count;
     },
+    sql(name, query, params = []) {
+      const t = tableOf(name);
+      const args = (Array.isArray(params) ? params : []).map((v) =>
+        v === true ? 1 : v === false ? 0 : v && v._tag === "Some" ? v.value : v && v._tag === "None" ? null : v
+      );
+      return prep(String(query)).all(...args).map((r) => hydrate(t, r));
+    },
+    exec(query, params = []) {
+      const args = (Array.isArray(params) ? params : []).map((v) =>
+        v === true ? 1 : v === false ? 0 : v && v._tag === "Some" ? v.value : v && v._tag === "None" ? null : v
+      );
+      const res = prep(String(query)).run(...args);
+      const count = Number(res && res.changes) || 0;
+      if (count > 0) recordWrite("*");
+      return count;
+    },
     // ACID transaction: BEGIN IMMEDIATE / COMMIT / ROLLBACK, nested via SAVEPOINT ae_n.
     transaction(fn) {
       const depth = txDepth;
@@ -1586,6 +1602,11 @@ async function createAetherDb() {
     patch(name, id, fields) { return forModel(name).patch(name, id, fields); },
     delete(name, id) { return forModel(name).delete(name, id); },
     delete_where(name, filters) { return forModel(name).delete_where(name, filters); },
+    sql(name, query, params = []) { return forModel(name).sql(name, query, params); },
+    exec(query, params = []) {
+      const stores = [...storeMap.values()];
+      return stores[0].exec(query, params);
+    },
     transaction(fn) {
       const stores = [...storeMap.values()];
       if (stores.length === 1) return stores[0].transaction(fn);
