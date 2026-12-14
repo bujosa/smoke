@@ -523,7 +523,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         );
     }
 
-    // Web JS omits server providers, chart, codeblock highlighter, ws/live, device, net, crypto
+    // Web JS omits server providers, chart, codeblock highlighter, ws/live, device, net, crypto, physics, celebrate, storage
     for forbidden in [
         "__ae_ai_provider",
         "__ae_renderChart",
@@ -533,6 +533,9 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         "__ae_net_request",
         "__ae_pure_sha256_bytes",
         "device.camera.capture",
+        "const physics=",
+        "ui.celebrate=",
+        "__aeMemStorage",
     ] {
         assert!(
             !web_js.contains(forbidden),
@@ -540,7 +543,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         );
     }
 
-    // Web CSS omits unused Splash, Modal, CodeBlock, Docs theme, Chart, Accordion styles
+    // Web CSS omits unused Splash, Modal, CodeBlock, Docs theme, Chart, Accordion, Table, Tabs, Avatar, Toast/Confetti styles
     for forbidden in [
         ".ae-splash",
         ".ae-modal-backdrop",
@@ -548,10 +551,31 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         ".ae-page-docs",
         ".ae-chart-svg",
         ".ae-accordion",
+        ".ae-table",
+        ".ae-tabs",
+        ".ae-avatar",
+        ".ae-confetti-canvas",
     ] {
         assert!(
             !web_css.contains(forbidden),
             "hello.oki web/styles.css should tree-shake {forbidden}"
+        );
+    }
+
+    // Edge target omits unused DB and queue runtimes on stateless hello.oki
+    build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::Edge,
+        &out,
+        BuildOptions { minify: true },
+    )
+    .unwrap();
+    let edge_js = fs::read_to_string(out.join("edge/worker.mjs")).unwrap();
+    for forbidden in ["edge-memory", "__ae_memory_queue", "const physics="] {
+        assert!(
+            !edge_js.contains(forbidden),
+            "hello.oki edge/worker.mjs should tree-shake {forbidden}"
         );
     }
 

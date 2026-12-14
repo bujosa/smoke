@@ -19,7 +19,7 @@ const RUNTIME_BINDINGS: &str = r#"ok, err, some, None, none, Ok, Err, Some, __ae
 pub fn emit_mobile_runtime() -> String {
     let routes = include_str!("routes.js");
     format!(
-        "{CORE_BASE_JS}\n{NET_RUNTIME_JS}\n{CLIENT_AI_STUB_JS}\nfunction __ae_ai_env() {{ return \"\"; }}\n{CRYPTO_RUNTIME_JS}\n{routes}\nexport {{ {RUNTIME_BINDINGS} }};\n"
+        "{CORE_BASE_JS}\n{RAND_RUNTIME_JS}\n{MATH_RUNTIME_JS}\n{PHYSICS_RUNTIME_JS}\n{NET_RUNTIME_JS}\n{CLIENT_AI_STUB_JS}\nfunction __ae_ai_env() {{ return \"\"; }}\n{CRYPTO_RUNTIME_JS}\n{routes}\nexport {{ {RUNTIME_BINDINGS} }};\n"
     )
 }
 

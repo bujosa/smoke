@@ -215,101 +215,6 @@ const log = {
   warn: (...a) => console.warn("[aether]", ...a),
   error: (...a) => console.error("[aether]", ...a),
 };
-const rand = {
-  float() {
-    const c = typeof crypto !== "undefined" ? crypto : undefined;
-    if (c && typeof c.randomBytes === "function") {
-      return c.randomBytes(4).readUInt32BE(0) / 0x100000000;
-    }
-    if (c && typeof c.getRandomValues === "function") {
-      const a = new Uint32Array(1);
-      c.getRandomValues(a);
-      return a[0] / 0x100000000;
-    }
-    return Math.random();
-  },
-  int(minVal, maxVal) {
-    const lo = Math.ceil(Number(minVal));
-    const hi = Math.floor(Number(maxVal));
-    if (hi <= lo) return lo;
-    return lo + Math.floor(this.float() * (hi - lo + 1));
-  },
-  bool() { return this.float() >= 0.5; },
-  uuid() {
-    const c = typeof crypto !== "undefined" ? crypto : undefined;
-    if (c && typeof c.randomUUID === "function") return c.randomUUID();
-    const h = uid() + uid();
-    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-  },
-  pick(list) {
-    if (!Array.isArray(list) || list.length === 0) return None;
-    return some(list[Math.floor(this.float() * list.length)]);
-  },
-};
-const math = {
-  sin(x) { return Math.sin(Number(x)); },
-  cos(x) { return Math.cos(Number(x)); },
-  sqrt(x) { return Math.sqrt(Number(x)); },
-  atan2(y, x) { return Math.atan2(Number(y), Number(x)); },
-  pi() { return Math.PI; },
-  lerp(a, b, t) {
-    const from = Number(a), to = Number(b), at = Number(t);
-    return at === 1 ? to : from + (to - from) * at;
-  },
-};
-const physics = {
-  fall(y0, vy, g, t) {
-    const at = Number(t);
-    return Number(y0) + Number(vy) * at + 0.5 * Number(g) * at * at;
-  },
-  // Position at time t of a body that starts like `fall` and rebounds off `floor`.
-  // The floor lies where g pulls. Each impact keeps `restitution` of the speed.
-  bounce(y0, vy, g, floor, restitution, t) {
-    const ground = Number(floor), a = Math.abs(Number(g)), at = Math.max(0, Number(t));
-    const e = Math.min(1, Math.max(0, Number(restitution)));
-    // Work with the height above the floor and the speed away from it.
-    const down = Number(g) > 0 || (Number(g) === 0 && ground >= Number(y0)) ? 1 : -1;
-    const h0 = Math.max(0, (ground - Number(y0)) * down), u = -Number(vy) * down;
-    const place = h => ground - down * Math.max(0, h);
-    if (a === 0) {
-      // Without gravity the body reflects once and leaves.
-      if (!(u < 0) || at * -u <= h0) return place(h0 + u * at);
-      return place(e * (at * -u - h0));
-    }
-    const impact = Math.sqrt(u * u + 2 * a * h0), first = (u + impact) / a;
-    if (!(at > first)) return place(h0 + u * at - 0.5 * a * at * at);
-    let rest = at - first, speed = e * impact, flight = 2 * speed / a;
-    if (!(flight > 0)) return ground;
-    if (e === 1) rest %= flight;
-    // Sums and products only, so the early rebounds match on every engine.
-    for (let i = 0; i < 256 && rest > flight; i++) {
-      rest -= flight;
-      speed *= e;
-      flight = 2 * speed / a;
-    }
-    if (rest > flight) {
-      // Many rebounds later the geometric series gives the flight in one step.
-      const left = 1 - rest * (1 - e) / flight;
-      if (!(left > 0)) return ground;
-      const done = Math.pow(e, Math.floor(Math.log(left) / Math.log(e)));
-      rest = Math.max(0, rest - flight * (1 - done) / (1 - e));
-      speed *= done;
-      flight = 2 * speed / a;
-      while (rest > flight && flight > 0) {
-        rest -= flight;
-        speed *= e;
-        flight = 2 * speed / a;
-      }
-      if (!(flight > 0)) return ground;
-    }
-    return place(speed * rest - 0.5 * a * rest * rest);
-  },
-  hit(x1, y1, r1, x2, y2, r2) {
-    const dx = Number(x2) - Number(x1), dy = Number(y2) - Number(y1);
-    const reach = Math.abs(Number(r1)) + Math.abs(Number(r2));
-    return dx * dx + dy * dy <= reach * reach;
-  },
-};
 
 // ---- Typed decoders (RPC arguments, json.decode, extern return values) ----
 function __ae_kind(v) {
@@ -427,6 +332,104 @@ function __ae$requestScope(timeoutMs) {
     if (group?.aborted) throw new Error("Task cancelled");
   } };
 }
+"#;
+
+pub const RAND_RUNTIME_JS: &str = r#"
+const rand = {
+  float() {
+    const c = typeof crypto !== "undefined" ? crypto : undefined;
+    if (c && typeof c.randomBytes === "function") {
+      return c.randomBytes(4).readUInt32BE(0) / 0x100000000;
+    }
+    if (c && typeof c.getRandomValues === "function") {
+      const a = new Uint32Array(1);
+      c.getRandomValues(a);
+      return a[0] / 0x100000000;
+    }
+    return Math.random();
+  },
+  int(minVal, maxVal) {
+    const lo = Math.ceil(Number(minVal));
+    const hi = Math.floor(Number(maxVal));
+    if (hi <= lo) return lo;
+    return lo + Math.floor(this.float() * (hi - lo + 1));
+  },
+  bool() { return this.float() >= 0.5; },
+  uuid() {
+    const c = typeof crypto !== "undefined" ? crypto : undefined;
+    if (c && typeof c.randomUUID === "function") return c.randomUUID();
+    const h = uid() + uid();
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  },
+  pick(list) {
+    if (!Array.isArray(list) || list.length === 0) return None;
+    return some(list[Math.floor(this.float() * list.length)]);
+  },
+};
+"#;
+
+pub const MATH_RUNTIME_JS: &str = r#"
+const math = {
+  sin(x) { return Math.sin(Number(x)); },
+  cos(x) { return Math.cos(Number(x)); },
+  sqrt(x) { return Math.sqrt(Number(x)); },
+  atan2(y, x) { return Math.atan2(Number(y), Number(x)); },
+  pi() { return Math.PI; },
+  lerp(a, b, t) {
+    const from = Number(a), to = Number(b), at = Number(t);
+    return at === 1 ? to : from + (to - from) * at;
+  },
+};
+"#;
+
+pub const PHYSICS_RUNTIME_JS: &str = r#"
+const physics = {
+  fall(y0, vy, g, t) {
+    const at = Number(t);
+    return Number(y0) + Number(vy) * at + 0.5 * Number(g) * at * at;
+  },
+  bounce(y0, vy, g, floor, restitution, t) {
+    const ground = Number(floor), a = Math.abs(Number(g)), at = Math.max(0, Number(t));
+    const e = Math.min(1, Math.max(0, Number(restitution)));
+    const down = Number(g) > 0 || (Number(g) === 0 && ground >= Number(y0)) ? 1 : -1;
+    const h0 = Math.max(0, (ground - Number(y0)) * down), u = -Number(vy) * down;
+    const place = h => ground - down * Math.max(0, h);
+    if (a === 0) {
+      if (!(u < 0) || at * -u <= h0) return place(h0 + u * at);
+      return place(e * (at * -u - h0));
+    }
+    const impact = Math.sqrt(u * u + 2 * a * h0), first = (u + impact) / a;
+    if (!(at > first)) return place(h0 + u * at - 0.5 * a * at * at);
+    let rest = at - first, speed = e * impact, flight = 2 * speed / a;
+    if (!(flight > 0)) return ground;
+    if (e === 1) rest %= flight;
+    for (let i = 0; i < 256 && rest > flight; i++) {
+      rest -= flight;
+      speed *= e;
+      flight = 2 * speed / a;
+    }
+    if (rest > flight) {
+      const left = 1 - rest * (1 - e) / flight;
+      if (!(left > 0)) return ground;
+      const done = Math.pow(e, Math.floor(Math.log(left) / Math.log(e)));
+      rest = Math.max(0, rest - flight * (1 - done) / (1 - e));
+      speed *= done;
+      flight = 2 * speed / a;
+      while (rest > flight && flight > 0) {
+        rest -= flight;
+        speed *= e;
+        flight = 2 * speed / a;
+      }
+      if (!(flight > 0)) return ground;
+    }
+    return place(speed * rest - 0.5 * a * rest * rest);
+  },
+  hit(x1, y1, r1, x2, y2, r2) {
+    const dx = Number(x2) - Number(x1), dy = Number(y2) - Number(y1);
+    const reach = Math.abs(Number(r1)) + Math.abs(Number(r2));
+    return dx * dx + dy * dy <= reach * reach;
+  },
+};
 "#;
 
 pub const NET_RUNTIME_JS: &str = r#"
@@ -1198,17 +1201,72 @@ pub fn program_uses_ident(program: &Program, target: &str) -> bool {
     })
 }
 
-/// Tree-shaken core JS runtime: omits ~3.3 KB of net HTTP client, ~18 KB of AI/Email providers,
-/// and ~5.3 KB of Crypto whenever the program does not reference them (and never emits server-only AI/Email into browsers).
+pub fn program_uses_ident_in_exprs(
+    program: &Program,
+    target: &str,
+    include_services: bool,
+) -> bool {
+    program.items.iter().any(|item| match item {
+        Item::Fn(f) => {
+            block_uses_ident(&f.body, target)
+                || f.requires.iter().any(|e| expr_uses_ident(e, target))
+                || f.ensures.iter().any(|e| expr_uses_ident(e, target))
+        }
+        Item::Service(s) if include_services => s.methods.iter().any(|m| {
+            block_uses_ident(&m.body, target)
+                || m.requires.iter().any(|e| expr_uses_ident(e, target))
+                || m.ensures.iter().any(|e| expr_uses_ident(e, target))
+        }),
+        Item::View(v) => {
+            v.states.iter().any(|st| expr_uses_ident(&st.init, target))
+                || v.deriveds.iter().any(|d| expr_uses_ident(&d.expr, target))
+                || v.on_mount
+                    .as_ref()
+                    .is_some_and(|b| block_uses_ident(b, target))
+                || v.on_live
+                    .iter()
+                    .any(|hook| block_uses_ident(&hook.body, target))
+                || v.on_channel
+                    .iter()
+                    .any(|ch| block_uses_ident(&ch.body, target))
+                || v.methods.iter().any(|m| block_uses_ident(&m.body, target))
+                || ui_nodes_use_ident(&v.render, target)
+        }
+        Item::Model(m) => m.fields.iter().any(|f| {
+            f.default
+                .as_ref()
+                .is_some_and(|e| expr_uses_ident(e, target))
+                || f.constraint
+                    .as_ref()
+                    .is_some_and(|e| expr_uses_ident(e, target))
+        }),
+        Item::Const(c) => expr_uses_ident(&c.value, target),
+        Item::Service(_) | Item::Test(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) => {
+            false
+        }
+    })
+}
+
+/// Tree-shaken core JS runtime: omits unused `rand`, `math`, `physics`, `net` HTTP/DNS client,
+/// AI/Email providers, and `crypto` whenever the program does not reference them in that realm.
 pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) -> String {
     let mut out = String::with_capacity(CORE_BASE_JS.len() + 256);
     out.push_str(CORE_BASE_JS);
-    if program_uses_ident(program, "net") {
+    let needs_ai = program_uses_ident_in_exprs(program, "ai", allow_server_providers);
+    let needs_email = program_uses_ident_in_exprs(program, "email", allow_server_providers);
+    let needs_crypto = program_uses_ident_in_exprs(program, "crypto", allow_server_providers);
+    if needs_crypto || program_uses_ident_in_exprs(program, "rand", allow_server_providers) {
+        out.push_str(RAND_RUNTIME_JS);
+    }
+    if program_uses_ident_in_exprs(program, "math", allow_server_providers) {
+        out.push_str(MATH_RUNTIME_JS);
+    }
+    if program_uses_ident_in_exprs(program, "physics", allow_server_providers) {
+        out.push_str(PHYSICS_RUNTIME_JS);
+    }
+    if program_uses_ident_in_exprs(program, "net", allow_server_providers) {
         out.push_str(NET_RUNTIME_JS);
     }
-    let needs_ai = program_uses_ident(program, "ai");
-    let needs_email = program_uses_ident(program, "email");
-    let needs_crypto = program_uses_ident(program, "crypto");
     if allow_server_providers {
         if needs_ai || needs_email {
             out.push_str(AI_EMAIL_RUNTIME_JS);
@@ -1228,7 +1286,7 @@ pub fn emit_core_runtime_for(program: &Program, allow_server_providers: bool) ->
 }
 
 pub fn emit_full_core_runtime() -> String {
-    format!("{CORE_BASE_JS}{NET_RUNTIME_JS}{AI_EMAIL_RUNTIME_JS}{CRYPTO_RUNTIME_JS}")
+    format!("{CORE_BASE_JS}{RAND_RUNTIME_JS}{MATH_RUNTIME_JS}{PHYSICS_RUNTIME_JS}{NET_RUNTIME_JS}{AI_EMAIL_RUNTIME_JS}{CRYPTO_RUNTIME_JS}")
 }
 
 #[derive(Clone, Default)]

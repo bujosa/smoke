@@ -261,9 +261,11 @@ route "/" -> ChatRoom
         .unwrap();
     assert!(!module.contains("useEffect("), "Hook outside ChatRoom");
     assert_eq!(root.matches("/_aether/ws?channel=").count(), 1);
-    assert!(
-        root.find("const state = stateRef.current").unwrap() < root.find("const __wsUrl").unwrap()
-    );
+    let state_pos = root
+        .find("const state=stateRef.current")
+        .or_else(|| root.find("const state = stateRef.current"))
+        .unwrap();
+    assert!(state_pos < root.find("const __wsUrl").unwrap());
 
     // Start live server (runs under Bun or Node 24 depending on AETHER_TEST_RUNTIME!)
     let srv = LiveWsServer::start(&dir.join("server/server.mjs"));

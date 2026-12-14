@@ -1577,7 +1577,7 @@ fn program_uses_tasks(program: &Program, ctx: &EmitCtx) -> bool {
         || program_uses_ident(program, "channel")
 }
 
-fn program_uses_queue(program: &Program) -> bool {
+pub(crate) fn program_uses_queue(program: &Program) -> bool {
     program_uses_ident(program, "queue")
         || program.items.iter().any(|it| match it {
             Item::Service(s) => s.methods.iter().any(|m| m.worker_topic.is_some()),
@@ -1585,13 +1585,22 @@ fn program_uses_queue(program: &Program) -> bool {
         })
 }
 
-fn program_uses_db(program: &Program) -> bool {
+pub(crate) fn program_uses_db(program: &Program) -> bool {
     program_uses_queue(program)
         || program_uses_ident(program, "db")
         || program
             .items
             .iter()
             .any(|it| matches!(it, Item::Model(m) if m.has_db_id()))
+}
+
+fn program_uses_cron(program: &Program) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Service(s) => s.methods.iter().any(
+            |m| matches!(&m.schedule, Some(sc) if matches!(sc.kind, ScheduleKind::CronExpr(_))),
+        ),
+        _ => false,
+    })
 }
 
 /// SQLite storage class for a model field.
@@ -2720,7 +2729,11 @@ const __AETHER_DOCS_HTML = `<!DOCTYPE html>
 </script>
 </body>
 </html>`;
-
+"#,
+    );
+    if program_uses_cron(program) {
+        out.push_str(
+            r#"
 function __ae_cronFieldMatches(field, val, isDow) {
   for (const part of String(field).split(",")) {
     const [base, stepStr] = part.split("/");
@@ -2759,7 +2772,11 @@ function __ae_cronMatches(expr, date) {
     __ae_cronFieldMatches(parts[4], date.getDay(), true)
   );
 }
-
+"#,
+        );
+    }
+    out.push_str(
+        r#"
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB binary upload limit
 const UPLOAD_ACCESS = process.env.ORKALIO_UPLOAD_ACCESS ?? "public";

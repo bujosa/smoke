@@ -13,6 +13,7 @@ pub mod direct_native;
 pub mod edge;
 pub(crate) mod field;
 pub mod film;
+pub mod gzip;
 pub mod js_expr;
 pub mod minify;
 pub mod mobile;

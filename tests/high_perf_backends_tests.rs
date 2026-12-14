@@ -1112,6 +1112,21 @@ assert titles == ["Ship native binary", "Ship WASM playground"], sr
 top = json.loads(urllib.request.urlopen(base + "/api/top").read())
 assert top["title"] == "Ship native binary" and top["score"] == 95, top
 
+# 1b. Pre-gzipped /app.js and /styles.css (zero-CPU gzip fast path vs pure-C11 inflate fallback)
+import gzip
+raw_js = urllib.request.urlopen(base + "/app.js").read()
+gz_req = urllib.request.Request(base + "/app.js", headers={{"Accept-Encoding": "gzip"}})
+gz_resp = urllib.request.urlopen(gz_req)
+assert gz_resp.headers.get("Content-Encoding") == "gzip", gz_resp.headers
+gz_js = gz_resp.read()
+assert len(gz_js) * 2 < len(raw_js), (len(gz_js), len(raw_js))
+assert gzip.decompress(gz_js) == raw_js
+
+raw_css = urllib.request.urlopen(base + "/styles.css").read()
+gz_css_resp = urllib.request.urlopen(urllib.request.Request(base + "/styles.css", headers={{"Accept-Encoding": "gzip"}}))
+assert gz_css_resp.headers.get("Content-Encoding") == "gzip"
+assert gzip.decompress(gz_css_resp.read()) == raw_css
+
 # 3. Nested model + List<Int> JSON POST body
 req_b = urllib.request.Request(
     base + "/api/batch",

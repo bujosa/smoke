@@ -1251,12 +1251,14 @@ fn emit_c_http_server(
         dispatch.push_str("    ae_sb_puts(out, \"{\\\"error\\\":\\\"Unknown RPC endpoint\\\"}\", 32);\n    return 404;\n  }\n");
     }
 
-    // 3. Embedded Full-Stack Web SPA assets (when program contains `view` / `route`)
+    // 3. Pre-gzipped OpenAPI 3.1 & Full-Stack Web SPA assets (zero-CPU gzip fast path + pure-C11 inflate fallback)
     let mut static_blobs = String::new();
     let openapi_compact = crate::openapi::build_openapi_compact_json(program);
-    static_blobs.push_str(&c_byte_array("ae_openapi_json", openapi_compact.as_bytes()));
+    let openapi_gz = super::gzip::gzip_compress(openapi_compact.as_bytes());
+    static_blobs.push_str(&c_byte_array("ae_openapi_gz", &openapi_gz));
     static_blobs.push_str(&format!(
-        "static const size_t ae_openapi_json_len = {};\n",
+        "static AeGzAsset ae_openapi_asset = {{ ae_openapi_gz, {}, {}, NULL }};\n",
+        openapi_gz.len(),
         openapi_compact.len()
     ));
 
@@ -1270,6 +1272,8 @@ fn emit_c_http_server(
         let html_etag = fnv1a_etag(html_bytes);
         let js_etag = fnv1a_etag(js_bytes);
         let css_etag = fnv1a_etag(css_bytes);
+        let js_gz = super::gzip::gzip_compress(js_bytes);
+        let css_gz = super::gzip::gzip_compress(css_bytes);
 
         static_blobs.push_str(&c_byte_array("ae_web_html", html_bytes));
         static_blobs.push_str(&format!(
@@ -1277,15 +1281,17 @@ fn emit_c_http_server(
             html_bytes.len(),
             c_escape(&html_etag)
         ));
-        static_blobs.push_str(&c_byte_array("ae_web_js", js_bytes));
+        static_blobs.push_str(&c_byte_array("ae_web_js_gz", &js_gz));
         static_blobs.push_str(&format!(
-            "static const size_t ae_web_js_len = {};\nstatic const char ae_web_js_etag[] = {};\n",
+            "static AeGzAsset ae_web_js_asset = {{ ae_web_js_gz, {}, {}, NULL }};\nstatic const char ae_web_js_etag[] = {};\n",
+            js_gz.len(),
             js_bytes.len(),
             c_escape(&js_etag)
         ));
-        static_blobs.push_str(&c_byte_array("ae_web_css", css_bytes));
+        static_blobs.push_str(&c_byte_array("ae_web_css_gz", &css_gz));
         static_blobs.push_str(&format!(
-            "static const size_t ae_web_css_len = {};\nstatic const char ae_web_css_etag[] = {};\n",
+            "static AeGzAsset ae_web_css_asset = {{ ae_web_css_gz, {}, {}, NULL }};\nstatic const char ae_web_css_etag[] = {};\n",
+            css_gz.len(),
             css_bytes.len(),
             c_escape(&css_etag)
         ));
@@ -1297,8 +1303,7 @@ fn emit_c_http_server(
       meta->etag = ae_web_js_etag;
       meta->cache_control = "public, max-age=60";
       if (meta->if_none_match && strcmp(meta->if_none_match, ae_web_js_etag) == 0) return 304;
-      meta->static_body = (const char*)ae_web_js;
-      meta->static_len = ae_web_js_len;
+      ae_serve_gz(&ae_web_js_asset, meta);
       return 200;
     }
     if (strcmp(path, "/styles.css") == 0) {
@@ -1306,8 +1311,7 @@ fn emit_c_http_server(
       meta->etag = ae_web_css_etag;
       meta->cache_control = "public, max-age=60";
       if (meta->if_none_match && strcmp(meta->if_none_match, ae_web_css_etag) == 0) return 304;
-      meta->static_body = (const char*)ae_web_css;
-      meta->static_len = ae_web_css_len;
+      ae_serve_gz(&ae_web_css_asset, meta);
       return 200;
     }
     if (strncmp(path, "/_aether/", 9) != 0 && strncmp(path, "/_orkalio/", 10) != 0 && strncmp(path, "/api/", 5) != 0) {
@@ -2364,13 +2368,21 @@ pub fn build_c(program: &Program, out_dir: &Path) -> Result<Vec<PathBuf>, String
 
     if let Some(cc) = compiler {
         let mut cmd = Command::new(cc);
-        cmd.arg("-std=c11").arg("-O3");
+        cmd.arg("-std=c11")
+            .arg("-O3")
+            .arg("-ffunction-sections")
+            .arg("-fdata-sections");
         if cfg!(target_arch = "aarch64") || cfg!(target_arch = "x86_64") {
             cmd.arg("-march=native");
         }
         cmd.arg(&c_path).arg("-o").arg(&bin_path).arg("-lm");
         if cfg!(unix) {
             cmd.arg("-pthread").arg("-ldl");
+        }
+        if cfg!(target_os = "macos") {
+            cmd.arg("-Wl,-dead_strip");
+        } else if cfg!(target_os = "linux") {
+            cmd.arg("-Wl,--gc-sections").arg("-s");
         }
         let output = cmd
             .output()
@@ -2380,6 +2392,9 @@ pub fn build_c(program: &Program, out_dir: &Path) -> Result<Vec<PathBuf>, String
                 "C compilation failed:\n{}",
                 String::from_utf8_lossy(&output.stderr)
             ));
+        }
+        if cfg!(target_os = "macos") {
+            let _ = Command::new("strip").arg("-x").arg(&bin_path).status();
         }
         artifacts.push(bin_path);
     }
@@ -3293,6 +3308,71 @@ const C_HTTP_SERVER: &str = r#"
 #define AE_HAS_DB __C_HAS_DB__
 #define AE_HAS_VIEWS __C_HAS_VIEWS__
 
+typedef struct {
+  const unsigned char *gz;
+  size_t gz_len;
+  size_t raw_len;
+  char *raw_cache;
+} AeGzAsset;
+static pthread_mutex_t ae_gz_mu = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct { const unsigned char *p; size_t pos, len; uint32_t acc; int bits; } AeBitReader;
+static inline uint32_t ae_br_bits(AeBitReader *r, int n) {
+  while (r->bits < n) {
+    uint32_t b = (r->pos < r->len) ? r->p[r->pos++] : 0u;
+    r->acc |= b << r->bits;
+    r->bits += 8;
+  }
+  uint32_t out = r->acc & ((1u << n) - 1u);
+  r->acc >>= n;
+  r->bits -= n;
+  return out;
+}
+static inline uint32_t ae_br_rev(uint32_t v, int n) {
+  uint32_t o = 0;
+  for (int i = 0; i < n; ++i) { o = (o << 1) | (v & 1u); v >>= 1; }
+  return o;
+}
+static bool ae_gunzip_fixed(const unsigned char *gz, size_t gz_len, char *dst, size_t raw_len) {
+  if (gz_len < 18 || gz[0] != 0x1F || gz[1] != 0x8B || gz[2] != 0x08) return false;
+  static const uint16_t lbase[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+  static const uint8_t lextra[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+  static const uint16_t dbase[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+  static const uint8_t dextra[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+  AeBitReader br = { gz + 10, 0, gz_len - 18, 0, 0 };
+  (void)ae_br_bits(&br, 1); /* BFINAL */
+  if (ae_br_bits(&br, 2) != 1u) return false; /* BTYPE=01 fixed Huffman */
+  size_t out = 0;
+  for (;;) {
+    uint32_t c7 = ae_br_rev(ae_br_bits(&br, 7), 7);
+    uint32_t sym;
+    if (c7 <= 0x17u) { sym = 256u + c7; }
+    else {
+      uint32_t c8 = (c7 << 1) | ae_br_bits(&br, 1);
+      if (c8 >= 0x30u && c8 <= 0xBFu) sym = c8 - 0x30u;
+      else if (c8 >= 0xC0u && c8 <= 0xC7u) sym = 280u + (c8 - 0xC0u);
+      else { uint32_t c9 = (c8 << 1) | ae_br_bits(&br, 1); sym = 144u + (c9 - 0x190u); }
+    }
+    if (sym == 256u) break;
+    if (sym < 256u) {
+      if (out >= raw_len) return false;
+      dst[out++] = (char)sym;
+    } else {
+      uint32_t li = sym - 257u;
+      if (li >= 29u) return false;
+      size_t mlen = lbase[li] + ae_br_bits(&br, lextra[li]);
+      uint32_t di = ae_br_rev(ae_br_bits(&br, 5), 5);
+      if (di >= 30u) return false;
+      size_t dist = dbase[di] + ae_br_bits(&br, dextra[di]);
+      if (dist > out || out + mlen > raw_len) return false;
+      for (size_t k = 0; k < mlen; ++k) dst[out + k] = dst[out - dist + k];
+      out += mlen;
+    }
+  }
+  dst[out] = '\0';
+  return out == raw_len;
+}
+
 __C_STATIC_BLOBS__
 
 static size_t ae_max_req_bytes = 4u * 1024u * 1024u;
@@ -3376,9 +3456,40 @@ typedef struct {
   const char *static_body;
   size_t static_len;
   bool keep_alive;
+  bool accept_gzip;
+  bool gzip_encoded;
   char req_id[64];
   double dur_ms;
 } AeRespMeta;
+
+static inline void ae_serve_gz(AeGzAsset *a, AeRespMeta *meta) {
+  if (meta->accept_gzip) {
+    meta->static_body = (const char*)a->gz;
+    meta->static_len = a->gz_len;
+    meta->gzip_encoded = true;
+    return;
+  }
+  char *cached = __atomic_load_n(&a->raw_cache, __ATOMIC_ACQUIRE);
+  if (!cached) {
+    pthread_mutex_lock(&ae_gz_mu);
+    cached = a->raw_cache;
+    if (!cached) {
+      char *buf = (char*)malloc(a->raw_len + 1);
+      if (buf && ae_gunzip_fixed(a->gz, a->gz_len, buf, a->raw_len)) {
+        __atomic_store_n(&a->raw_cache, buf, __ATOMIC_RELEASE);
+        cached = buf;
+      } else {
+        free(buf);
+      }
+    }
+    pthread_mutex_unlock(&ae_gz_mu);
+  }
+  if (cached) {
+    meta->static_body = cached;
+    meta->static_len = a->raw_len;
+    meta->gzip_encoded = false;
+  }
+}
 
 static void ae_auth_verify_token(AeArena *a, const char *tok, AeAuthUser *u) {
   u->valid = false;
@@ -3588,8 +3699,7 @@ static inline int ae_dispatch(AeArena *arena, const char *method, char *raw_path
       return 200;
     }
     if (strcmp(path, "/_aether/openapi.json") == 0 || strcmp(path, "/_orkalio/openapi.json") == 0) {
-      meta->static_body = (const char*)ae_openapi_json;
-      meta->static_len = ae_openapi_json_len;
+      ae_serve_gz(&ae_openapi_asset, meta);
       return 200;
     }
     if (strcmp(path, "/_aether/metrics") == 0 || strcmp(path, "/_orkalio/metrics") == 0) {
@@ -3634,7 +3744,7 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
   size_t body_len = meta->static_body ? meta->static_len : json->len;
   if (status == 204 || status == 304) body_len = 0;
 
-  if (status == 200 && !meta->content_type && meta->keep_alive && !meta->etag && !meta->cache_control) {
+  if (status == 200 && !meta->content_type && meta->keep_alive && !meta->etag && !meta->cache_control && !meta->gzip_encoded) {
     static const char h200[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n";
     ae_sb_puts(resp, h200, sizeof(h200) - 1);
   } else {
@@ -3682,6 +3792,9 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
     ae_sb_puts(resp, "\r\nX-RateLimit-Remaining: ", 25);
     ae_sb_u64(resp, (uint64_t)(meta->rl_rem > 0 ? meta->rl_rem : 0));
     ae_sb_puts(resp, "\r\n", 2);
+  }
+  if (meta->gzip_encoded) {
+    ae_sb_puts(resp, "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n", 47);
   }
   if (meta->req_id[0]) {
     ae_sb_puts(resp, "X-Request-Id: ", 14);
@@ -3991,6 +4104,15 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
       snprintf(req_id_buf, sizeof(req_id_buf), "req-%d-%llx", (int)getpid(), (unsigned long long)rseq);
     }
 
+    bool accept_gzip = false;
+    size_t ae_vlen = 0;
+    const char *ae_v = ae_find_header(hdr_lines, "accept-encoding", &ae_vlen);
+    if (ae_v && ae_vlen >= 4) {
+      for (size_t gi = 0; gi + 4 <= ae_vlen; ++gi) {
+        if (ae_strncaseeq(ae_v + gi, "gzip", 4)) { accept_gzip = true; break; }
+      }
+    }
+
     req[hdr_len] = '\r';
     *sp1 = '\0';
     *sp2 = '\0';
@@ -4007,6 +4129,7 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     meta.peer_ip = c->peer_ip;
     meta.if_none_match = inm_buf[0] ? inm_buf : NULL;
     meta.keep_alive = keep_alive;
+    meta.accept_gzip = accept_gzip;
     memcpy(meta.req_id, req_id_buf, sizeof(meta.req_id));
     struct timespec rt0, rt1;
     clock_gettime(CLOCK_MONOTONIC, &rt0);

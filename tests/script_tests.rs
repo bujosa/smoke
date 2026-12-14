@@ -885,11 +885,16 @@ test "the service reads both" { assert Shop.tags() == ok(["new", "sale"]) }
         read("dist/server/server.mjs"),
     );
     for client in [&web, &mobile] {
-        assert!(client.contains("const TITLE = \"Shop\";"));
-        assert!(client.contains("const TAGS = "));
+        assert!(
+            client.contains("const TITLE=\"Shop\";") || client.contains("const TITLE = \"Shop\";")
+        );
+        assert!(client.contains("const TAGS=") || client.contains("const TAGS = "));
         assert!(!client.contains("server-only-value"));
     }
-    assert!(server.contains("const INTERNAL = \"server-only-value\";"));
+    assert!(
+        server.contains("const INTERNAL=\"server-only-value\";")
+            || server.contains("const INTERNAL = \"server-only-value\";")
+    );
 }
 
 #[test]

@@ -165,7 +165,7 @@ FROM alpine:3.21 AS builder
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /src
 COPY dist/c/main.c ./main.c
-RUN gcc -std=c11 -O3 -s main.c -o /app-server -pthread -lm -ldl
+RUN gcc -std=c11 -O3 -ffunction-sections -fdata-sections -Wl,--gc-sections -s main.c -o /app-server -pthread -lm -ldl
 
 FROM alpine:3.21
 RUN apk add --no-cache{sqlite_pkg} && adduser -D -H orkalio && mkdir -p /data && chown orkalio:orkalio /data
