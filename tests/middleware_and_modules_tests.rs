@@ -654,3 +654,185 @@ fn context_surfaces_http_hooks_and_use_middlewares() {
     assert!(md.contains("@use(require_api_key)"), "{md}");
     assert!(json.contains("\"http_hooks\": 4"), "{json}");
 }
+
+#[test]
+fn sibling_dynamic_routes_preserve_distinct_param_names_on_server_and_edge() {
+    let src = r#"
+service Catalog {
+  @get "/api/titles/:id"
+  fn by_id(id: String) -> String { "title:{id}" }
+
+  @get "/api/titles/:title_id/reviews"
+  fn reviews(title_id: String) -> String { "reviews:{title_id}" }
+
+  @post "/api/titles/:title_id/reviews"
+  fn add_review(title_id: String, comment: String) -> String { "added:{title_id}:{comment}" }
+}
+"#;
+    let res = analyze("routes.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let dir = temp_dir("sibling-params");
+    build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::Server,
+        &dir,
+        BuildOptions { minify: false },
+    )
+    .unwrap();
+    build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::Edge,
+        &dir,
+        BuildOptions { minify: false },
+    )
+    .unwrap();
+
+    let port = free_port();
+    let mut srv = Command::new("node")
+        .arg(dir.join("server/server.mjs"))
+        .env("PORT", port.to_string())
+        .env("ORKALIO_HOST", "127.0.0.1")
+        .env("AETHER_DB_MEMORY", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_port(port);
+
+    let script = dir.join("check.mjs");
+    fs::write(
+        &script,
+        r#"
+import assert from "node:assert/strict";
+import worker from "./edge/worker.mjs";
+const base = process.argv[2];
+
+const r1 = await (await fetch(`${base}/api/titles/t-nebula`)).json();
+assert.equal(r1, "title:t-nebula");
+const r2 = await (await fetch(`${base}/api/titles/t-nebula/reviews`)).json();
+assert.equal(r2, "reviews:t-nebula");
+const r3 = await (await fetch(`${base}/api/titles/t-nebula/reviews`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ comment: "great" }),
+})).json();
+assert.equal(r3, "added:t-nebula:great");
+
+const e1 = await (await worker.fetch(new Request("https://t.test/api/titles/t-nebula"), {})).json();
+assert.equal(e1, "title:t-nebula");
+const e2 = await (await worker.fetch(new Request("https://t.test/api/titles/t-nebula/reviews"), {})).json();
+assert.equal(e2, "reviews:t-nebula");
+console.log("SIBLING_PARAMS_OK");
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new("node")
+        .arg(&script)
+        .arg(format!("http://127.0.0.1:{port}"))
+        .output()
+        .unwrap();
+    let _ = srv.kill();
+    let _ = srv.wait();
+    assert!(
+        out.status.success(),
+        "sibling dynamic param names failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multiple_modals_render_lazily_and_preserve_escape_handler() {
+    let src = r#"
+view DualModals() uses [ui] {
+  state a_open: Bool = true
+  state b_open: Bool = false
+
+  fn close_a() uses [ui] { a_open = false }
+  fn close_b() uses [ui] { b_open = false }
+
+  render {
+    Page(title: "Modals", lang: "en") {
+      Modal(open: a_open, title: "First", on_close: close_a) {
+        Text("First body")
+      }
+      Modal(open: b_open, title: "Second", on_close: close_b) {
+        Text("Second body")
+      }
+    }
+  }
+}
+route "/" -> DualModals
+"#;
+    let res = analyze("modals.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    let dir = temp_dir("modals");
+    build_program_with_options(
+        &res.program,
+        Some(&res.files),
+        BuildTarget::Web,
+        &dir,
+        BuildOptions { minify: false },
+    )
+    .unwrap();
+
+    let app_js = fs::read_to_string(dir.join("web/app.js")).unwrap();
+    assert!(app_js.contains("\"aria-label\": \"Close\""), "{app_js}");
+    assert!(!app_js.contains("\"aria-label\": \"Cerrar\""), "{app_js}");
+    assert!(
+        !app_js.contains("} else {\n      __aeModalClose = null;"),
+        "closed Modal #2 must not wipe open Modal #1's Escape handler"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ui_prop_common_aliases_produce_autofix_suggestions() {
+    let src = r#"
+view V() uses [ui] {
+  fn go() uses [ui] {}
+  render {
+    Page(title: "Test") {
+      EmptyState(title: "Nothing here", description: "Try again")
+      Button(text: "Go", onClick: go)
+    }
+  }
+}
+route "/" -> V
+"#;
+    let res = analyze("aliases.oki", src);
+    let fixes: Vec<(&str, &str)> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0131")
+        .flat_map(|d| {
+            d.suggested_fixes
+                .iter()
+                .map(|f| (d.message.as_str(), f.replacement.as_str()))
+        })
+        .collect();
+    assert!(
+        fixes
+            .iter()
+            .any(|(m, r)| m.contains("description") && *r == "subtitle"),
+        "expected description -> subtitle fix, got {fixes:#?}"
+    );
+    assert!(
+        fixes
+            .iter()
+            .any(|(m, r)| m.contains("text") && *r == "label"),
+        "expected text -> label fix, got {fixes:#?}"
+    );
+    assert!(
+        fixes
+            .iter()
+            .any(|(m, r)| m.contains("onClick") && *r == "on_click"),
+        "expected onClick -> on_click fix, got {fixes:#?}"
+    );
+}

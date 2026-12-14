@@ -18,7 +18,7 @@ Write models, services, reactive UI views, animations, and tests in clean **`.ok
 - **Native Zig (`--target zig`)** — Zig 0.13+ `main.zig` + `build.zig` with `ArenaAllocator`, `@Vector(4, f64)`/`@Vector(4, i64)` SIMD, and multi-threaded HTTP.
 - **Edge, Web, Mobile, HTML & macOS Desktop** — `--target edge` (Web-Standard Fetch, zero `node:*` imports), `--target web` (fixpoint dead-helper & CSS pruning — as small as **7.0 KB / 2.5 KB gzip** `app.js`), `--target mobile` (React Native / Expo), `--target html` (single-file export), and `--target desktop`.
 
-[Documentation (`bujosa/orkalio-docs`)](https://github.com/bujosa/orkalio-docs) · [Full-Stack Todo Example (`bujosa/orkalio-todo`)](https://github.com/bujosa/orkalio-todo) · [VS Code & Cursor Extension (`bujosa/orkalio-vscode`)](https://github.com/bujosa/orkalio-vscode) · [Language Spec](docs/LANGUAGE_SPEC.md)
+[Documentation (`bujosa/orkalio-docs`)](https://github.com/bujosa/orkalio-docs) · [OrkaFlix Streaming Example (`bujosa/orkalio-flix`)](https://github.com/bujosa/orkalio-flix) · [Full-Stack Todo Example (`bujosa/orkalio-todo`)](https://github.com/bujosa/orkalio-todo) · [VS Code & Cursor Extension (`bujosa/orkalio-vscode`)](https://github.com/bujosa/orkalio-vscode) · [Language Spec](docs/LANGUAGE_SPEC.md)
 
 ---
 

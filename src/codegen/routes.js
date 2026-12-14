@@ -24,11 +24,12 @@ function __ae_makeTrieNode() {
 
 function __ae_insertTrie(root, parts, route) {
   let node = root;
+  const paramNames = [];
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (part.charCodeAt(0) === 58) { // ':'
-      const name = part.slice(1);
-      if (!node.param) node.param = { name, next: __ae_makeTrieNode() };
+      paramNames.push(part.slice(1));
+      if (!node.param) node.param = { next: __ae_makeTrieNode() };
       node = node.param.next;
     } else {
       if (!node.statics) node.statics = new Map();
@@ -40,17 +41,18 @@ function __ae_insertTrie(root, parts, route) {
       node = next;
     }
   }
+  const entry = { route, paramNames };
   if (route.method) {
     if (!node.byMethod) {
       node.byMethod = new Map();
       node.methods = [];
     }
     if (!node.byMethod.has(route.method)) {
-      node.byMethod.set(route.method, route);
+      node.byMethod.set(route.method, entry);
       node.methods.push(route.method);
     }
   } else if (!node.viewRoute) {
-    node.viewRoute = route;
+    node.viewRoute = entry;
   }
 }
 
@@ -92,7 +94,7 @@ function __ae_routeTable(routes) {
   return { trie, fallback, staticByMethod, staticByPath, staticAllowed, hasDynamic };
 }
 
-function __ae_trieWalk(node, clean, pos, len, hasPct, method, params, allowedOut) {
+function __ae_trieWalk(node, clean, pos, len, hasPct, method, vals, allowedOut) {
   if (pos > len) {
     if (method !== null) {
       if (node.byMethod) {
@@ -119,18 +121,15 @@ function __ae_trieWalk(node, clean, pos, len, hasPct, method, params, allowedOut
   if (node.statics) {
     const child = node.statics.get(seg);
     if (child) {
-      const hit = __ae_trieWalk(child, clean, nextPos, len, hasPct, method, params, allowedOut);
+      const hit = __ae_trieWalk(child, clean, nextPos, len, hasPct, method, vals, allowedOut);
       if (hit) return hit;
     }
   }
   if (node.param && seg.length > 0) {
-    const pName = node.param.name;
-    const prev = params[pName];
-    params[pName] = seg;
-    const hit = __ae_trieWalk(node.param.next, clean, nextPos, len, hasPct, method, params, allowedOut);
+    vals.push(seg);
+    const hit = __ae_trieWalk(node.param.next, clean, nextPos, len, hasPct, method, vals, allowedOut);
     if (hit) return hit;
-    if (prev === undefined) delete params[pName];
-    else params[pName] = prev;
+    vals.pop();
   }
   return null;
 }
@@ -151,18 +150,20 @@ function __ae_matchRoute(table, pathname, method = null) {
       if (!table.hasDynamic) return table.fallback ? { route: table.fallback, params: __aeEmptyParams } : null;
     }
   }
-  const params = Object.create(null);
+  const vals = [];
   const len = clean.length;
   const startPos = len > 1 ? 1 : len + 1;
-  const hit = __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, params, null);
+  const hit = __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, vals, null);
   if (hit) {
+    const params = hit.paramNames.length ? Object.create(null) : __aeEmptyParams;
+    for (let i = 0; i < hit.paramNames.length; i++) params[hit.paramNames[i]] = vals[i];
     return method !== null
-      ? { route: hit, params, allowedMethods: __aeEmptyAllowed }
-      : { route: hit, params };
+      ? { route: hit.route, params, allowedMethods: __aeEmptyAllowed }
+      : { route: hit.route, params };
   }
   if (method !== null) {
     const allowedMethods = [];
-    __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, Object.create(null), allowedMethods);
+    __ae_trieWalk(table.trie, clean, startPos, len, hasPct, method, [], allowedMethods);
     return { route: null, params: __aeEmptyParams, allowedMethods };
   }
   return table.fallback ? { route: table.fallback, params: __aeEmptyParams } : null;

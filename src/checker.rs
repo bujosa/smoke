@@ -2672,9 +2672,43 @@ impl<'a> Checker<'a> {
                                     format!("UI component '{}' has no prop '{}'", tag, pname),
                                     pspan,
                                 );
+                                let common_alias = match pname.as_str() {
+                                    "description" if allowed_props.contains(&"subtitle") => {
+                                        Some("subtitle")
+                                    }
+                                    "message" if allowed_props.contains(&"text") => Some("text"),
+                                    "text"
+                                        if allowed_props.contains(&"label")
+                                            && !allowed_props.contains(&"text") =>
+                                    {
+                                        Some("label")
+                                    }
+                                    "className" | "classname"
+                                        if allowed_props.contains(&"class") =>
+                                    {
+                                        Some("class")
+                                    }
+                                    "onClick" if allowed_props.contains(&"on_click") => {
+                                        Some("on_click")
+                                    }
+                                    "onChange" if allowed_props.contains(&"on_change") => {
+                                        Some("on_change")
+                                    }
+                                    "onSubmit" if allowed_props.contains(&"on_submit") => {
+                                        Some("on_submit")
+                                    }
+                                    "onClose" if allowed_props.contains(&"on_close") => {
+                                        Some("on_close")
+                                    }
+                                    "href" if allowed_props.contains(&"to") => Some("to"),
+                                    _ => None,
+                                };
                                 if pname == "style" && allowed_props.contains(&"class") {
                                     diag = diag.with_hint(r#"Use class: "hero" and define .hero in a local CSS file imported with import "./styles.css"."#);
-                                } else if let Some(best) = closest_match(pname, &allowed_vec) {
+                                } else if let Some(best) = common_alias
+                                    .map(str::to_string)
+                                    .or_else(|| closest_match(pname, &allowed_vec))
+                                {
                                     diag = diag
                                         .with_hint(format!("Did you mean prop '{}'?", best))
                                         .with_fix(

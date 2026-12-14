@@ -1218,7 +1218,7 @@ fn emit_element_web(
         let args = drawing_props(props, ctx);
         return format!("{indent}{target}.push({{ op: \"{tag}\", {args}}});\n");
     }
-    let has_children = tag != "Canvas" && !children.is_empty();
+    let has_children = tag != "Canvas" && tag != "Modal" && !children.is_empty();
     if has_children {
         out.push_str(&format!("{}const {} = [];\n", indent, child_var));
         let next_indent = format!("{}  ", indent);
@@ -1405,6 +1405,24 @@ fn emit_element_web(
             let subtitle = opt_expr(props, "subtitle", ctx, "\"\"");
             let on_close = opt_expr(props, "on_close", ctx, "null");
             out.push_str(&format!("{}if (Boolean({})) {{\n", indent, open));
+            let modal_children = if children.is_empty() {
+                "[]".to_string()
+            } else {
+                out.push_str(&format!("{}  const {} = [];\n", indent, child_var));
+                let next_indent = format!("{}  ", indent);
+                for c in children {
+                    out.push_str(&emit_ui_node_web(
+                        c,
+                        ctx,
+                        &child_var,
+                        &next_indent,
+                        counter,
+                        loop_keys,
+                        in_component,
+                    ));
+                }
+                child_var.clone()
+            };
             out.push_str(&format!(
                 "{}  const __mc = {};\n{}  __aeModalClose = typeof __mc === \"function\" ? __mc : null;\n",
                 indent, on_close, indent
@@ -1435,20 +1453,17 @@ fn emit_element_web(
             ));
             out.push_str(&format!("{}        ]),\n", indent));
             out.push_str(&format!(
-                "{}        __ae_h(\"button\", {{ type: \"button\", className: \"ae-modal-close\", \"aria-label\": \"Cerrar\", onClick: () => {{ if (typeof __mc === \"function\") __mc(); }} }}, [\"✕\"])\n",
+                "{}        __ae_h(\"button\", {{ type: \"button\", className: \"ae-modal-close\", \"aria-label\": \"Close\", onClick: () => {{ if (typeof __mc === \"function\") __mc(); }} }}, [\"✕\"])\n",
                 indent
             ));
             out.push_str(&format!("{}      ]),\n", indent));
             out.push_str(&format!(
                 "{}      __ae_h(\"div\", {{ className: \"ae-modal-body\" }}, {})\n",
-                indent, children_arg
+                indent, modal_children
             ));
             out.push_str(&format!("{}    ])\n", indent));
             out.push_str(&format!("{}  ], {}));\n", indent, node_args));
-            out.push_str(&format!(
-                "{}}} else {{\n{}  __aeModalClose = null;\n{}}}\n",
-                indent, indent, indent
-            ));
+            out.push_str(&format!("{}}}\n", indent));
         }
         "Heading" => {
             let text = get_prop(props, "text")
