@@ -1,9 +1,15 @@
 pub mod backend;
-/// Server settings were first named `AETHER_*`. The same setting written `ORKALIO_*`
-/// is copied over at startup, unless the older name is already set.
+/// Server settings were first named `AETHER_*`. The same setting written `ONZA_*`
+/// or `ORKALIO_*` is copied over at startup, unless an earlier name is already set.
 pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.env)) {
-  const __old = "AETHER_" + __k.slice(8);
-  if (__k.startsWith("ORKALIO_") && process.env[__old] === undefined) process.env[__old] = process.env[__k];
+  if (__k.startsWith("ONZA_")) {
+    const __rest = __k.slice(5);
+    if (process.env["ORKALIO_" + __rest] === undefined) process.env["ORKALIO_" + __rest] = process.env[__k];
+    if (process.env["AETHER_" + __rest] === undefined) process.env["AETHER_" + __rest] = process.env[__k];
+  } else if (__k.startsWith("ORKALIO_")) {
+    const __old = "AETHER_" + __k.slice(8);
+    if (process.env[__old] === undefined) process.env[__old] = process.env[__k];
+  }
 }
 "#;
 
@@ -275,7 +281,7 @@ fn build_program_inner(
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect();
-        let name = if name.is_empty() { "Orkalio" } else { &name };
+        let name = if name.is_empty() { "Onza" } else { &name };
         let mut bundle = web::emit_bundle(program, options.minify);
         bundle.html = bundle.html.replacen("<head>",r#"<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; script-src data:; img-src data:; font-src data:">"#,1);
         let dir = out_dir.join(label.to_ascii_lowercase());

@@ -1,10 +1,17 @@
-# Identidad de Orkalio
+# Onza Brand Identity
 
-La orca identifica al lenguaje. La extensión de código es `.oki` y el comando es `orkalio`.
+The **Jaguar** (*Panthera onca* / *onça*) identifies the **Onza** programming language. Source files use `.oz` (or `.onza`), the manifest is `onza.json`, and the CLI command is `onza`.
 
-| Uso | Fondo claro | Fondo oscuro |
+| Usage | Light surface | Dark surface |
 |---|---|---|
-| Nombre y símbolo | [orkalio.svg](orkalio.svg) | [orkalio-noche.svg](orkalio-noche.svg) |
-| Icono cuadrado | [symbol.svg](symbol.svg) | [symbol-night.svg](symbol-night.svg) |
+| Wordmark + Jaguar mark | [onza.svg](onza.svg) | [onza-dark.svg](onza-dark.svg) |
+| Square Jaguar icon | [onza-symbol.svg](onza-symbol.svg) | [onza-symbol-dark.svg](onza-symbol-dark.svg) |
 
-Mantén las proporciones del SVG y deja espacio alrededor de la aleta. El texto alternativo es «Orkalio». La paleta combina azul marino `#041431`, menta `#65F6D2` y blanco cálido `#FFFDF6`.
+Keep SVG proportions intact and leave clear space around the rounded badge. Alt text is `Onza`.
+
+## Palette
+
+- **Obsidian**: `#0B0D12`
+- **Jaguar Amber**: `#F59E0B`
+- **Sunlit Gold**: `#FFD46B`
+- **Warm Ivory**: `#FAF8F2`

@@ -85,7 +85,7 @@ async function __ae_encode(file, audio) {
   const destination = __ae_path.resolve(file);
   const dir = __ae_path.dirname(destination);
   __ae_fs.mkdirSync(dir, { recursive: true });
-  const temp = __ae_fs.mkdtempSync(__ae_path.join(dir, ".orkalio-video-"));
+  const temp = __ae_fs.mkdtempSync(__ae_path.join(dir, ".onza-video-"));
   const movie = __ae_path.join(temp, "render.mp4");
   try {
     const encoder = __ae_spawn(
@@ -137,7 +137,7 @@ async function __ae_encode(file, audio) {
     // Create atomically, never replace a file created while encoding.
     __ae_fs.linkSync(movie, destination);
     console.log(
-      "__ORKALIO_VIDEO__" +
+      "__ONZA_VIDEO__" +
         JSON.stringify({
           ok: true,
           path: file,

@@ -203,7 +203,7 @@ async function waitUp() {{
   throw new Error("C server timeout");
 }}
 const health = await waitUp();
-if (!health.ok || health.runtime !== "orkalio-native-c11") throw new Error(JSON.stringify(health));
+if (!health.ok || health.runtime !== "onza-native-c11") throw new Error(JSON.stringify(health));
 const hi = await (await fetch(base + "/hello")).json();
 if (hi !== "Hola C11") throw new Error("unexpected hi: " + hi);
 const calc = await (await fetch(base + "/calc/10")).json();
@@ -284,7 +284,7 @@ async function waitUp() {{
   throw new Error("Rust native server timeout");
 }}
 const health = await waitUp();
-if (!health.ok || health.runtime !== "orkalio-native-rust") throw new Error(JSON.stringify(health));
+if (!health.ok || health.runtime !== "onza-native-rust") throw new Error(JSON.stringify(health));
 const s = await (await fetch(base + "/sum/10")).json();
 if (s.n !== 10 || s.total !== 55 || s.ok_flag !== true) throw new Error(JSON.stringify(s));
 console.log("RS_HTTP_OK");
@@ -488,7 +488,7 @@ async function waitUp() {{
   throw new Error("C SQLite server timeout");
 }}
 const h = await waitUp();
-if (!h.ok || h.runtime !== "orkalio-native-c11" || h.db !== "sqlite") throw new Error(JSON.stringify(h));
+if (!h.ok || h.runtime !== "onza-native-c11" || h.db !== "sqlite") throw new Error(JSON.stringify(h));
 
 // Validation error -> 400
 const bad = await fetch(base + "/items", {{
@@ -805,7 +805,7 @@ if (rl1.headers.get("x-ratelimit-limit") !== "2") throw new Error("missing X-Rat
 
 // 4. Atomic metrics
 const m = await (await fetch(base + "/_aether/metrics")).json();
-if (m.runtime !== "orkalio-native-c11" || m.cache_hits_total < 1 || m.rate_limited_total < 1 || m.db_writes_total < 1) {{
+if (m.runtime !== "onza-native-c11" || m.cache_hits_total < 1 || m.rate_limited_total < 1 || m.db_writes_total < 1) {{
   throw new Error("unexpected metrics: " + JSON.stringify(m));
 }}
 console.log("C_MIDDLEWARE_OK");

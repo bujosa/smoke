@@ -7,18 +7,20 @@ pub enum Brand {
     Aether,
     Toco,
     Orkalio,
+    Onza,
     // Read existing local previews. There is no global 'orca' executable or editor association.
     OrcaPreview,
 }
 
 impl Brand {
-    pub const CURRENT: [Self; 3] = [Self::Orkalio, Self::Toco, Self::Aether];
+    pub const CURRENT: [Self; 4] = [Self::Onza, Self::Orkalio, Self::Toco, Self::Aether];
 
     pub fn binary(self) -> &'static str {
         match self {
             Self::Aether => "aether",
             Self::Toco => "toco",
             Self::Orkalio => "orkalio",
+            Self::Onza => "onza",
             Self::OrcaPreview => "orca",
         }
     }
@@ -28,6 +30,7 @@ impl Brand {
             Self::Aether => "Aether",
             Self::Toco => "Toco",
             Self::Orkalio => "Orkalio",
+            Self::Onza => "Onza",
             Self::OrcaPreview => "Orca",
         }
     }
@@ -36,7 +39,18 @@ impl Brand {
         match self {
             Self::Aether => "ae",
             Self::Orkalio => "oki",
+            Self::Onza => "oz",
             _ => self.binary(),
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Onza => &["oz", "onza"],
+            Self::Orkalio => &["oki"],
+            Self::Toco => &["toco"],
+            Self::Aether => &["ae"],
+            Self::OrcaPreview => &["orca"],
         }
     }
 
@@ -45,6 +59,7 @@ impl Brand {
             Self::Aether => "aether.json",
             Self::Toco => "toco.json",
             Self::Orkalio => "orkalio.json",
+            Self::Onza => "onza.json",
             Self::OrcaPreview => "orca.json",
         }
     }
@@ -61,7 +76,7 @@ impl Brand {
         Self::CURRENT
             .into_iter()
             .chain([Self::OrcaPreview])
-            .find(|b| b.extension() == ext)
+            .find(|b| b.extensions().contains(&ext))
     }
 
     pub fn for_program(program: &crate::ast::Program) -> Self {

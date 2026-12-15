@@ -255,7 +255,7 @@ fn a_bouncing_canvas_and_a_torus_reach_web_mobile_and_console() {
         "physics.bounce(100, 0, 980, 384, 0.8, seconds)",
         "bounce(y0, vy, g, floor, restitution, t)",
         "torus: __ae_torus(18, 8, 1.42, 0.64)",
-        "orkalio-solid",
+        "onza-solid",
     ] {
         assert!(js.contains(needle), "app.js lacks {needle}");
     }

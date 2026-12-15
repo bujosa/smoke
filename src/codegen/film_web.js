@@ -1,6 +1,6 @@
-if (typeof customElements !== "undefined" && !customElements.get("orkalio-canvas")) {
+if (typeof customElements !== "undefined" && !customElements.get("onza-canvas")) {
   customElements.define(
-    "orkalio-canvas",
+    "onza-canvas",
     class extends HTMLElement {
       constructor() {
         super();
@@ -26,7 +26,7 @@ if (typeof customElements !== "undefined" && !customElements.get("orkalio-canvas
 function __ae_film(spec, key, cssClass) {
   const o = __ae_filmOptions(spec);
   return __ae_h(
-    "orkalio-canvas",
+    "onza-canvas",
     {
       role: "img",
       "aria-label": spec.alt || "Canvas",

@@ -2023,12 +2023,14 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let reserved = ["/_aether", "/_orkalio"].into_iter().find(|prefix| {
-            route
-                .path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        });
+        let reserved = ["/_aether", "/_orkalio", "/_onza"]
+            .into_iter()
+            .find(|prefix| {
+                route
+                    .path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
         if let Some(prefix) = reserved {
             self.diagnostics.push(
                 Diagnostic::error(

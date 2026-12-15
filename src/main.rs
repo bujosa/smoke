@@ -3,6 +3,7 @@ mod cli;
 use aether::brand::Brand;
 fn brand() -> Brand {
     match env!("CARGO_BIN_NAME") {
+        "onza" => Brand::Onza,
         "orkalio" => Brand::Orkalio,
         "toco" => Brand::Toco,
         _ => Brand::Aether,
@@ -41,9 +42,18 @@ use aether::{
 };
 
 fn main() {
-    // A setting written `ORKALIO_*` also counts under its first name, `AETHER_*`.
+    // Settings written `ONZA_*` or `ORKALIO_*` also count under `AETHER_*` (and `ORKALIO_*`).
     for (name, value) in env::vars() {
-        if let Some(rest) = name.strip_prefix("ORKALIO_") {
+        if let Some(rest) = name.strip_prefix("ONZA_") {
+            let mid = format!("ORKALIO_{rest}");
+            if env::var_os(&mid).is_none() {
+                env::set_var(&mid, &value);
+            }
+            let old = format!("AETHER_{rest}");
+            if env::var_os(&old).is_none() {
+                env::set_var(old, value);
+            }
+        } else if let Some(rest) = name.strip_prefix("ORKALIO_") {
             let old = format!("AETHER_{rest}");
             if env::var_os(&old).is_none() {
                 env::set_var(old, value);

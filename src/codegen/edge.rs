@@ -510,6 +510,7 @@ export default {
     const __t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     const url = new URL(request.url);
     if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
+    else if (url.pathname.startsWith("/_onza/")) url.pathname = "/_aether/" + url.pathname.slice(7);
     const headers = {};
     request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
     const __reqId = (headers["x-request-id"] || "").trim()

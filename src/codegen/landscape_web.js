@@ -1,6 +1,6 @@
-if (typeof customElements !== "undefined" && !customElements.get("orkalio-landscape")) {
+if (typeof customElements !== "undefined" && !customElements.get("onza-landscape")) {
   customElements.define(
-    "orkalio-landscape",
+    "onza-landscape",
     class extends HTMLElement {
       static get observedAttributes() {
         return ["data-scene"];
@@ -27,7 +27,7 @@ if (typeof customElements !== "undefined" && !customElements.get("orkalio-landsc
 }
 function __ae_landscape({ alt, ...options }, children, key, cssClass) {
   return __ae_h(
-    "orkalio-landscape",
+    "onza-landscape",
     {
       role: "img",
       "aria-label": alt || "Landscape",

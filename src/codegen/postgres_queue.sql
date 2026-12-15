@@ -1,5 +1,5 @@
 
-CREATE TABLE IF NOT EXISTS "orkalio:jobs" (
+CREATE TABLE IF NOT EXISTS "onza:jobs" (
   seq BIGSERIAL PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
   topic TEXT NOT NULL,
@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS "orkalio:jobs" (
   owner TEXT,
   lease_until TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS "orkalio:runnable" ON "orkalio:jobs"(seq) WHERE status != 'dead';
-CREATE TABLE IF NOT EXISTS "orkalio:queue_totals" (
+CREATE INDEX IF NOT EXISTS "onza:runnable" ON "onza:jobs"(seq) WHERE status != 'dead';
+CREATE TABLE IF NOT EXISTS "onza:queue_totals" (
   id INTEGER PRIMARY KEY, completed BIGINT NOT NULL DEFAULT 0
 );
-INSERT INTO "orkalio:queue_totals"(id) VALUES(1) ON CONFLICT DO NOTHING;
+INSERT INTO "onza:queue_totals"(id) VALUES(1) ON CONFLICT DO NOTHING;

@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 export function compilerPath(override) {
-  const requested = override || process.env.ORKALIO_BIN;
+  const requested = override || process.env.ONZA_BIN || process.env.ORKALIO_BIN;
   if (requested) return resolve(requested);
-  const name = process.platform === "win32" ? "orkalio.exe" : "orkalio";
+  const name = process.platform === "win32" ? "onza.exe" : "onza";
   const bundled = join(root, "bin", name);
   return existsSync(bundled) ? bundled : join(root, "target", "release", name);
 }

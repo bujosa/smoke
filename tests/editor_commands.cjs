@@ -7,14 +7,14 @@ const test = require("node:test");
 const { registerCommands } = require("../editors/vscode/commands");
 const { resolveBinaryPath, buildCompilerEnv } = require("../editors/vscode/binary");
 
-const binary = path.resolve(process.env.CARGO_TARGET_DIR || "target", "release", "orkalio");
+const binary = path.resolve(process.env.CARGO_TARGET_DIR || "target", "release", "onza");
 const uri = (fsPath) => ({ fsPath, toString: () => fsPath });
 
 test("project creation, preview, cancellation, generation and verification", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio editor "));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "onza editor "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const root = path.join(dir, "shop");
-  const product = path.join(root, "src", "product.oki");
+  const product = path.join(root, "src", "product.oz");
   const commands = new Map();
   const messages = [];
   const lines = [];
@@ -64,13 +64,13 @@ test("project creation, preview, cancellation, generation and verification", asy
   };
 
   registerCommands(vscode, { subscriptions: [] }, binary);
-  const run = (name) => commands.get("orkalio." + name)();
+  const run = (name) => commands.get("onza." + name)();
   await run("newProject");
   assert.equal(fs.existsSync(root), false);
   workspace.isTrusted = true;
   await run("newProject");
   assert.deepEqual(errors, []);
-  const entry = path.join(root, "app.oki");
+  const entry = path.join(root, "app.oz");
   const initial = fs.readFileSync(entry, "utf8");
 
   workspace.textDocuments.push({ uri: uri(entry), isDirty: true });
@@ -94,9 +94,9 @@ test("project creation, preview, cancellation, generation and verification", asy
 });
 
 test("doctor, runTests, fixFile and runFile commands work cleanly", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-cmd-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "onza-cmd-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sample = path.join(dir, "sample.oki");
+  const sample = path.join(dir, "sample.oz");
   fs.writeFileSync(
     sample,
     'fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n\ntest "adds numbers" {\n  assert add(2, 3) == 5\n}\n',
@@ -146,29 +146,29 @@ test("doctor, runTests, fixFile and runFile commands work cleanly", async (t) =>
 
   registerCommands(vscode, { subscriptions: [] }, () => binary);
 
-  await commands.get("orkalio.doctor")();
+  await commands.get("onza.doctor")();
   assert.deepEqual(errors, []);
-  assert.match(messages.at(-1), /Orkalio/);
+  assert.match(messages.at(-1), /Onza/);
 
-  await commands.get("orkalio.runTests")();
+  await commands.get("onza.runTests")();
   assert.deepEqual(errors, []);
   assert.match(messages.at(-1), /1 passed, 0 failed/);
 
-  await commands.get("orkalio.fixFile")();
+  await commands.get("onza.fixFile")();
   assert.deepEqual(errors, []);
   assert.match(messages.at(-1), /Remaining errors: 0/);
 
-  await commands.get("orkalio.runFile")();
+  await commands.get("onza.runFile")();
   assert.deepEqual(errors, []);
-  assert.match(sent[0], /run .*sample\.oki/);
+  assert.match(sent[0], /run .*sample\.oz/);
 });
 
-test("resolveBinaryPath finds ~/.local/bin/orkalio when GUI PATH omits it", () => {
+test("resolveBinaryPath finds ~/.local/bin/onza when GUI PATH omits it", () => {
   const mockVscode = {
     workspace: {
       getConfiguration: (section) => ({
         inspect: () => undefined,
-        get: (_, fallback) => (section === "orkalio" ? "orkalio" : fallback),
+        get: (_, fallback) => (section === "onza" ? "onza" : fallback),
       }),
     },
   };
@@ -176,15 +176,15 @@ test("resolveBinaryPath finds ~/.local/bin/orkalio when GUI PATH omits it", () =
     platform: "darwin",
     homeDir: "/Users/tester",
     env: { PATH: "/usr/bin:/bin" },
-    existsSync: (p) => p === "/Users/tester/.local/bin/orkalio",
+    existsSync: (p) => p === "/Users/tester/.local/bin/onza",
   });
-  assert.equal(resolved, "/Users/tester/.local/bin/orkalio");
+  assert.equal(resolved, "/Users/tester/.local/bin/onza");
 
   const customVscode = {
     workspace: {
       getConfiguration: (section) => ({
         inspect: () =>
-          section === "orkalio" ? { globalValue: "~/custom/orkalio" } : undefined,
+          section === "onza" ? { globalValue: "~/custom/onza" } : undefined,
         get: (_, fallback) => fallback,
       }),
     },
@@ -195,7 +195,7 @@ test("resolveBinaryPath finds ~/.local/bin/orkalio when GUI PATH omits it", () =
     env: { PATH: "/usr/bin:/bin" },
     existsSync: () => false,
   });
-  assert.equal(customResolved, "/Users/tester/custom/orkalio");
+  assert.equal(customResolved, "/Users/tester/custom/onza");
 
   const enriched = buildCompilerEnv(
     { PATH: "/usr/bin:/bin" },

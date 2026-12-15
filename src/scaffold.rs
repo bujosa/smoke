@@ -289,7 +289,16 @@ impl ProjectPlan {
             ("target", starter.target.map(Json::s).unwrap_or(Json::Null)),
             (
                 "preview",
-                starter.preview.map(Json::s).unwrap_or(Json::Null),
+                starter
+                    .preview
+                    .map(|p| {
+                        Json::s(if self.brand == Brand::Onza {
+                            p.replace("/_orkalio/", "/_onza/")
+                        } else {
+                            p.to_owned()
+                        })
+                    })
+                    .unwrap_or(Json::Null),
             ),
             ("files", Json::Arr(self.paths().map(Json::s).collect())),
             (
@@ -477,13 +486,17 @@ fn render_project(
                     .trim(),
                 );
             let mut source = brand.text(&source);
-            if brand == Brand::Orkalio && path.ends_with(".ae") {
+            if brand == Brand::Onza {
+                source = source.replace("/_orkalio/docs", "/_onza/docs");
+            }
+            if matches!(brand, Brand::Onza | Brand::Orkalio) && path.ends_with(".ae") {
                 // Imports are resolved relative to the importing module by the loader.
+                let ext_quote = format!(".{}\"", brand.extension());
                 source = source
                     .split_inclusive('\n')
                     .map(|line| {
-                        if line.starts_with("import ") && line.trim_end().ends_with(".oki\"") {
-                            line.replacen(".oki\"", "\"", 1)
+                        if line.starts_with("import ") && line.trim_end().ends_with(&ext_quote) {
+                            line.replacen(&ext_quote, "\"", 1)
                         } else {
                             line.to_owned()
                         }
@@ -524,7 +537,18 @@ pub fn templates_json(language: usize, brand: Brand) -> Json {
                     ("entry", Json::s(brand.text(s.entry()))),
                     ("edit", Json::s(brand.text(s.edit))),
                     ("target", s.target.map(Json::s).unwrap_or(Json::Null)),
-                    ("preview", s.preview.map(Json::s).unwrap_or(Json::Null)),
+                    (
+                        "preview",
+                        s.preview
+                            .map(|p| {
+                                Json::s(if brand == Brand::Onza {
+                                    p.replace("/_orkalio/", "/_onza/")
+                                } else {
+                                    p.to_owned()
+                                })
+                            })
+                            .unwrap_or(Json::Null),
+                    ),
                     (
                         "example",
                         Json::s(format!("{} new {} demo", brand.binary(), s.name)),

@@ -479,7 +479,7 @@ fn dev_targets_are_ultralight_without_mobile_bloat() {
     let hook_src = fs::read_to_string(hook_path).unwrap();
     assert!(hook_src.contains("fs.watch"));
     assert!(hook_src.contains("swapCss"));
-    assert!(hook_src.contains("Orkalio Compile Error"));
+    assert!(hook_src.contains("Onza Compile Error"));
 
     let _ = fs::remove_dir_all(&dir);
 }

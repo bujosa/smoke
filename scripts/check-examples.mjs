@@ -20,7 +20,7 @@ const consoleOutput = new Map([
 const pages = ["archivos", "aurora", "chat", "eclipse", "luna/app", "marea", "norte/app", "ondas", "orbita", "pulso", "panel", "reservas", "tareas"];
 const projects = [
   ...[...consoleOutput.keys(), ...pages].map(name => ["examples/" + name + ".oki", consoleOutput.get(name)]),
-  ["examples/lotes.oki"], ["examples/hello.oki"], ["examples/checkout/app.oki"], ["examples/modular/app.oki"], ["apps/shop.ae"], ["apps/ai-studio.ae"],
+  ["examples/lotes.oki"], ["examples/hello.oki"], ["examples/checkout/app.oki"], ["examples/modular/app.oki"], ["examples/middleware/app.oz"], ["apps/shop.ae"], ["apps/ai-studio.ae"],
 ];
 const cwd = mkdtempSync(join(tmpdir(), "orkalio-examples-"));
 const options = {

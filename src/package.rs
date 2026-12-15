@@ -92,7 +92,12 @@ pub fn manifest_path(dir: &Path) -> PathBuf {
     }
     let format = Brand::CURRENT
         .into_iter()
-        .find(|b| dir.join(b.entry(false)).is_file() || dir.join(b.entry(true)).is_file())
+        .find(|b| {
+            b.extensions().iter().any(|ext| {
+                dir.join(format!("app.{ext}")).is_file()
+                    || dir.join(format!("src/lib.{ext}")).is_file()
+            })
+        })
         .unwrap_or(Brand::Aether);
     dir.join(format.manifest())
 }
@@ -105,11 +110,17 @@ pub fn module_candidates(name: &str, importer: &Path) -> Vec<String> {
     let brand = Brand::from_source(importer).unwrap_or_default();
     let mut out: Vec<String> = brand
         .candidates()
-        .map(|b| format!("{trimmed}.{}", b.extension()))
+        .flat_map(|b| {
+            b.extensions()
+                .iter()
+                .map(move |ext| format!("{trimmed}.{ext}"))
+        })
         .collect();
     for barrel in ["index", "mod", "lib"] {
         for b in brand.candidates() {
-            out.push(format!("{trimmed}/{barrel}.{}", b.extension()));
+            for ext in b.extensions() {
+                out.push(format!("{trimmed}/{barrel}.{ext}"));
+            }
         }
     }
     out

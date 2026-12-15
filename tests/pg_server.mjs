@@ -41,7 +41,7 @@ test("generated PostgreSQL server, typed RPC and competing queue consumers", { t
   assert.equal((await a("crear", ["rollback", -1]))._tag, "Err");
   const rows = async sql => (await pool.query(sql)).rows;
   assert.deepEqual(await rows('SELECT id FROM "Entrada"'), []);
-  assert.deepEqual(await rows('SELECT id FROM "orkalio:jobs"'), []);
+  assert.deepEqual(await rows('SELECT id FROM "onza:jobs"'), []);
   const results = await Promise.all([0,1,2,3,4,5].map(i => a("crear", ["O'Neil-" + i, i])));
   await b("ajustar", ["O'Neil-1", -2], 400);
   await b("crear", ["O'Neil-1", 1], 409);
@@ -53,12 +53,12 @@ test("generated PostgreSQL server, typed RPC and competing queue consumers", { t
   assert.deepEqual(list[0].etiquetas, ["a","b"]);
   assert.equal(list[0].nota.value, "hola");
   assert.equal((await a("buscar", ["o'neil-3"])).length, 1);
-  await pool.query(`UPDATE "orkalio:jobs" SET status='running',owner='expired',
+  await pool.query(`UPDATE "onza:jobs" SET status='running',owner='expired',
     lease_until=clock_timestamp()-interval '1 minute' WHERE payload=$1`, ["O'Neil-1"]);
   const processed = await Promise.all([a("procesar_cola"), b("procesar_cola")]);
   assert.equal(processed[0]+processed[1], 6);
   assert.equal((await b("listar", [0])).length, 1);
-  const dead = await rows('SELECT id, status, attempts FROM "orkalio:jobs"');
+  const dead = await rows('SELECT id, status, attempts FROM "onza:jobs"');
   assert.equal(dead.length, 1);
   assert.equal(dead[0].status, "dead");
   assert.equal(dead[0].attempts, 2);
@@ -67,5 +67,5 @@ test("generated PostgreSQL server, typed RPC and competing queue consumers", { t
   assert.equal(await b("reintentar", [dead[0].id]), false);
   assert.equal(await b("procesar_cola"), 1);
   assert.equal(await a("borrar", [3]), 2);
-  assert.deepEqual(await rows('SELECT completed::int FROM "orkalio:queue_totals"'), [{ completed: 6 }]);
+  assert.deepEqual(await rows('SELECT completed::int FROM "onza:queue_totals"'), [{ completed: 6 }]);
 });

@@ -2,12 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ ! -f repos/orkalio-docs/docs.oki ]; then
-  echo 'The Orkalio documentation checkout is missing at repos/orkalio-docs.' >&2
+if [ ! -f repos/onza-docs/docs.oz ]; then
+  echo 'The Onza documentation checkout is missing at repos/onza-docs.' >&2
   exit 1
 fi
-if [ -z "${ORKALIO_BIN:-}" ]; then
-  cargo build --release --bin orkalio
-  export ORKALIO_BIN="$(cd "${CARGO_TARGET_DIR:-target}/release" && pwd)/orkalio"
+if [ -z "${ONZA_BIN:-}" ]; then
+  cargo build --release --bin onza
+  export ONZA_BIN="$(cd "${CARGO_TARGET_DIR:-target}/release" && pwd)/onza"
 fi
-bash repos/orkalio-docs/scripts/build.sh
+export ORKALIO_BIN="$ONZA_BIN"
+bash repos/onza-docs/scripts/build.sh

@@ -91,7 +91,7 @@ try {
     : (await import("node:sqlite")).DatabaseSync;
   const fixture = new SQLite(database);
   try {
-    const lease = fixture.prepare(`UPDATE "orkalio:jobs" SET status='running', owner='previous', lease_until=? WHERE id=?`);
+    const lease = fixture.prepare(`UPDATE "onza:jobs" SET status='running', owner='previous', lease_until=? WHERE id=?`);
     lease.run(Date.now() + 60000, orphan);
     assert.equal(await c.send("/drain", {}), 0);
     lease.run(Date.now() - 1, orphan);

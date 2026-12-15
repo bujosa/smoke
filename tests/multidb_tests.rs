@@ -150,10 +150,10 @@ fn model_dsl_contracts_schema_and_mariadb_mongo_migrations() {
     let schema_json = export_schema(app_file.to_str().unwrap(), "Account").expect("Account schema");
     assert!(schema_json.contains("\"writeOnly\": true"));
     assert!(schema_json.contains("\"readOnly\": true"));
-    assert!(schema_json.contains("\"x-orkalio-db\": \"catalog\""));
-    assert!(schema_json.contains("\"x-orkalio-table\": \"user_accounts\""));
-    assert!(schema_json.contains("\"x-orkalio-timestamps\": true"));
-    assert!(schema_json.contains("\"x-orkalio-soft-delete\": true"));
+    assert!(schema_json.contains("\"x-onza-db\": \"catalog\""));
+    assert!(schema_json.contains("\"x-onza-table\": \"user_accounts\""));
+    assert!(schema_json.contains("\"x-onza-timestamps\": true"));
+    assert!(schema_json.contains("\"x-onza-soft-delete\": true"));
 
     // MariaDB / MySQL DDL
     let mysql = build_migration_with_dialect(&checked.program, SqlDialect::Mysql);
@@ -245,8 +245,8 @@ fn mariadb_mongo_targets_and_deploy_bundle_syntax_check() {
     assert!(mysql_server.contains("mysql2/promise"));
     assert!(mysql_server.contains("ORKALIO_MARIADB_URL"));
     let mysql_schema = fs::read_to_string(dir.join("mysql/schema.sql")).unwrap();
-    assert!(mysql_schema.contains("orkalio:jobs"));
-    assert!(mysql_schema.contains("orkalio:queue_totals"));
+    assert!(mysql_schema.contains("onza:jobs"));
+    assert!(mysql_schema.contains("onza:queue_totals"));
 
     let mongo_arts =
         build_program(&checked.program, BuildTarget::Mongo, &dir).expect("mongo build");

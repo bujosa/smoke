@@ -1,4 +1,4 @@
-// Zero-dependency VS Code / Cursor LSP client for `orkalio lsp` (no npm install required).
+// Zero-dependency VS Code / Cursor LSP client for `onza lsp` (no npm install required).
 const vscode = require("vscode");
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
@@ -21,7 +21,7 @@ function normalizeUriForOpenDocs(uriStr) {
   return parsed;
 }
 
-class OrkalioLspClient {
+class OnzaLspClient {
   constructor(binaryPath, workspaceRoot, diagCollection, onStateChange) {
     this.binaryPath = binaryPath;
     this.workspaceRoot = workspaceRoot;
@@ -50,7 +50,7 @@ class OrkalioLspClient {
       this.pending.clear();
       this.onStateChange("error", `${this.binaryPath}: ${err.message}`);
       vscode.window.showErrorMessage(
-        `Orkalio LSP failed to start ('${this.binaryPath}'): ${err.message}. Install 'orkalio' or set 'orkalio.binaryPath' in Settings.`
+        `Onza LSP failed to start ('${this.binaryPath}'): ${err.message}. Install 'onza' or set 'onza.binaryPath' in Settings.`
       );
     });
     this.proc.on("exit", (code) => {
@@ -160,7 +160,7 @@ class OrkalioLspClient {
             : vscode.DiagnosticSeverity.Error;
         const vd = new vscode.Diagnostic(range, d.message, sev);
         vd.code = d.code;
-        vd.source = d.source || "orkalio";
+        vd.source = d.source || "onza";
         return vd;
       });
       this.diagCollection.set(uri, diags);
@@ -186,26 +186,26 @@ async function activate(context) {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || null;
   let currentBinary = resolveBinaryPath(vscode, root);
 
-  const diagCollection = vscode.languages.createDiagnosticCollection("orkalio");
+  const diagCollection = vscode.languages.createDiagnosticCollection("onza");
   context.subscriptions.push(diagCollection);
 
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  statusBar.command = "orkalio.menu";
-  statusBar.text = "$(sync~spin) Orkalio";
-  statusBar.tooltip = "Starting Orkalio language server…";
+  statusBar.command = "onza.menu";
+  statusBar.text = "$(sync~spin) Onza";
+  statusBar.tooltip = "Starting Onza language server…";
   statusBar.show();
   context.subscriptions.push(statusBar);
 
   function updateStatus(state, detail) {
     if (state === "starting") {
-      statusBar.text = "$(sync~spin) Orkalio";
-      statusBar.tooltip = `Starting Orkalio LSP (${detail}) — Click for quick actions`;
+      statusBar.text = "$(sync~spin) Onza";
+      statusBar.tooltip = `Starting Onza LSP (${detail}) — Click for quick actions`;
     } else if (state === "ready") {
-      statusBar.text = "$(check) Orkalio";
-      statusBar.tooltip = `Orkalio LSP active (${detail}) — Click for quick actions`;
+      statusBar.text = "$(check) Onza";
+      statusBar.tooltip = `Onza LSP active (${detail}) — Click for quick actions`;
     } else {
-      statusBar.text = "$(warning) Orkalio LSP";
-      statusBar.tooltip = `Orkalio LSP offline (${detail}) — Click for quick actions or Restart LSP`;
+      statusBar.text = "$(warning) Onza LSP";
+      statusBar.tooltip = `Onza LSP offline (${detail}) — Click for quick actions or Restart LSP`;
     }
   }
 
@@ -232,7 +232,7 @@ async function activate(context) {
     }
     diagCollection.clear();
     currentBinary = resolveBinaryPath(vscode, root);
-    client = new OrkalioLspClient(currentBinary, root, diagCollection, updateStatus);
+    client = new OnzaLspClient(currentBinary, root, diagCollection, updateStatus);
     await client.start();
     syncOpenDocuments();
   }
@@ -246,6 +246,7 @@ async function activate(context) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (
+        e.affectsConfiguration("onza.binaryPath") ||
         e.affectsConfiguration("orkalio.binaryPath") ||
         e.affectsConfiguration("toco.binaryPath") ||
         e.affectsConfiguration("aether.binaryPath")

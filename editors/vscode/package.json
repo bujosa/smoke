@@ -1,13 +1,13 @@
 {
-  "name": "aether-lang",
-  "displayName": "Orkalio · Full-stack language",
-  "description": "Create, run, test, and verify Orkalio projects. Zero-dependency LSP diagnostics, completion, formatting, quick fixes, snippets, and syntax highlighting for .oki, .toco and .ae.",
-  "version": "1.5.1",
-  "publisher": "aether-lang",
+  "name": "onza-lang",
+  "displayName": "Onza · Full-stack language",
+  "description": "Create, run, test, and verify Onza projects. Zero-dependency LSP diagnostics, completion, formatting, quick fixes, snippets, and syntax highlighting for .oz and .onza.",
+  "version": "1.6.0",
+  "publisher": "onza-lang",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bujosa/orkalio-vscode.git"
+    "url": "https://github.com/bujosa/onza-vscode.git"
   },
   "engines": {
     "vscode": "^1.80.0"
@@ -19,21 +19,20 @@
     "Snippets"
   ],
   "keywords": [
-    "orkalio",
-    "oki",
-    "aether",
-    "toco",
+    "onza",
+    "oz",
     "full-stack",
     "lsp",
-    "ai-agent"
+    "ai-agent",
+    "native"
   ],
   "activationEvents": [
     "onLanguage:aether",
-    "onCommand:orkalio.newProject",
-    "onCommand:orkalio.doctor",
-    "workspaceContains:**/*.oki",
-    "workspaceContains:**/orkalio.json",
-    "workspaceContains:**/aether.json"
+    "onCommand:onza.newProject",
+    "onCommand:onza.doctor",
+    "workspaceContains:**/*.oz",
+    "workspaceContains:**/*.onza",
+    "workspaceContains:**/onza.json"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -41,23 +40,20 @@
       {
         "id": "aether",
         "aliases": [
-          "Orkalio",
-          "orkalio",
-          "oki",
-          "Toco",
-          "toco",
-          "Aether",
-          "aether"
+          "Onza",
+          "onza",
+          "oz"
         ],
         "extensions": [
+          ".oz",
+          ".onza",
           ".oki",
-          ".toco",
           ".ae"
         ],
         "configuration": "./language-configuration.json",
         "icon": {
-          "light": "./orkalio.png",
-          "dark": "./orkalio.png"
+          "light": "./onza.png",
+          "dark": "./onza.png"
         }
       }
     ],
@@ -69,26 +65,13 @@
       }
     ],
     "configuration": {
-      "title": "Orkalio",
+      "title": "Onza",
       "properties": {
-        "orkalio.binaryPath": {
+        "onza.binaryPath": {
           "type": "string",
-          "default": "orkalio",
+          "default": "onza",
           "scope": "machine",
-          "description": "Absolute path to the Orkalio compiler. Defaults to 'orkalio' on PATH or ~/.local/bin/orkalio."
-        },
-        "toco.binaryPath": {
-          "type": "string",
-          "default": "toco",
-          "scope": "machine",
-          "description": "Path to the Toco compiler. The default uses toco on PATH.",
-          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
-        },
-        "aether.binaryPath": {
-          "type": "string",
-          "default": "aether",
-          "description": "Path to the `aether` compiler binary.",
-          "deprecationMessage": "For the new compiler set orkalio.binaryPath."
+          "description": "Absolute path to the Onza compiler. Defaults to 'onza' on PATH or ~/.local/bin/onza."
         }
       }
     },
@@ -100,73 +83,73 @@
     ],
     "commands": [
       {
-        "command": "orkalio.newProject",
-        "category": "Orkalio",
+        "command": "onza.newProject",
+        "category": "Onza",
         "title": "New Project",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.generate",
-        "category": "Orkalio",
+        "command": "onza.generate",
+        "category": "Onza",
         "title": "Generate Module",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.verify",
-        "category": "Orkalio",
+        "command": "onza.verify",
+        "category": "Onza",
         "title": "Verify Project",
         "icon": "$(check-all)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.runFile",
-        "category": "Orkalio",
+        "command": "onza.runFile",
+        "category": "Onza",
         "title": "Run Current File",
         "icon": "$(play)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.devServer",
-        "category": "Orkalio",
+        "command": "onza.devServer",
+        "category": "Onza",
         "title": "Start Dev Server",
         "icon": "$(radio-tower)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.runTests",
-        "category": "Orkalio",
+        "command": "onza.runTests",
+        "category": "Onza",
         "title": "Run Tests",
         "icon": "$(beaker)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.fixFile",
-        "category": "Orkalio",
+        "command": "onza.fixFile",
+        "category": "Onza",
         "title": "Auto-Fix Current File",
         "icon": "$(wrench)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.doctor",
-        "category": "Orkalio",
+        "command": "onza.doctor",
+        "category": "Onza",
         "title": "Check Runtimes (Doctor)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.restartLsp",
-        "category": "Orkalio",
+        "command": "onza.restartLsp",
+        "category": "Onza",
         "title": "Restart Language Server",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.showOutput",
-        "category": "Orkalio",
+        "command": "onza.showOutput",
+        "category": "Onza",
         "title": "Show Output",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "orkalio.menu",
-        "category": "Orkalio",
+        "command": "onza.menu",
+        "category": "Onza",
         "title": "Quick Actions",
         "enablement": "isWorkspaceTrusted"
       }
@@ -174,32 +157,30 @@
     "menus": {
       "editor/title": [
         {
-          "command": "orkalio.runFile",
+          "command": "onza.runFile",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@1"
         },
         {
-          "command": "orkalio.runTests",
+          "command": "onza.runTests",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@2"
         },
         {
-          "command": "orkalio.verify",
+          "command": "onza.verify",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@3"
         }
       ]
     }
   },
-  "icon": "orkalio.png",
+  "icon": "onza.png",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
       "description": "Syntax and snippets are available. Project commands and the compiler require workspace trust.",
       "restrictedConfigurations": [
-        "toco.binaryPath",
-        "aether.binaryPath",
-        "orkalio.binaryPath"
+        "onza.binaryPath"
       ]
     }
   }

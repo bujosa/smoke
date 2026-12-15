@@ -150,17 +150,22 @@ pub fn emit_sdk(program: &Program, lang: SdkLang) -> String {
         SdkLang::Python => emit_python_sdk(program),
     };
     // Keep existing imports and avoid masking a user-defined type.
-    if brand == crate::brand::Brand::Orkalio
-        && !program.items.iter().any(|item| match item {
-            Item::Model(m) => m.name == "OrkalioClient",
-            Item::Enum(e) => e.name == "OrkalioClient",
+    let alias = match brand {
+        crate::brand::Brand::Onza => Some("OnzaClient"),
+        crate::brand::Brand::Orkalio => Some("OrkalioClient"),
+        _ => None,
+    };
+    if let Some(alias_name) = alias {
+        if !program.items.iter().any(|item| match item {
+            Item::Model(m) => m.name == alias_name,
+            Item::Enum(e) => e.name == alias_name,
             _ => false,
-        })
-    {
-        out.push_str(match lang {
-            SdkLang::TypeScript => "\nexport { AetherClient as OrkalioClient };\n",
-            SdkLang::Python => "\nOrkalioClient = AetherClient\n",
-        });
+        }) {
+            out.push_str(&match lang {
+                SdkLang::TypeScript => format!("\nexport {{ AetherClient as {alias_name} }};\n"),
+                SdkLang::Python => format!("\n{alias_name} = AetherClient\n"),
+            });
+        }
     }
     out
 }

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Onza">
+  <defs>
+    <linearGradient id="onza-gold" x1="18%" y1="8%" x2="82%" y2="96%">
+      <stop offset="0%" stop-color="#FFD46B"/>
+      <stop offset="48%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="onza-badge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#151A24"/>
+      <stop offset="100%" stop-color="#090B10"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#onza-badge)"/>
+  <g transform="translate(0 3)">
+    <!-- Minimalist geometric Jaguar silhouette -->
+    <path fill="url(#onza-gold)" d="M 92 63 L 128 56 L 164 63 L 180 43 Q 193 40 200 53 L 207 83 L 217 115 L 202 146 L 185 158 L 171 186 L 148 206 Q 128 215 108 206 L 85 186 L 71 158 L 54 146 L 39 115 L 49 83 L 56 53 Q 63 40 76 43 Z"/>
+    <!-- Subtle sunlit nose-bridge plane -->
+    <path fill="#FFF4CC" opacity="0.34" d="M 116 106 L 140 106 L 135 148 L 121 148 Z"/>
+    <!-- Inner ear cutouts -->
+    <path fill="#0B0D12" d="M 64 58 L 81 56 L 74 78 Z"/>
+    <path fill="#0B0D12" d="M 192 58 L 175 56 L 182 78 Z"/>
+    <!-- Jaguar forehead rosette markings -->
+    <path fill="#0B0D12" d="M 128 67 L 135 84 L 128 97 L 121 84 Z"/>
+    <path fill="#0B0D12" d="M 100 73 L 110 78 L 105 95 L 95 90 Z"/>
+    <path fill="#0B0D12" d="M 156 73 L 146 78 L 151 95 L 161 90 Z"/>
+    <!-- Piercing slanted eye sockets -->
+    <path fill="#0B0D12" d="M 59 109 L 109 119 L 99 135 L 67 127 Z"/>
+    <path fill="#0B0D12" d="M 197 109 L 147 119 L 157 135 L 189 127 Z"/>
+    <!-- Razor-sharp luminous eyes -->
+    <path fill="#FFFDF5" d="M 69 115 L 102 122 L 94 129 L 73 123 Z"/>
+    <path fill="#FFFDF5" d="M 187 115 L 154 122 L 162 129 L 183 123 Z"/>
+    <!-- Cheekbone contour slashes -->
+    <path fill="#0B0D12" d="M 58 139 L 92 147 L 83 156 L 67 148 Z"/>
+    <path fill="#0B0D12" d="M 198 139 L 164 147 L 173 156 L 189 148 Z"/>
+    <!-- Broad Jaguar nose & muzzle cleft -->
+    <path fill="#0B0D12" d="M 107 151 L 149 151 L 139 168 L 128 173 L 117 168 Z"/>
+    <path fill="#0B0D12" d="M 124 170 L 132 170 L 132 183 L 155 191 L 150 198 L 128 189 L 106 198 L 101 191 L 124 183 Z"/>
+  </g>
+</svg>

@@ -178,6 +178,6 @@ pub fn export_with_audio(
     String::from_utf8_lossy(&result.stdout)
         .lines()
         .rev()
-        .find_map(|line| line.strip_prefix("__ORKALIO_VIDEO__").map(str::to_owned))
+        .find_map(|line| line.strip_prefix("__ONZA_VIDEO__").map(str::to_owned))
         .ok_or_else(|| "Missing video export report".into())
 }

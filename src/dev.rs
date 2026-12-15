@@ -516,7 +516,15 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         initial.files.entries.len() + initial.program.stylesheets.len(),
         start.elapsed().as_millis()
     );
-    let preview = if !has_web { "/_orkalio/docs" } else { "" };
+    let preview = if !has_web {
+        if bin == "onza" {
+            "/_onza/docs"
+        } else {
+            "/_orkalio/docs"
+        }
+    } else {
+        ""
+    };
     println!(
         "[{bin}] Watching for changes — live dev server ({runtime}) at http://localhost:{port}{preview}"
     );
@@ -686,7 +694,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     }
 }
 
-const DEV_HOOK_MJS: &str = r##"// Orkalio Ultralight Dev HMR Hook (only loaded by `orkalio dev`, never in production builds)
+const DEV_HOOK_MJS: &str = r##"// Onza Ultralight Dev HMR Hook (only loaded by `onza dev`, never in production builds)
 import fs from "node:fs";
 import path from "node:path";
 
@@ -747,7 +755,7 @@ const CLIENT_SNIPPET = `
       (d.hint ? '<div style="color:#93c5fd;margin-top:6px;font-size:13px;">Hint: ' + String(d.hint).replace(/</g, "&lt;") + '</div>' : '') +
       '</div>'
     ).join("");
-    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Orkalio Compile Error</h2>' + items + '</div>';
+    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Onza Compile Error</h2>' + items + '</div>';
   }
   function clearOverlay() { if (overlay) { overlay.remove(); overlay = null; } }
   function swapCss(buildId) {

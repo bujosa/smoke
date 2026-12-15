@@ -415,8 +415,8 @@ const marks = ["data-ae-ssr", "data-ae-ssr-view", "data-ae-ssr-route"];
     tags.forEach((tag, i) => assert.equal(root.find(tag), kept[i], tag + " is the served one"));
     assert.deepEqual(kinds(), [], "no placeholder is left");
     assert.equal(root.all().some((el) => el.className.includes("ae-ssr-hole")), false);
-    const engines = root.all().map((el) => el.localName).filter((tag) => tag.startsWith("orkalio-"));
-    assert.deepEqual(engines, ["orkalio-canvas", "orkalio-solid", "orkalio-landscape"]);
+    const engines = root.all().map((el) => el.localName).filter((tag) => tag.startsWith("onza-"));
+    assert.deepEqual(engines, ["onza-canvas", "onza-solid", "onza-landscape"]);
     assert.ok(root.textContent.includes("Hidden until opened"), "the open modal is drawn by the browser");
   } else {
     assert.fail("unknown mode " + mode);
@@ -803,7 +803,7 @@ fn assert_kit_page(html: &str) {
     );
     assert_eq!(root.matches("data-ae-hole=").count(), 4);
     assert_lacks(root, "<canvas");
-    assert_lacks(root, "<orkalio-");
+    assert_lacks(root, "<onza-");
     assert_lacks(root, "<svg");
     assert_lacks(root, "Hidden until opened");
 

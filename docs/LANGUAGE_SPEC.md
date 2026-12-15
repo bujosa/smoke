@@ -1,6 +1,6 @@
 # Orkalio · Especificación del lenguaje
 
-Orkalio (`.oki`) comparte modelos, servicios, vistas y pruebas entre servidor, web y móvil. [Primeros pasos y editor](ORKALIO.md). También se admiten proyectos de Toco (`.toco`) y Aether (`.ae`).
+Orkalio (`.oki`) comparte modelos, servicios, vistas y pruebas entre servidor, web y móvil. [Primeros pasos y editor](ONZA.md). También se admiten proyectos de Toco (`.toco`) y Aether (`.ae`).
 
 ## Una lista compartida en un archivo
 
@@ -291,7 +291,7 @@ curl -X POST http://localhost:3000/api/items -H 'Content-Type: application/json'
 curl http://localhost:3000/api/items
 ```
 
-Para [probar las notas en el móvil](ORKALIO.md#prueba-las-notas-en-el-móvil) usa Expo Go para SDK 52 y deja la API en ejecución. Para móvil ejecuta `orkalio build` desde el proyecto, entra en `dist/mobile` y usa `npm install`, `npm run typecheck` y `npm start`. Para paquetes usa `orkalio test` y `orkalio pkg pack`. La plantilla `worker` usa SQLite para conservar las tareas en un archivo local.
+Para [probar las notas en el móvil](ONZA.md#prueba-las-notas-en-el-móvil) usa Expo Go para SDK 52 y deja la API en ejecución. Para móvil ejecuta `orkalio build` desde el proyecto, entra en `dist/mobile` y usa `npm install`, `npm run typecheck` y `npm start`. Para paquetes usa `orkalio test` y `orkalio pkg pack`. La plantilla `worker` usa SQLite para conservar las tareas en un archivo local.
 
 ## Colas y workers
 
@@ -332,7 +332,7 @@ El archivo `src/product.oki` contiene el modelo, las rutas de `/api/products` y 
 3. Revisa los diagnósticos con `orkalio check --json`. Tanto `orkalio fix` como `orkalio fmt --write` modifican el código.
 4. En un proyecto de confianza, ejecuta `orkalio verify --json`. El comando detiene el proceso si falla la comprobación o una prueba.
 
-El cliente MCP puede [consultar los esquemas de las herramientas y crear una API](ORKALIO.md#agentes-de-ia-y-mcp). Para el editor, `orkalio lsp` ofrece diagnósticos, definiciones y sugerencias por stdio.
+El cliente MCP puede [consultar los esquemas de las herramientas y crear una API](ONZA.md#agentes-de-ia-y-mcp). Para el editor, `orkalio lsp` ofrece diagnósticos, definiciones y sugerencias por stdio.
 
 ### Decisiones de diseño
 
@@ -358,7 +358,7 @@ Todas las comprobaciones están siempre activas en `run`, `check`, `test`, `buil
 
 Las rutas relativas parten de la carpeta del archivo que importa. `import "./src/models"` busca primero un módulo con la misma extensión. Escribe la extensión si quieres elegir explícitamente entre `models.oki` y `models.ae`.
 
-Después de añadir una biblioteca con `orkalio add utils --path ../utils`, usa `import "utils"` para cargarla o `import { clamp } from "utils/lib"` para seleccionar una función. El [ejemplo completo](ORKALIO.md#comparte-una-función-entre-proyectos) incluye una prueba de la biblioteca. Revisa `orkalio.lock` y usa `orkalio pkg audit` para inspeccionar los permisos.
+Después de añadir una biblioteca con `orkalio add utils --path ../utils`, usa `import "utils"` para cargarla o `import { clamp } from "utils/lib"` para seleccionar una función. El [ejemplo completo](ONZA.md#comparte-una-función-entre-proyectos) incluye una prueba de la biblioteca. Revisa `orkalio.lock` y usa `orkalio pkg audit` para inspeccionar los permisos.
 
 ### Estados y patrones
 
@@ -670,11 +670,11 @@ El cuerpo introduce tres variables de solo lectura. `frame_ms: Int` trunca los m
 - El motor funde los efectos predeterminados con el inicio del siguiente ciclo durante el último cuarto, con un máximo de 1,25 segundos. El movimiento sigue hacia delante y conserva la semilla. Para las fórmulas de `field` y las formas que dibujes tú, haz coincidir los extremos de la trayectoria.
 - Admite `if`, `for`, `if let` y `match` para decidir qué dibujar. Los controles de interfaz van fuera del lienzo. En Expo, el código de la aplicación calcula las capas y una WebView local las dibuja. La velocidad efectiva depende del dispositivo.
 
-`orkalio video app.oki --out clip.mp4` usa el estado inicial. La opción `--audio pista.mp3` requiere un archivo local y FFmpeg con AAC. Se codifica la primera pista en AAC a 192 kb/s, con recorte o silencio hasta la duración del vídeo. Sin la opción el vídeo carece de pista de audio. La salida tiene `ceil(duration * fps / 1000)` fotogramas. Si las dimensiones son impares, añade un píxel al borde correspondiente para H.264. El destino se crea al terminar y debe estar libre. Consulta la [guía de grabación](ORKALIO.md#exporta-un-mp4).
+`orkalio video app.oki --out clip.mp4` usa el estado inicial. La opción `--audio pista.mp3` requiere un archivo local y FFmpeg con AAC. Se codifica la primera pista en AAC a 192 kb/s, con recorte o silencio hasta la duración del vídeo. Sin la opción el vídeo carece de pista de audio. La salida tiene `ceil(duration * fps / 1000)` fotogramas. Si las dimensiones son impares, añade un píxel al borde correspondiente para H.264. El destino se crea al terminar y debe estar libre. Consulta la [guía de grabación](ONZA.md#exporta-un-mp4).
 
 ### Paisajes
 
-`Landscape` dibuja una escena 16:9 con un ciclo de 20 segundos. Las olas reflejan el cielo y la costa del fotograma actual. Se usa como elemento sin hijos, con argumentos por nombre. Admite `alt` para describir el paisaje, `key` para reiniciar la instancia y `class` para estilos web. En un recorte con CSS, `--landscape-position` controla el punto de encuadre. Consulta el [ejemplo Norte](ORKALIO.md#luz-del-norte).
+`Landscape` dibuja una escena 16:9 con un ciclo de 20 segundos. Las olas reflejan el cielo y la costa del fotograma actual. Se usa como elemento sin hijos, con argumentos por nombre. Admite `alt` para describir el paisaje, `key` para reiniciar la instancia y `class` para estilos web. En un recorte con CSS, `--landscape-position` controla el punto de encuadre. Consulta el [ejemplo Norte](ONZA.md#luz-del-norte).
 
 | Propiedad | Valores | Predeterminado |
 | --- | --- | --- |
@@ -718,7 +718,7 @@ route "/" -> Faro
 
 El cliente envía `multipart/form-data` a `POST /_aether/upload`. El límite de 5 MiB se aplica al archivo y se reservan hasta 16 KiB adicionales para la envoltura. `on_upload` recibe la ruta relativa `/_aether/files/...`. `Image` y `Avatar` en móvil resuelven estas rutas con la dirección de la API. `on_error` es opcional. La cancelación no llama a ninguno de los dos controladores.
 
-Por defecto las cargas son públicas. `ORKALIO_UPLOAD_ACCESS=private` exige un token Bearer para subir y descargar. La ruta pertenece al usuario autenticado. Un cambio de modo no migra los archivos previos. Consulta [Archivos privados](ORKALIO.md#archivos-privados).
+Por defecto las cargas son públicas. `ORKALIO_UPLOAD_ACCESS=private` exige un token Bearer para subir y descargar. La ruta pertenece al usuario autenticado. Un cambio de modo no migra los archivos previos. Consulta [Archivos privados](ONZA.md#archivos-privados).
 
 ### Rutas HTTP y tareas programadas
 
@@ -795,7 +795,7 @@ Las siguientes notas agrupan las funciones por versión. Para consultar los coma
 1. **UI Optimista declarativa (`optimistic { ... }`):** captura instantáneamente el estado reactivo de la vista (`view`), actualiza la vista antes de recibir la respuesta, y revierte automáticamente el estado ante cualquier `Err` (`E0310` impide su uso fuera de `view`).
 2. **WebSockets bidireccionales y presencia (`on_channel` + `realtime.*`):** motor RFC 6455 sin dependencias en Node 24 y `Bun.serve` nativo en Bun en el mismo puerto (`/_aether/ws?channel=...`, `/_aether/ws/publish`, `/_aether/ws/stats`), con `realtime.publish(ch, msg)`, `realtime.presence(ch)` y `on_channel "room" (msg: String) { ... }` en Web y Mobile.
 3. **Target Web-Standard Edge (`--target edge`):** compila servicios, REST, OpenAPI 3.1, `@cache`, `@rate_limit` y relaciones `@ref` a `edge/worker.mjs` + `wrangler.toml` con **cero imports `node:*`** listo para Cloudflare Workers, Deno Deploy y Vercel Edge.
-4. El ZIP incluye el archivo VSIX. Sigue la [guía de instalación en VS Code y Cursor](ORKALIO.md#vs-code-y-cursor). Desde el repositorio, `bash scripts/pack-vsix.sh` genera el VSIX y `install.sh` instala el compilador localmente.
+4. El ZIP incluye el archivo VSIX. Sigue la [guía de instalación en VS Code y Cursor](ONZA.md#vs-code-y-cursor). Desde el repositorio, `bash scripts/pack-vsix.sh` genera el VSIX y `install.sh` instala el compilador localmente.
 
 ---
 

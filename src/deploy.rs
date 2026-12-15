@@ -168,16 +168,16 @@ COPY dist/c/main.c ./main.c
 RUN gcc -std=c11 -O3 -ffunction-sections -fdata-sections -Wl,--gc-sections -s main.c -o /app-server -pthread -lm -ldl
 
 FROM alpine:3.21
-RUN apk add --no-cache{sqlite_pkg} && adduser -D -H orkalio && mkdir -p /data && chown orkalio:orkalio /data
+RUN apk add --no-cache{sqlite_pkg} && adduser -D -H onza && mkdir -p /data && chown onza:onza /data
 WORKDIR /app
 COPY --from=builder /app-server ./server
-USER orkalio
-ENV ORKALIO_HOST=0.0.0.0 \
+USER onza
+ENV ONZA_HOST=0.0.0.0 \
     PORT=3000 \
-    ORKALIO_DB_PATH=/data/{name}.db
+    ONZA_DB_PATH=/data/{name}.db
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=2s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/_aether/health || exit 1
+  CMD wget -qO- http://127.0.0.1:3000/_onza/health || exit 1
 
 CMD ["./server"]
 "#,

@@ -8,7 +8,7 @@ cp index.html styles.css app.js "$contents/Resources/"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>local.orkalio.$name</string>
+<key>CFBundleIdentifier</key><string>local.onza.$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>

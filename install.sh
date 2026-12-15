@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Install Orkalio (plus compatible Aether and Toco aliases).
-# Downloads a prebuilt GitHub Release binary in ~1s when available, or builds from source.
+# Install Onza (.oz) — downloads a prebuilt GitHub Release binary in ~1s, or builds from source.
 set -euo pipefail
 
-REPO="${ORKALIO_REPO:-bujosa/orkalio}"
-INSTALL_DIR="${ORKALIO_INSTALL_DIR:-${TOCO_INSTALL_DIR:-${AETHER_INSTALL_DIR:-$HOME/.orkalio/bin}}}"
-FROM_SOURCE="${ORKALIO_FROM_SOURCE:-0}"
+REPO="${ONZA_REPO:-bujosa/onza}"
+INSTALL_DIR="${ONZA_INSTALL_DIR:-$HOME/.local/bin}"
+FROM_SOURCE="${ONZA_FROM_SOURCE:-0}"
 for arg in "$@"; do
   if [ "$arg" = "--source" ]; then
     FROM_SOURCE="1"
@@ -31,28 +30,23 @@ install_prebuilt() {
   [ -n "$target" ] || return 1
   command -v curl >/dev/null 2>&1 || return 1
   command -v tar >/dev/null 2>&1 || return 1
-  url="https://github.com/${REPO}/releases/latest/download/orkalio-${target}.tar.gz"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
-  echo "Downloading prebuilt Orkalio (${target})…"
-  if ! curl -fsSL "$url" -o "$tmp/orkalio.tar.gz" 2>/dev/null; then
+  echo "Downloading prebuilt Onza (${target})…"
+  url="https://github.com/${REPO}/releases/latest/download/onza-${target}.tar.gz"
+  if ! curl -fsSL "$url" -o "$tmp/onza.tar.gz" 2>/dev/null; then
     return 1
   fi
-  tar -xzf "$tmp/orkalio.tar.gz" -C "$tmp"
-  [ -x "$tmp/orkalio" ] || return 1
+  tar -xzf "$tmp/onza.tar.gz" -C "$tmp"
+  [ -x "$tmp/onza" ] || return 1
   mkdir -p "$INSTALL_DIR"
-  for bin in orkalio toco aether; do
-    if [ -x "$tmp/$bin" ]; then
-      install -m 755 "$tmp/$bin" "$INSTALL_DIR/$bin"
-    fi
-  done
+  install -m 755 "$tmp/onza" "$INSTALL_DIR/onza"
   return 0
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 INSTALLED=0
 
-# Prefer 1-second prebuilt binary unless building inside a local dev checkout or --source requested.
 if [ "$FROM_SOURCE" != "1" ] && [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
   if install_prebuilt; then
     INSTALLED=1
@@ -65,32 +59,26 @@ if [ "$INSTALLED" != "1" ]; then
   if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
     TMP_SRC="$(mktemp -d)"
     trap 'rm -rf "$TMP_SRC"' EXIT
-    git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_SRC/orkalio"
-    SCRIPT_DIR="$TMP_SRC/orkalio"
+    git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_SRC/onza"
+    SCRIPT_DIR="$TMP_SRC/onza"
   fi
-  echo "Building Orkalio, Toco, and Aether from source (0 external crates)…"
-  (cd "$SCRIPT_DIR" && cargo build --release --bins --quiet)
+  echo "Building Onza from source (0 external crates)…"
+  (cd "$SCRIPT_DIR" && cargo build --release --bin onza --quiet)
   BIN_DIR="$SCRIPT_DIR/target/release"
-  if [ ! -x "$BIN_DIR/orkalio" ]; then
-    echo "Build failed: expected '$BIN_DIR/orkalio'." >&2
+  if [ ! -x "$BIN_DIR/onza" ]; then
+    echo "Build failed: expected '$BIN_DIR/onza'." >&2
     exit 1
   fi
   mkdir -p "$INSTALL_DIR"
-  for bin in orkalio toco aether; do
-    install -m 755 "$BIN_DIR/$bin" "$INSTALL_DIR/$bin"
-  done
+  install -m 755 "$BIN_DIR/onza" "$INSTALL_DIR/onza"
 fi
 
-for bin in orkalio toco aether; do
-  if [ -x "$INSTALL_DIR/$bin" ]; then
-    "$INSTALL_DIR/$bin" --version
-  fi
-done
-"$INSTALL_DIR/orkalio" doctor || true
+"$INSTALL_DIR/onza" --version
+"$INSTALL_DIR/onza" doctor || true
 
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) printf '\nAdd Orkalio to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;;
+  *) printf '\nAdd Onza to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;;
 esac
-printf '\nCreate your first app:\n  orkalio new hello\n  cd hello\n  orkalio dev\n'
-printf '\nDocs & help:  orkalio help   |   Español: orkalio help --es\n'
+printf '\nCreate your first app:\n  onza new simple hello\n  cd hello\n  onza dev\n'
+printf '\nDocs & help:  onza help   |   Español: onza help --es\n'

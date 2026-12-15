@@ -1,16 +1,20 @@
 [package]
 name = "aether"
-default-run = "orkalio"
-version = "1.5.1"
+default-run = "onza"
+version = "1.6.0"
 edition = "2021"
 rust-version = "1.80"
-description = "Orkalio (.oki) — Full-stack language for people and AI agents"
+description = "Onza (.oz) — Full-stack language for people and AI agents"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[[bin]]
+name = "onza"
+path = "src/onza.rs"
 
 [[bin]]
 name = "aether"

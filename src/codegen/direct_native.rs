@@ -330,7 +330,7 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
 
     let text_seg_size = (CODE_OFF + code.len()).div_ceil(PAGE) * PAGE;
     let linkedit_vmaddr = TEXT_VMADDR + text_seg_size as u64;
-    let ident = b"orkalio-bin\0";
+    let ident = b"onza-bin\0";
     let n_code_slots = text_seg_size / CS_PAGE;
     let cd_hdr_size: u32 = 88;
     let ident_off = cd_hdr_size;

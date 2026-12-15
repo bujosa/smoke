@@ -1,4 +1,4 @@
-// Zero-dependency compiler path & runtime environment resolver for Orkalio
+// Zero-dependency compiler path & runtime environment resolver for Onza (and Orkalio/Toco/Aether)
 // (handles GUI launches on macOS/Linux/Windows where PATH omits ~/.local/bin, ~/.bun/bin, nvm, homebrew).
 const fs = require("node:fs");
 const os = require("node:os");
@@ -106,12 +106,17 @@ function buildCompilerEnv(baseEnv = process.env, opts = {}) {
 }
 
 function getConfiguredBinary(vscode) {
+  const onzaCfg = vscode.workspace.getConfiguration("onza");
+  const onzaInspected = onzaCfg.inspect ? onzaCfg.inspect("binaryPath") : null;
   const cfg = vscode.workspace.getConfiguration("orkalio");
   const orkalioInspected = cfg.inspect ? cfg.inspect("binaryPath") : null;
   const tocoInspected = vscode.workspace.getConfiguration("toco").inspect?.("binaryPath");
   const legacyInspected = vscode.workspace.getConfiguration("aether").inspect?.("binaryPath");
 
   return (
+    onzaInspected?.workspaceFolderValue ||
+    onzaInspected?.workspaceValue ||
+    onzaInspected?.globalValue ||
     orkalioInspected?.workspaceFolderValue ||
     orkalioInspected?.workspaceValue ||
     orkalioInspected?.globalValue ||
@@ -121,7 +126,7 @@ function getConfiguredBinary(vscode) {
     legacyInspected?.workspaceFolderValue ||
     legacyInspected?.workspaceValue ||
     legacyInspected?.globalValue ||
-    cfg.get("binaryPath", "orkalio")
+    onzaCfg.get("binaryPath", "onza")
   );
 }
 
@@ -140,7 +145,7 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
       }
     });
 
-  const configured = getConfiguredBinary(vscode) || "orkalio";
+  const configured = getConfiguredBinary(vscode) || "onza";
   if (!isBareCommand(configured)) {
     if (configured.startsWith("~/")) {
       return path.join(homeDir, configured.slice(2));
@@ -149,9 +154,6 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
   }
 
   const pathDirs = (env.PATH || "").split(path.delimiter).filter(Boolean);
-  const fromPath = findInDirs(configured, pathDirs, platform, existsFn);
-  if (fromPath) return fromPath;
-
   const fallbackDirs =
     platform === "win32"
       ? [
@@ -167,7 +169,15 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
           workspaceRoot ? path.join(workspaceRoot, "target", "release") : "",
         ];
 
-  return findInDirs(configured, fallbackDirs, platform, existsFn) || configured;
+  const candidates = configured === "onza" ? ["onza", "orkalio"] : [configured];
+  for (const name of candidates) {
+    const fromPath = findInDirs(name, pathDirs, platform, existsFn);
+    if (fromPath) return fromPath;
+    const fromFallback = findInDirs(name, fallbackDirs, platform, existsFn);
+    if (fromFallback) return fromFallback;
+  }
+
+  return configured;
 }
 
 module.exports = { resolveBinaryPath, getConfiguredBinary, buildCompilerEnv };

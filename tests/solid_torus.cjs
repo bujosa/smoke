@@ -131,7 +131,7 @@ route "/" -> Anillo
     await new Promise(resolve => setImmediate(resolve));
   };
   await flush();
-  const solid = window.document.querySelector("orkalio-solid");
+  const solid = window.document.querySelector("onza-solid");
   assert.equal(solid.getAttribute("kind"), "torus");
   assert.equal(solid.getAttribute("aria-label"), "Anillo");
   const faces = () => [...solid.shadowRoot.querySelectorAll("path")].filter(p => p.getAttribute("stroke") === "#B9FFF0");

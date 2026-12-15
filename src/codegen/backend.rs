@@ -1198,7 +1198,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
     stores() { return { default: { driver: "sqlite", path: dbPath, models: Object.keys(schema) } }; },
     __queueStore(create = true) {
       if (jobStore) return jobStore;
-      if (!create && !tableExists("orkalio:jobs")) return null;
+      if (!create && !tableExists("onza:jobs")) return null;
       const store = __ae_sqlite_queue(conn, prep, dbPath !== ":memory:");
       // First use in a transaction can roll back the queue schema itself.
       if (!txDepth) jobStore = store;
@@ -1482,7 +1482,7 @@ async function createAetherDb() {
 
   function openNamedStore(storeName) {
     const safeName = String(storeName || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
-    const envKey = "ORKALIO_DB_" + safeName.toUpperCase() + "_PATH";
+    const envKey = "ONZA_DB_" + safeName.toUpperCase() + "_PATH";
     const namedPath = typeof process !== "undefined" ? (process.env[envKey] || "") : "";
     if (SqliteCtor) {
       let dbPath;
@@ -3326,8 +3326,9 @@ const __aeHandleHttp = async (req, res) => {
   const qIdx = rawUrl.indexOf("?");
   let pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
   const search = qIdx === -1 ? "" : rawUrl.slice(qIdx);
-  if (pathname.charCodeAt(1) === 95 && pathname.startsWith("/_orkalio/")) {
-    pathname = "/_aether/" + pathname.slice(10);
+  if (pathname.charCodeAt(1) === 95) {
+    if (pathname.startsWith("/_orkalio/")) pathname = "/_aether/" + pathname.slice(10);
+    else if (pathname.startsWith("/_onza/")) pathname = "/_aether/" + pathname.slice(7);
   }
   let __cachedUrl = null;
   const getUrl = () => __cachedUrl || (__cachedUrl = new URL(pathname + search, "http://localhost"));
@@ -4028,6 +4029,7 @@ function __aeWsEncodeText(text) {
 function __aeNodeWsUpgrade(req, socket) {
   const url = new URL(req.url || "/", "http://localhost");
   if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
+  else if (url.pathname.startsWith("/_onza/")) url.pathname = "/_aether/" + url.pathname.slice(7);
   if (url.pathname !== "/_aether/ws" || !__aeOriginAllowed(req.headers.origin)) {
     socket.destroy();
     return;
@@ -4215,8 +4217,9 @@ if (__useBunNative) {
       const qIdx = pathAndQuery.indexOf("?");
       let pathname = qIdx === -1 ? pathAndQuery : pathAndQuery.slice(0, qIdx);
       const search = qIdx === -1 ? "" : pathAndQuery.slice(qIdx);
-      if (pathname.charCodeAt(1) === 95 && pathname.startsWith("/_orkalio/")) {
-        pathname = "/_aether/" + pathname.slice(10);
+      if (pathname.charCodeAt(1) === 95) {
+        if (pathname.startsWith("/_orkalio/")) pathname = "/_aether/" + pathname.slice(10);
+        else if (pathname.startsWith("/_onza/")) pathname = "/_aether/" + pathname.slice(7);
       }
       if (pathname.charCodeAt(1) === 95 && pathname === "/_aether/ws") {
         const ch = (new URL(rawUrl)).searchParams.get("channel") || "default";

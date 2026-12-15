@@ -57,7 +57,8 @@ pub fn emit_mobile(program: &Program) -> String {
     out.push_str(
         r#"const __ae_localAPI = __DEV__ && Platform.OS === "android"
   ? "http://10.0.2.2:3000" : "http://localhost:3000";
-const AETHER_API_URL = (process.env.EXPO_PUBLIC_ORKALIO_API_URL?.trim()
+const AETHER_API_URL = (process.env.EXPO_PUBLIC_ONZA_API_URL?.trim()
+  || process.env.EXPO_PUBLIC_ORKALIO_API_URL?.trim()
   || process.env.EXPO_PUBLIC_AETHER_API_URL?.trim() || __ae_localAPI).replace(/\/+$/, "");
 "#,
     );

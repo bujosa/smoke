@@ -4,10 +4,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const compiler = compilerPath(process.argv[2]);
-const workspace = mkdtempSync(join(tmpdir(), "orkalio-mcp-"));
+const isOnza = basename(compiler).toLowerCase().startsWith("onza");
+const brand = isOnza ? "onza" : "orkalio";
+const brandTitle = isOnza ? "Onza" : "Orkalio";
+const ext = isOnza ? "oz" : "oki";
+const clientAlias = isOnza ? "OnzaClient" : "OrkalioClient";
+const workspace = mkdtempSync(join(tmpdir(), `${brand}-mcp-`));
 const requests = [];
 const checks = new Map();
 const exercised = new Set();
@@ -22,7 +27,7 @@ function request(method, params, check) {
 }
 
 function call(tool, args, check, expectError = false) {
-  const name = "orkalio_" + tool;
+  const name = `${brand}_${tool}`;
   request("tools/call", { name, arguments: args }, result => {
     const text = result.content[0].text;
     assert.equal(result.isError, expectError, name + " " + text.slice(0, 160));
@@ -38,19 +43,19 @@ const starters = ["fullstack", "simple", "endpoint", "api", "web", "mobile", "ed
 let catalog;
 let passed = 0;
 request("initialize", { protocolVersion: "2024-11-05", capabilities: {},
-  clientInfo: { name: "orkalio-check", version: "1" } }, r => assert.equal(r.serverInfo.name, "orkalio-mcp"));
+  clientInfo: { name: `${brand}-check`, version: "1" } }, r => assert.equal(r.serverInfo.name, `${brand}-mcp`));
 request("notifications/initialized", {});
 request("tools/list", {}, r => {
   catalog = r.tools.map(t => t.name);
   for (const name of ["check", "test", "build", "verify"]) {
-    const schema = r.tools.find(t => t.name === "orkalio_" + name).inputSchema;
+    const schema = r.tools.find(t => t.name === `${brand}_${name}`).inputSchema;
     assert.equal(schema.properties.strict, undefined);
     if (name === "build" || name === "verify") {
       for (const target of ["html","native"]) assert.ok(schema.properties.target.enum.includes(target));
     }
   }
 });
-call("spec", {}, text => assert.match(text, /Orkalio/));
+call("spec", {}, text => assert.match(text, new RegExp(brandTitle)));
 call("spec", { core: true }, text => {
   assert.match(text, /## Core Rules/);
   assert.doesNotMatch(text, /## UI Primitives/);
@@ -82,7 +87,7 @@ for (const template of starters) {
   });
   call("new", args, r => {
     assert.deepEqual(r.files, plan.files);
-    assert.ok(r.entry.endsWith(".oki"));
+    assert.ok(r.entry.endsWith(`.${ext}`));
   });
   call("new", args, null, true);
   if (template === "minimal" || template === "animation") {
@@ -92,25 +97,25 @@ for (const template of starters) {
   }
   if (template === "web") {
     call("build", {dir, target: "html", strict: true}, null, true);
-    call("context", {file: dir + "/app.oki"}, r => {
+    call("context", {file: `${dir}/app.${ext}`}, r => {
       assert.deepEqual(r.stylesheets, ["styles.css"]);
       assert.deepEqual(r.themes, ["Tinta"]);
       assert.match(r.brief, /styles\.css/);
     });
   }
   if (template === "mobile") {
-    call("outline", {file: dir + "/app.oki"}, r => assert.equal(r.themes[0].name, "Calma"));
+    call("outline", {file: `${dir}/app.${ext}`}, r => assert.equal(r.themes[0].name, "Calma"));
   }
   if (template === "endpoint") {
-    call("openapi", {file: dir + "/app.oki"}, r => assert.ok(r.paths["/hello"].get));
-    call("context", {file: dir + "/app.oki"}, r => {
+    call("openapi", {file: `${dir}/app.${ext}`}, r => assert.ok(r.paths["/hello"].get));
+    call("context", {file: `${dir}/app.${ext}`}, r => {
       assert.equal(r.http_routes, 1);
       assert.equal(r.tests, 1);
-      assert.equal(readFileSync(join(workspace,dir,"app.oki"),"utf8"),readFileSync(join(root,"examples/hello.oki"),"utf8"));
+      assert.equal(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), readFileSync(join(root, "examples/hello.oki"), "utf8"));
     });
   }
   if (template === "simple") {
-    call("context", {file: dir + "/app.oki"}, r => {
+    call("context", {file: `${dir}/app.${ext}`}, r => {
       assert.equal(r.http_routes, 6);
       assert.equal(r.tests, 1);
       assert.match(r.brief, /TaskApi/);
@@ -130,7 +135,7 @@ for (const template of starters) {
     if (template === "routines") {
       assert.deepEqual(r.artifacts.map(a => a.target), ["console"]);
       assert.equal(r.tests_passed, 2);
-      assert.match(readFileSync(join(workspace, dir, "app.oki"), "utf8"), /spawn \{/);
+      assert.match(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), /spawn \{/);
     }
     if (template === "endpoint") assert.deepEqual(r.artifacts.map(a => a.target), ["server"]);
     if (template === "animation") assert.deepEqual(r.artifacts.map(a => a.target), ["html"]);
@@ -140,7 +145,7 @@ for (const template of starters) {
   });
 }
 
-const file = { file: "demo-api/app.oki" };
+const file = { file: `demo-api/app.${ext}` };
 call("check", { ...file, strict: true }, r => assert.equal(r.error_count, 0));
 call("context", file, r => assert.equal(r.error_count, 0));
 call("outline", file, r => assert.ok(r.models.length >= 2));
@@ -148,13 +153,13 @@ call("symbol", { ...file, symbol: "Product" }, r => assert.equal(r.symbol, "Prod
 call("schema", { ...file, model: "Product" }, r => assert.ok(r.$defs.Product));
 call("openapi", file, r => assert.ok(r.paths["/api/products"].post));
 call("migrate", file, r => assert.match(r.sql, /Product/));
-call("sdk", file, text => assert.match(text, /OrkalioClient/));
+call("sdk", file, text => assert.match(text, new RegExp(clientAlias)));
 call("test", file, r => assert.equal(r.passed, 4));
 call("build", { dir: "demo-api" }, r => assert.equal(r.artifacts[0].target, "server"));
 call("pkg_preview", { dir: "demo-package" }, r => {
   assert.equal(r.dry_run, true);
-  assert.ok(r.files.includes("src/lib.oki"));
-  assert.ok(r.files.includes("orkalio.json"));
+  assert.ok(r.files.includes(`src/lib.${ext}`));
+  assert.ok(r.files.includes(`${brand}.json`));
   assert.match(r.integrity, /[0-9a-f]{64}$/);
   assert.ok(!existsSync(join(workspace, "demo-package", r.package + "-" + r.version + ".tar.gz")));
 });
@@ -168,9 +173,9 @@ call("fmt", file, r => assert.ok(r.formatted));
 try {
   // Compiler errors must be machine-readable even when the MCP call succeeds.
   const invalid = "fn sample() { let bad = 42.toFixed(101) }";
-  writeFileSync(join(workspace, "invalid.oki"), invalid);
+  writeFileSync(join(workspace, `invalid.${ext}`), invalid);
   request("tools/call", {
-    name: "orkalio_check", arguments: { file: "invalid.oki", strict: true },
+    name: `${brand}_check`, arguments: { file: `invalid.${ext}`, strict: true },
   }, result => {
     assert.equal(result.isError, false);
     const report = JSON.parse(result.content[0].text);
@@ -201,7 +206,7 @@ try {
   }
   assert.equal(checks.size, 0, "Missing responses");
   assert.deepEqual([...exercised].sort(), catalog.sort());
-  console.log(JSON.stringify({ ok: true, tools: exercised.size, starters: starters.length, tests_passed: passed }));
+  console.log(JSON.stringify({ ok: true, brand, tools: exercised.size, starters: starters.length, tests_passed: passed }));
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }

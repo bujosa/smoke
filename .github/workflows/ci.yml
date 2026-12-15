@@ -1,4 +1,4 @@
-name: Orkalio CI
+name: Onza CI
 
 on:
   push:
@@ -73,14 +73,14 @@ jobs:
           ./target/release/aether build apps/shop.ae --target edge --out dist-shop-edge --minify
           node --check dist-shop-edge/edge/worker.mjs
           ! grep -q "node:" dist-shop-edge/edge/worker.mjs
-          bash scripts/pack-vsix.sh /tmp/aether-ci.vsix
+          bash scripts/pack-vsix.sh /tmp/onza-ci.vsix
           node --check editors/vscode/binary.js
           node --check editors/vscode/extension.js
           node --check editors/vscode/commands.js
           node --test tests/editor_commands.cjs
-          ./target/release/orkalio help new --es
-          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/orkalio mcp | grep -q orkalio_generate
-          compiler="$PWD/target/release/orkalio"
+          ./target/release/onza help new --es
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/onza mcp | grep -q onza_generate
+          compiler="$PWD/target/release/onza"
           starters="$(mktemp -d)"
           "$compiler" build apps/ai-studio.ae --target mobile --strict --minify --out "$starters/studio"
           (
@@ -89,9 +89,9 @@ jobs:
             npm run typecheck
           )
           for tmpl in fullstack simple endpoint api web mobile edge worker minimal console routines package; do
-            "$compiler" new "$tmpl" "$starters/ci-orkalio-$tmpl"
+            "$compiler" new "$tmpl" "$starters/ci-onza-$tmpl"
             (
-              cd "$starters/ci-orkalio-$tmpl"
+              cd "$starters/ci-onza-$tmpl"
               "$compiler" check
               "$compiler" test
               if [ "$tmpl" = package ]; then

@@ -1,6 +1,6 @@
 
-if (typeof customElements !== "undefined" && !customElements.get("orkalio-solid")) {
-  customElements.define("orkalio-solid", class extends HTMLElement {
+if (typeof customElements !== "undefined" && !customElements.get("onza-solid")) {
+  customElements.define("onza-solid", class extends HTMLElement {
     static get observedAttributes() { return ["kind","speed","particles","paused"]; }
     constructor() {
       super();
@@ -80,6 +80,6 @@ if (typeof customElements !== "undefined" && !customElements.get("orkalio-solid"
   });
 }
 function __ae_solid({kind, particles, speed, paused, alt}, children, key, cssClass) {
-  return __ae_h("orkalio-solid", {kind, particles, speed, paused, tabindex: 0, role:"img",
+  return __ae_h("onza-solid", {kind, particles, speed, paused, tabindex: 0, role:"img",
     "aria-label":alt || kind || "3D",style:"display:block;touch-action:none;cursor:grab;user-select:none"},[],key,cssClass);
 }

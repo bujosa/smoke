@@ -446,21 +446,24 @@ fn orkalio_markdown_examples_check_and_run() {
         include_str!("../docs/LANGUAGE_SPEC.md"),
     ] {
         let mut examples = 0;
-        for block in doc.split("```oki\n").skip(1) {
-            let (code, _) = block.split_once("\n```").expect("unclosed .oki example");
-            fs::write(dir.join("demo.oki"), code).unwrap();
-            orkalio(dir, &["check", "demo.oki"]);
-            if code.lines().any(|line| line.starts_with("test ")) {
-                orkalio(dir, &["test", "demo.oki"]);
+        for (fence, ext) in [("```onza\n", "oz"), ("```oz\n", "oz"), ("```oki\n", "oki")] {
+            for block in doc.split(fence).skip(1) {
+                let (code, _) = block.split_once("\n```").expect("unclosed code example");
+                let demo = format!("demo.{ext}");
+                fs::write(dir.join(&demo), code).unwrap();
+                orkalio(dir, &["check", &demo]);
+                if code.lines().any(|line| line.starts_with("test ")) {
+                    orkalio(dir, &["test", &demo]);
+                }
+                examples += 1;
             }
-            examples += 1;
         }
         assert!(examples > 0);
     }
 
     // Each snippet belongs to its own walkthrough and insertion point.
     let snippet = |heading: &str| {
-        include_str!("../docs/ORKALIO.md")
+        include_str!("../docs/ONZA.md")
             .split_once(heading)
             .unwrap()
             .1

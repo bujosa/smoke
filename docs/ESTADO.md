@@ -4,7 +4,7 @@ Esta versión de desarrollo se probó en macOS con Apple Silicon. El kit incluye
 
 ## Programas sin ceremonia
 
-Ejecuta `orkalio run examples/guion.oki`. El archivo mezcla un modelo, una función y sentencias sueltas, sin `fn main` ni `uses`. La guía empieza ahora por [Tu primer programa](ORKALIO.md#tu-primer-programa).
+Ejecuta `orkalio run examples/guion.oki`. El archivo mezcla un modelo, una función y sentencias sueltas, sin `fn main` ni `uses`. La guía empieza ahora por [Tu primer programa](ONZA.md#tu-primer-programa).
 
 - Las sentencias sueltas (`let`, `for`, `while`, `if`, `match`, `spawn`, asignaciones y llamadas) se ejecutan en orden.
 - El punto de entrada no declara `uses [...]`. Las demás funciones sí.
@@ -30,19 +30,19 @@ Novedades de `1.5.0-dev.12`:
 
 ## Canales y rutinas con ámbito
 
-Ejecuta `orkalio run examples/canales.oki` para enviar un saludo. El ejemplo también prueba la selección de un solo mensaje y la cancelación. La [guía de canales](ORKALIO.md#envía-un-mensaje-entre-rutinas) incluye los límites del búfer y del bloque.
+Ejecuta `orkalio run examples/canales.oki` para enviar un saludo. El ejemplo también prueba la selección de un solo mensaje y la cancelación. La [guía de canales](ONZA.md#envía-un-mensaje-entre-rutinas) incluye los límites del búfer y del bloque.
 
 ## Rutinas y lambdas
 
-Ejecuta `orkalio new routines demo --es`, entra con `cd demo` y usa `orkalio run`. El ejemplo imprime `20`. La [guía de concurrencia](ORKALIO.md#lambda-y-rutinas-concurrentes) muestra una llamada directa, un lote limitado y la API `POST /api/lotes`.
+Ejecuta `orkalio new routines demo --es`, entra con `cd demo` y usa `orkalio run`. El ejemplo imprime `20`. La [guía de concurrencia](ONZA.md#lambda-y-rutinas-concurrentes) muestra una llamada directa, un lote limitado y la API `POST /api/lotes`.
 
 ## Primera API
 
-Con `orkalio` en el PATH, ejecuta `orkalio new endpoint saludo --es` y entra con `cd saludo`. Comprueba el ejemplo con `orkalio test`. Deja `orkalio dev` activo y abre [GET /hello](http://localhost:3000/hello). El [tutorial](ORKALIO.md#tu-primer-endpoint-http) explica cómo cambiar el mensaje, recibir un nombre y comprobar el JSON con curl. En el kit también tienes `ejemplos/mi-saludo` preparado.
+Con `orkalio` en el PATH, ejecuta `orkalio new endpoint saludo --es` y entra con `cd saludo`. Comprueba el ejemplo con `orkalio test`. Deja `orkalio dev` activo y abre [GET /hello](http://localhost:3000/hello). El [tutorial](ONZA.md#tu-primer-endpoint-http) explica cómo cambiar el mensaje, recibir un nombre y comprobar el JSON con curl. En el kit también tienes `ejemplos/mi-saludo` preparado.
 
 ## Animación en Orkalio
 
-Abre `Eclipse.html` para alinear los discos sobre el mar y modificar los reflejos en `examples/eclipse.oki`. Abre `Pulso.html` para elegir Aurora, Mar o Plasma, quitar la nieve y pausar el salto. En `examples/pulso.oki` puedes cambiar la gravedad, los contactos y la semilla de las partículas. `Ondas.html` muestra una fórmula por píxel escrita en `examples/ondas.oki`. Para empezar desde cero usa `orkalio new animation viaje --es`. La [guía](ORKALIO.md#exporta-un-mp4) explica cómo grabar una escena en vídeo.
+Abre `Eclipse.html` para alinear los discos sobre el mar y modificar los reflejos en `examples/eclipse.oki`. Abre `Pulso.html` para elegir Aurora, Mar o Plasma, quitar la nieve y pausar el salto. En `examples/pulso.oki` puedes cambiar la gravedad, los contactos y la semilla de las partículas. `Ondas.html` muestra una fórmula por píxel escrita en `examples/ondas.oki`. Para empezar desde cero usa `orkalio new animation viaje --es`. La [guía](ONZA.md#exporta-un-mp4) explica cómo grabar una escena en vídeo.
 
 ## Luz del norte
 

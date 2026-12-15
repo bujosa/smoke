@@ -30,7 +30,7 @@ test("solid projection culls hidden faces and drag is independent of display ref
 });
 
 test("generated web app supports keyboard rotation, pause, reduced motion and cleanup",async t=>{
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"orkalio-solid-"));
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"onza-solid-"));
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
   const compiler=process.env.ORKALIO_BIN || path.resolve("target/release/orkalio");
   execFileSync(compiler,["build","examples/orbita.oki","--target","web","--minify","--strict","--out",cwd]);
@@ -52,7 +52,7 @@ test("generated web app supports keyboard rotation, pause, reduced motion and cl
     await new Promise(resolve=>setImmediate(resolve));
   };
   await flush();
-  const solid=window.document.querySelector("orkalio-solid");
+  const solid=window.document.querySelector("onza-solid");
   const paths=()=>solid.shadowRoot.querySelectorAll("path");
   assert.ok(paths().length>20);
   assert.equal(frames.size,0);

@@ -53,7 +53,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("new", Name, "Create an app or package", "Crea una app o un paquete",
             &["--template name", "--list", "--dry-run", "--es", "--json"], "new api catalog"),
         command("run", Project, "Run a console program or start the app server", "Ejecuta un programa de consola o inicia el servidor de la app",
-            &["--port 3000"], "run hola.oki"),
+            &["--port 3000"], "run hola.ae"),
         command("dev", Project, "Start a local server with live reload", "Inicia el servidor local con recarga automática",
             &["--port 3000"], "dev --port 4000"),
         command("check", Project, "Find errors without running the app", "Busca errores sin ejecutar la app", &["--json"], "check"),
@@ -61,7 +61,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("build", Project, "Compile your app into dist/", "Compila la app en dist/",
             &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "build --target web"),
         command("video", Project, "Render one Canvas or Landscape to MP4", "Graba un Canvas o Landscape en MP4",
-            &["--out dist/video.mp4", "--audio track.mp3", "--json"], "video app.oki --out clip.mp4"),
+            &["--out dist/video.mp4", "--audio track.mp3", "--json"], "video app.ae --out clip.mp4"),
         command("verify", Project, "Check, test and build a project", "Verifica, prueba y compila el proyecto",
             &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "verify --minify"),
         command("doctor", Nothing, "Check local runtimes", "Comprueba si tienes Bun o Node", &["--es", "--json"], "doctor"),
@@ -107,7 +107,11 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
 ];
 
 fn available(cmd: &Command) -> bool {
-    cmd.name != "run" || brand() == aether::brand::Brand::Orkalio
+    cmd.name != "run"
+        || matches!(
+            brand(),
+            aether::brand::Brand::Onza | aether::brand::Brand::Orkalio
+        )
 }
 
 fn commands() -> impl Iterator<Item = &'static Command> {
@@ -230,7 +234,11 @@ fn ui_help(component: Option<&str>, language: usize, json: bool) -> Result<(), S
             } else if *name == "Canvas" {
                 println!("\n  Canvas(width: 960, height: 540, duration: 4000, fps: 30) {{\n    Circle(x: 80 + progress * 800, y: 270, radius: 32)\n  }}");
                 println!("{}", ["Inside Canvas use frame_ms, seconds and progress. Draw Circle, Rect, Line, Shape, Particles or Shader.", "Dentro de Canvas usa frame_ms, seconds y progress. Dibuja con Circle, Rect, Line, Shape, Particles o Shader."][language]);
-                println!("  {} video app.oki --out clip.mp4", brand().binary());
+                println!(
+                    "  {} video app.{} --out clip.mp4",
+                    brand().binary(),
+                    brand().extension()
+                );
             } else if *name == "Shader" {
                 println!(
                     r##"
@@ -523,7 +531,13 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         subcommand = format!("pkg {sub}");
         name = &subcommand;
     }
-    if helping && name == "run" && brand() != aether::brand::Brand::Orkalio {
+    if helping
+        && name == "run"
+        && !matches!(
+            brand(),
+            aether::brand::Brand::Onza | aether::brand::Brand::Orkalio
+        )
+    {
         name = "dev";
     }
     let cmd = GROUPS

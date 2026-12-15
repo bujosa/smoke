@@ -130,8 +130,8 @@ try {
     { name: "hello", file: "examples/hello.oki", route: "/hello" },
     { name: "tareas", file: "examples/tareas.oki", route: "/_aether/health" },
   ];
-  if (existsSync(path.join(root, "repos/orkalio-todo/todo.oki"))) {
-    projects.push({ name: "todo", file: "repos/orkalio-todo/todo.oki", route: "/_aether/health" });
+  if (existsSync(path.join(root, "repos/onza-todo/todo.oz"))) {
+    projects.push({ name: "todo", file: "repos/onza-todo/todo.oz", route: "/_onza/health" });
   }
 
   const report = {

@@ -80,7 +80,7 @@ pub fn generate(file: &Path, kind: &str, name: &str, preview: bool) -> Result<Js
     let entry = file.canonicalize().map_err(|e| e.to_string())?;
     let parent = entry.parent().ok_or("Missing project folder")?;
     let ext = crate::brand::Brand::from_source(&entry)
-        .ok_or("Expected an .oki, .toco or .ae source file")?
+        .ok_or("Expected an .oz, .onza, .oki, .toco or .ae source file")?
         .extension();
     let dir = if parent.ends_with("src") { "" } else { "src/" };
     let rel = format!("{dir}{slug}.{ext}");
@@ -92,7 +92,11 @@ pub fn generate(file: &Path, kind: &str, name: &str, preview: bool) -> Result<Js
         ));
     }
     let original = fs::read_to_string(&entry).map_err(|e| e.to_string())?;
-    let specifier = rel.strip_suffix(".oki").unwrap_or(&rel);
+    let specifier = rel
+        .strip_suffix(".oz")
+        .or_else(|| rel.strip_suffix(".onza"))
+        .or_else(|| rel.strip_suffix(".oki"))
+        .unwrap_or(&rel);
     let import = format!("import \"./{specifier}\"");
     let change = format!(
         "{}{import}\n",

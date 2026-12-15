@@ -51,7 +51,7 @@
   },
   "View": {
     "prefix": "view",
-    "body": ["view ${1:Welcome}() uses [ui] {","  render {","    Page(title: \"$1\", theme: \"focus\") {","      Heading(\"${2:Hello, Orkalio!}\")","    }","  }","}","","route \"/${3:welcome}\" -> $1"]
+    "body": ["view ${1:Welcome}() uses [ui] {","  render {","    Page(title: \"$1\", theme: \"focus\") {","      Heading(\"${2:Hello, Onza!}\")","    }","  }","}","","route \"/${3:welcome}\" -> $1"]
   },
   "Test": {
     "prefix": "test",
