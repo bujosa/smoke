@@ -2,7 +2,7 @@
   "name": "aether-lang",
   "displayName": "Orkalio · Full-stack language",
   "description": "Create, run, test, and verify Orkalio projects. Zero-dependency LSP diagnostics, completion, formatting, quick fixes, snippets, and syntax highlighting for .oki, .toco and .ae.",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "publisher": "aether-lang",
   "license": "MIT",
   "repository": {

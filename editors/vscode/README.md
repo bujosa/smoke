@@ -14,11 +14,11 @@ Open any `.oki`, `.toco`, or `.ae` file to get:
 
 ### From VSIX
 ```bash
-code --install-extension orkalio-vscode-1.5.0.vsix --force
+code --install-extension orkalio-vscode-1.5.1.vsix --force
 # Cursor
-cursor --install-extension orkalio-vscode-1.5.0.vsix --force
+cursor --install-extension orkalio-vscode-1.5.1.vsix --force
 # Antigravity
-agy --install-extension orkalio-vscode-1.5.0.vsix --force
+agy --install-extension orkalio-vscode-1.5.1.vsix --force
 ```
 
 Or in the editor: **Extensions → `...` → Install from VSIX…**

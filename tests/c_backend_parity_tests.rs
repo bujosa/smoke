@@ -413,8 +413,8 @@ service Catalog {
 
   @get "/api/nums"
   fn nums() -> List<Int> {
-    let xs = [40, 10, 30, 20]
-    xs.sorted().take(3)
+    let xs = [40, 10, 30, 20, 50]
+    xs.sorted().skip(1).take(3).reverse()
   }
 }
 
@@ -454,9 +454,22 @@ route "/" -> CatalogView
         "GX3 (14600) must precede Sonet (20900): {body}"
     );
 
-    // 2. Natural 0-arg .sorted().take(3)
+    // 2. Natural 0-arg .sorted().skip(1).take(3).reverse() -> [40,30,20]
     let nums = server.request("GET", "/api/nums", "", 200);
-    assert_eq!(nums.trim(), "[10,20,30]");
+    assert_eq!(nums.trim(), "[40,30,20]");
+
+    // Reject unknown Page width literal at check time
+    let bad = analyze(
+        "bad_page_width.oki",
+        "view V uses [ui] { render { Page(width: \"huge\") { Text(\"hi\") } } }\nroute \"/\" -> V\n",
+    );
+    assert!(
+        bad.diagnostics
+            .iter()
+            .any(|d| d.message.contains("Unknown Page width")),
+        "{:#?}",
+        bad.diagnostics
+    );
 
     // 3. HEAD on @get route returns 200 OK + Content-Length matching GET + empty body
     let mut head_sock = TcpStream::connect(&server.address).expect("connect head");

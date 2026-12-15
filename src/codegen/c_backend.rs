@@ -2249,6 +2249,10 @@ impl<'a> CScope<'a> {
                         self.pending.push_str(&format!("  {val};\n"));
                         continue;
                     }
+                    if name == "_" {
+                        self.pending.push_str(&format!("  (void)({val});\n"));
+                        continue;
+                    }
                     let var = self.alloc(name, ty.clone());
                     self.pending
                         .push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
@@ -2349,6 +2353,33 @@ impl<'a> CScope<'a> {
             let ecty = elem.c_type();
             self.pending.push_str(&format!(
                 "  int64_t {nv} = ({n_expr});\n  size_t {nv}_u = {nv} <= 0 ? 0u : ((size_t){nv} < {xs}.len ? (size_t){nv} : {xs}.len);\n  {cty} {dest} = {{ {nv}_u ? ({ecty}*)ae_arena_copy(__a, {xs}.data, {nv}_u * sizeof({ecty})) : NULL, {nv}_u, {nv}_u }};\n"
+            ));
+            return Ok((dest, ty));
+        }
+        if field == "skip" {
+            if args.len() != 1 {
+                return Err(C_LIMIT);
+            }
+            let n_expr = self.typed_expr(&args[0].value, CTy::Int)?;
+            let dest = self.fresh("skip");
+            let nv = self.fresh("n");
+            let cty = ty.c_type();
+            let ecty = elem.c_type();
+            self.pending.push_str(&format!(
+                "  int64_t {nv} = ({n_expr});\n  size_t {nv}_off = {nv} <= 0 ? 0u : ((size_t){nv} < {xs}.len ? (size_t){nv} : {xs}.len);\n  size_t {nv}_rem = {xs}.len - {nv}_off;\n  {cty} {dest} = {{ {nv}_rem ? ({ecty}*)ae_arena_copy(__a, {xs}.data + {nv}_off, {nv}_rem * sizeof({ecty})) : NULL, {nv}_rem, {nv}_rem }};\n"
+            ));
+            return Ok((dest, ty));
+        }
+        if field == "reverse" {
+            if !args.is_empty() {
+                return Err(C_LIMIT);
+            }
+            let dest = self.fresh("rev");
+            let ri = self.fresh("ri");
+            let cty = ty.c_type();
+            let ecty = elem.c_type();
+            self.pending.push_str(&format!(
+                "  {cty} {dest} = {{ {xs}.len ? ({ecty}*)ae_arena_alloc(__a, {xs}.len * sizeof({ecty})) : NULL, {xs}.len, {xs}.len }};\n  for (size_t {ri} = 0; {ri} < {xs}.len; ++{ri}) {{ {dest}.data[{ri}] = {xs}.data[{xs}.len - 1u - {ri}]; }}\n"
             ));
             return Ok((dest, ty));
         }
@@ -2961,6 +2992,8 @@ impl<'a> CScope<'a> {
                                 | "last"
                                 | "push"
                                 | "take"
+                                | "skip"
+                                | "reverse"
                                 | "sorted"
                                 | "map"
                                 | "filter"
@@ -4427,17 +4460,21 @@ static bool ae_db_open(void) {
   const char *dbp = getenv("ORKALIO_DB_PATH");
   if (!dbp || !*dbp) dbp = getenv("AETHER_DB_PATH");
   if (mem && strcmp(mem, "1") == 0) {
-    dbp = ":memory:";
-  } else if (!dbp || !*dbp) {
-    mkdir(".aether-data", 0755);
-    dbp = ".aether-data/orkalio-c.db";
+    snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), ":memory:");
+  } else if (dbp && *dbp) {
+    snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), "%s", dbp);
+  } else {
+    const char *ddir = getenv("ORKALIO_DATA_DIR");
+    if (!ddir || !*ddir) ddir = getenv("AETHER_DATA_DIR");
+    if (!ddir || !*ddir) ddir = ".aether-data";
+    mkdir(ddir, 0755);
+    snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), "%s/orkalio-c.db", ddir);
   }
-  ae_db_is_mem = (strcmp(dbp, ":memory:") == 0);
-  snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), "%s", dbp);
+  ae_db_is_mem = (strcmp(ae_db_path_buf, ":memory:") == 0);
   /* SQLITE_OPEN_READWRITE (2) | SQLITE_OPEN_CREATE (4) | SQLITE_OPEN_NOMUTEX (0x8000): writes serialized by ae_sqlite_mu */
   int open_rc = ae_sqlite.open_v2
-    ? ae_sqlite.open_v2(dbp, &ae_db, 2 | 4 | 0x00008000, NULL)
-    : ae_sqlite.open(dbp, &ae_db);
+    ? ae_sqlite.open_v2(ae_db_path_buf, &ae_db, 2 | 4 | 0x00008000, NULL)
+    : ae_sqlite.open(ae_db_path_buf, &ae_db);
   if (open_rc != 0 || !ae_db) return false;
   ae_sqlite.exec(ae_db, "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456;", NULL, NULL, NULL);
   return true;
@@ -4536,7 +4573,7 @@ static bool ae_db_finish(AeQuery *q) {
   }
   return changed;
 }
-static void ae_db_init_table(const char *create, const char *seq) {
+static inline void ae_db_init_table(const char *create, const char *seq) {
   sqlite3_stmt *st = NULL;
   AeQuery q = ae_db_query(&st, create, true, 0, NULL);
   ae_db_finish(&q);

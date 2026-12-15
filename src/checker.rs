@@ -2715,6 +2715,23 @@ impl<'a> Checker<'a> {
                             if tag == "Page" && pname == "theme" {
                                 self.check_theme_reference(&prop.value);
                             }
+                            if tag == "Page" && pname == "width" {
+                                if let ExprKind::Str(w) = &prop.value.kind {
+                                    if !matches!(w.as_str(), "full" | "wide" | "lg" | "md" | "sm") {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E0131",
+                                                "ui",
+                                                format!("Unknown Page width '{}'", w),
+                                                prop.value.span,
+                                            )
+                                            .with_hint(
+                                                r#"Use one of: "full", "wide", "lg", "md", or "sm"."#,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
                             if pname == "class" && std::mem::replace(&mut has_class, true) {
                                 self.diagnostics.push(Diagnostic::error(
                                     "E0131", "ui", "Duplicate class property",
