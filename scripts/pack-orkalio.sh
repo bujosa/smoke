@@ -40,6 +40,7 @@ sed -e 's/(ORKALIO\.md/(README.md/g' -e 's|(\.\./apps/|(apps/|g' docs/LANGUAGE_S
 cp scripts/{local-compiler,check-examples,check-hello,check-mcp,eval-agents,registro,preparar-tiendas}.mjs scripts/test-data.sh "$kit/scripts/"
 mkdir -p "$kit/examples/datos" "$kit/tests"
 mkdir -p "$kit/examples/norte" "$kit/examples/checkout"
+cp -R examples/modular "$kit/examples/"
 cp examples/checkout/{app.oki,stripe.mjs,README.md} "$kit/examples/checkout/"
 cp docs/REGISTRO.md "$kit/"
 cp examples/norte/{app.oki,norte.css} "$kit/examples/norte/"
