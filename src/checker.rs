@@ -11,7 +11,7 @@ pub(crate) const BUILTIN_TYPES: &[&str] = &[
 
 /// Built-in UI tags and the property names accepted by the checker.
 pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
-    ("Page", &["title", "theme", "lang", "class", "key"]),
+    ("Page", &["title", "theme", "lang", "width", "class", "key"]),
     (
         "Column",
         &[

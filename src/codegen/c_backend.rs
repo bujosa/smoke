@@ -976,7 +976,9 @@ fn emit_c_sqlite_models(
     models: &CTypes<'_>,
 ) -> Result<String, &'static str> {
     let mut out = String::new();
-    let mut init = String::new();
+    let mut pg_init = String::new();
+    let mut ddl_stmts: Vec<String> = Vec::new();
+    let mut seq_selects: Vec<String> = Vec::new();
     for m in model_order {
         if !m.has_db_id()
             && !m
@@ -1029,15 +1031,76 @@ fn emit_c_sqlite_models(
             continue;
         }
         let table = sql_name(m.table_name());
-        let create = c_escape(&format!(
-            "CREATE TABLE IF NOT EXISTS {table} ({})",
-            ddl.join(", ")
+        let create_sql = format!("CREATE TABLE IF NOT EXISTS {table} ({})", ddl.join(", "));
+        let seq_sql = format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}");
+        pg_init.push_str(&format!(
+            "  ae_db_init_table({}, {});\n",
+            c_escape(&create_sql),
+            c_escape(&seq_sql)
         ));
-        let seq = c_escape(&format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}"));
-        init.push_str(&format!("  ae_db_init_table({create}, {seq});\n"));
+        ddl_stmts.push(create_sql);
+        seq_selects.push(format!(
+            "SELECT COALESCE(MAX(\"_seq\"),0) AS s FROM {table}"
+        ));
         out.push_str(&format!("static inline M_{n} ae_db_read_M_{n}(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n{read}  return r;\n}}\n"));
     }
-    out.push_str(&format!("static void ae_db_init_all(void) {{\n{init}}}\n"));
+
+    // Deterministic positive 31-bit FNV-1a schema hash for O(1) warm-boot SQLite user_version check.
+    let mut h: u32 = 2166136261;
+    for stmt in &ddl_stmts {
+        for &b in stmt.as_bytes() {
+            h ^= b as u32;
+            h = h.wrapping_mul(16777619);
+        }
+        h ^= b';' as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    let schema_ver: u32 = (h & 0x7fff_ffff) | 1;
+
+    let mut batch_sql = String::from("PRAGMA journal_mode=WAL;");
+    for stmt in &ddl_stmts {
+        batch_sql.push(' ');
+        batch_sql.push_str(stmt);
+        batch_sql.push(';');
+    }
+    batch_sql.push_str(&format!(" PRAGMA user_version = {schema_ver};"));
+
+    if seq_selects.is_empty() {
+        out.push_str("static inline void ae_db_ensure_seq(void) {}\n");
+    } else {
+        let union_sql = format!("SELECT MAX(s) FROM ({})", seq_selects.join(" UNION ALL "));
+        out.push_str(&format!(
+            "static void ae_db_ensure_seq(void) {{\n\
+  if (__atomic_load_n(&ae_db_seq_ready, __ATOMIC_ACQUIRE) || ae_db_is_pg) return;\n\
+  pthread_mutex_lock(&ae_sqlite_mu);\n\
+  if (!__atomic_load_n(&ae_db_seq_ready, __ATOMIC_RELAXED)) {{\n\
+    sqlite3_stmt *st = NULL;\n\
+    if (ae_sqlite.prepare_v2(ae_db, {}, -1, &st, NULL) == 0 && st) {{\n\
+      if (ae_sqlite.step(st) == 100) {{\n\
+        int64_t mx = ae_sqlite.column_int64(st, 0);\n\
+        if (mx > ae_db_seq) ae_db_seq = mx;\n\
+      }}\n\
+      ae_sqlite.finalize(st);\n\
+    }}\n\
+    __atomic_store_n(&ae_db_seq_ready, 1, __ATOMIC_RELEASE);\n\
+  }}\n\
+  pthread_mutex_unlock(&ae_sqlite_mu);\n\
+}}\n",
+            c_escape(&union_sql)
+        ));
+    }
+
+    out.push_str(&format!(
+        "static void ae_db_init_all(void) {{\n\
+  if (ae_db_is_pg) {{\n\
+{pg_init}    __atomic_store_n(&ae_db_seq_ready, 1, __ATOMIC_RELEASE);\n\
+    return;\n\
+  }}\n\
+  if (!ae_db_is_mem && ae_db_sqlite_user_version() == {schema_ver}LL) return;\n\
+  ae_sqlite.exec(ae_db, {}, NULL, NULL, NULL);\n\
+}}\n",
+        c_escape(&batch_sql)
+    ));
     Ok(out)
 }
 
@@ -2055,6 +2118,7 @@ impl<'a> CScope<'a> {
                 if m.timestamps {
                     self.pending.push_str(&format!("  {rec}.f_updated_at=ae_now_ms(); if (!{rec}.f_created_at) {rec}.f_created_at={rec}.f_updated_at;\n"));
                 }
+                self.pending.push_str("  ae_db_ensure_seq();\n");
                 let seq = self.materialize(
                     "__atomic_add_fetch(&ae_db_seq, 1, __ATOMIC_RELAXED)",
                     &CTy::Int,
@@ -2273,6 +2337,81 @@ impl<'a> CScope<'a> {
                 format!("({xs}.len ? ({ct}){{true,{xs}.data[{idx}]}} : ({ct}){{0}})"),
                 opt,
             ));
+        }
+        if field == "take" {
+            if args.len() != 1 {
+                return Err(C_LIMIT);
+            }
+            let n_expr = self.typed_expr(&args[0].value, CTy::Int)?;
+            let dest = self.fresh("take");
+            let nv = self.fresh("n");
+            let cty = ty.c_type();
+            let ecty = elem.c_type();
+            self.pending.push_str(&format!(
+                "  int64_t {nv} = ({n_expr});\n  size_t {nv}_u = {nv} <= 0 ? 0u : ((size_t){nv} < {xs}.len ? (size_t){nv} : {xs}.len);\n  {cty} {dest} = {{ {nv}_u ? ({ecty}*)ae_arena_copy(__a, {xs}.data, {nv}_u * sizeof({ecty})) : NULL, {nv}_u, {nv}_u }};\n"
+            ));
+            return Ok((dest, ty));
+        }
+        if field == "sorted" {
+            let dest = self.fresh("sorted");
+            let cty = ty.c_type();
+            let ecty = elem.c_type();
+            let gi = self.fresh("gi");
+            let gap = self.fresh("gap");
+            let i = self.fresh("i");
+            let j = self.fresh("j");
+            let cur = self.fresh("cur");
+            let (pa_name, pb_name, setup, cmp_cond) = if args.is_empty() {
+                let pa = self.fresh("a");
+                let pb = self.fresh("b");
+                let cond = match elem {
+                    CTy::Int | CTy::Float => format!("({pa} > {pb})"),
+                    CTy::Str => format!("(strcmp({pa}, {pb}) > 0)"),
+                    _ => return Err(C_LIMIT),
+                };
+                (pa, pb, String::new(), cond)
+            } else if args.len() == 1 {
+                let ExprKind::Lambda { params, body } = &args[0].value.kind else {
+                    return Err(C_LIMIT);
+                };
+                if params.len() != 2 {
+                    return Err(C_LIMIT);
+                }
+                let saved = self.locals.clone();
+                let pa = self.alloc(&params[0], elem.clone());
+                let pb = self.alloc(&params[1], elem.clone());
+                let start = self.pending.len();
+                let (val, vt) = self.expr(body)?;
+                let setup = self.pending.split_off(start);
+                self.locals = saved;
+                if !matches!(vt, CTy::Int | CTy::Float) {
+                    return Err(C_LIMIT);
+                }
+                (pa, pb, setup, format!("(({val}) > 0)"))
+            } else {
+                return Err(C_LIMIT);
+            };
+            self.pending.push_str(&format!(
+                "  {cty} {dest} = {{ {xs}.len ? ({ecty}*)ae_arena_copy(__a, {xs}.data, {xs}.len * sizeof({ecty})) : NULL, {xs}.len, {xs}.len }};\n\
+  if ({dest}.len > 1) {{\n\
+    static const size_t __ae_gaps[] = {{ 701, 301, 132, 57, 23, 10, 4, 1 }};\n\
+    for (size_t {gi} = 0; {gi} < 8; ++{gi}) {{\n\
+      size_t {gap} = __ae_gaps[{gi}];\n\
+      for (size_t {i} = {gap}; {i} < {dest}.len; ++{i}) {{\n\
+        {ecty} {cur} = {dest}.data[{i}];\n\
+        size_t {j} = {i};\n\
+        for (; {j} >= {gap}; {j} -= {gap}) {{\n\
+          {ecty} {pa_name} = {dest}.data[{j} - {gap}];\n\
+          {ecty} {pb_name} = {cur};\n\
+{setup}          if (!{cmp_cond}) break;\n\
+          {dest}.data[{j}] = {pa_name};\n\
+        }}\n\
+        {dest}.data[{j}] = {cur};\n\
+      }}\n\
+    }}\n\
+  }}\n"
+            ));
+            return Ok((dest, ty));
         }
         let ExprKind::Lambda { params, body } = &args.first().ok_or(C_LIMIT)?.value.kind else {
             return Err(C_LIMIT);
@@ -2821,6 +2960,8 @@ impl<'a> CScope<'a> {
                             "first"
                                 | "last"
                                 | "push"
+                                | "take"
+                                | "sorted"
                                 | "map"
                                 | "filter"
                                 | "any"
@@ -4106,6 +4247,7 @@ typedef void (*ae_sqlite_destructor)(void*);
 
 static struct {
   int (*open)(const char*, sqlite3**);
+  int (*open_v2)(const char*, sqlite3**, int, const char*);
   int (*close)(sqlite3*);
   int (*exec)(sqlite3*, const char*, int(*)(void*,int,char**,char**), void*, char**);
   int (*prepare_v2)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
@@ -4183,6 +4325,7 @@ static PGresult *ae_pg_query(const char *sql, int n, const char *const *values, 
 static bool ae_db_is_pg = false;
 static pthread_mutex_t ae_sqlite_mu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t ae_db_seq = 0;
+static int ae_db_seq_ready = 0;
 static char ae_db_path_buf[512];
 static bool ae_db_is_mem = false;
 static _Thread_local sqlite3 *ae_tls_reader_db = NULL;
@@ -4190,10 +4333,14 @@ static _Thread_local sqlite3 *ae_tls_reader_db = NULL;
 static inline sqlite3 *ae_db_reader(void) {
   if (ae_db_is_mem || ae_db_is_pg) return NULL;
   if (!ae_tls_reader_db) {
-    if (ae_sqlite.open(ae_db_path_buf, &ae_tls_reader_db) == 0 && ae_tls_reader_db) {
-      ae_sqlite.exec(ae_tls_reader_db, "PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+    /* SQLITE_OPEN_READONLY (0x1) | SQLITE_OPEN_NOMUTEX (0x8000): lock-free per-thread WAL reader */
+    int rc = ae_sqlite.open_v2
+      ? ae_sqlite.open_v2(ae_db_path_buf, &ae_tls_reader_db, 1 | 0x00008000, NULL)
+      : ae_sqlite.open(ae_db_path_buf, &ae_tls_reader_db);
+    if (rc == 0 && ae_tls_reader_db) {
+      ae_sqlite.exec(ae_tls_reader_db, "PRAGMA mmap_size=268435456;", NULL, NULL, NULL);
     } else {
-      ae_tls_reader_db = NULL;
+      if (ae_tls_reader_db) { ae_sqlite.close(ae_tls_reader_db); ae_tls_reader_db = NULL; }
     }
   }
   return ae_tls_reader_db;
@@ -4260,6 +4407,7 @@ static bool ae_db_open(void) {
   for (int i = 0; libs[i] && !h; ++i) h = dlopen(libs[i], RTLD_LAZY);
   if (!h) return false;
   AE_LOAD_SYM(h, ae_sqlite.open, "sqlite3_open");
+  { void *_p_v2 = dlsym(h, "sqlite3_open_v2"); if (_p_v2) memcpy(&ae_sqlite.open_v2, &_p_v2, sizeof(ae_sqlite.open_v2)); }
   AE_LOAD_SYM(h, ae_sqlite.close, "sqlite3_close");
   AE_LOAD_SYM(h, ae_sqlite.exec, "sqlite3_exec");
   AE_LOAD_SYM(h, ae_sqlite.prepare_v2, "sqlite3_prepare_v2");
@@ -4286,9 +4434,23 @@ static bool ae_db_open(void) {
   }
   ae_db_is_mem = (strcmp(dbp, ":memory:") == 0);
   snprintf(ae_db_path_buf, sizeof(ae_db_path_buf), "%s", dbp);
-  if (ae_sqlite.open(dbp, &ae_db) != 0 || !ae_db) return false;
-  ae_sqlite.exec(ae_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
+  /* SQLITE_OPEN_READWRITE (2) | SQLITE_OPEN_CREATE (4) | SQLITE_OPEN_NOMUTEX (0x8000): writes serialized by ae_sqlite_mu */
+  int open_rc = ae_sqlite.open_v2
+    ? ae_sqlite.open_v2(dbp, &ae_db, 2 | 4 | 0x00008000, NULL)
+    : ae_sqlite.open(dbp, &ae_db);
+  if (open_rc != 0 || !ae_db) return false;
+  ae_sqlite.exec(ae_db, "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456;", NULL, NULL, NULL);
   return true;
+}
+
+static int64_t ae_db_sqlite_user_version(void) {
+  sqlite3_stmt *st = NULL;
+  int64_t ver = 0;
+  if (ae_sqlite.prepare_v2(ae_db, "PRAGMA user_version", -1, &st, NULL) == 0 && st) {
+    if (ae_sqlite.step(st) == 100) ver = ae_sqlite.column_int64(st, 0);
+    ae_sqlite.finalize(st);
+  }
+  return ver;
 }
 
 typedef struct {
@@ -4685,6 +4847,7 @@ typedef struct {
   const char *static_body;
   size_t static_len;
   bool keep_alive;
+  bool is_head;
   bool accept_gzip;
   bool gzip_encoded;
   char req_id[64];
@@ -4791,7 +4954,10 @@ static bool ae_rl_check(uint32_t ip, int route_id, int64_t rpm, int64_t *out_lim
 }
 #endif
 
+static _Thread_local int64_t ae_tls_now_ms = 0;
+
 #if AE_HAS_CACHE
+#define AE_CACHE_SHARDS 64u
 typedef struct {
   uint64_t hash;
   uint64_t db_gen;
@@ -4799,9 +4965,13 @@ typedef struct {
   char key[256];
   char *json;
   size_t json_len;
+  size_t json_cap;
 } AeCacheSlot;
 static AeCacheSlot ae_cache_slots[256];
-static pthread_mutex_t ae_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t ae_cache_locks[AE_CACHE_SHARDS];
+static void ae_cache_init(void) {
+  for (size_t i = 0; i < AE_CACHE_SHARDS; ++i) pthread_mutex_init(&ae_cache_locks[i], NULL);
+}
 
 static uint64_t ae_fnv1a(const char *s) {
   uint64_t h = 14695981039346656037ULL;
@@ -4811,36 +4981,42 @@ static uint64_t ae_fnv1a(const char *s) {
 
 static bool ae_cache_get(const char *key, uint64_t cur_gen, AeStrBuf *out) {
   uint64_t h = ae_fnv1a(key);
-  int64_t now = ae_now_ms();
+  int64_t now = ae_tls_now_ms ? ae_tls_now_ms : ae_now_ms();
   bool hit = false;
-  pthread_mutex_lock(&ae_cache_mu);
+  pthread_mutex_t *mu = &ae_cache_locks[h & (AE_CACHE_SHARDS - 1u)];
+  pthread_mutex_lock(mu);
   AeCacheSlot *s = &ae_cache_slots[h & 255u];
   if (s->json && s->hash == h && s->db_gen == cur_gen && now <= s->expires_at && strcmp(s->key, key) == 0) {
     ae_sb_puts(out, s->json, s->json_len);
     hit = true;
   }
-  pthread_mutex_unlock(&ae_cache_mu);
+  pthread_mutex_unlock(mu);
   return hit;
 }
 
 static void ae_cache_put(const char *key, const char *json, size_t len, int64_t ttl_secs, uint64_t db_gen) {
   if (len > 262144) return;
   uint64_t h = ae_fnv1a(key);
-  int64_t exp = ae_now_ms() + ttl_secs * 1000LL;
-  char *copy = (char*)malloc(len + 1);
-  if (!copy) return;
-  memcpy(copy, json, len);
-  copy[len] = '\0';
-  pthread_mutex_lock(&ae_cache_mu);
+  int64_t exp = (ae_tls_now_ms ? ae_tls_now_ms : ae_now_ms()) + ttl_secs * 1000LL;
+  pthread_mutex_t *mu = &ae_cache_locks[h & (AE_CACHE_SHARDS - 1u)];
+  pthread_mutex_lock(mu);
   AeCacheSlot *s = &ae_cache_slots[h & 255u];
-  free(s->json);
+  if (s->json_cap < len + 1) {
+    size_t ncap = s->json_cap ? s->json_cap * 2 : 1024;
+    while (ncap < len + 1) ncap *= 2;
+    char *nb = (char*)realloc(s->json, ncap);
+    if (!nb) { pthread_mutex_unlock(mu); return; }
+    s->json = nb;
+    s->json_cap = ncap;
+  }
+  memcpy(s->json, json, len);
+  s->json[len] = '\0';
+  if (s->hash != h || strcmp(s->key, key) != 0) snprintf(s->key, sizeof(s->key), "%s", key);
   s->hash = h;
   s->db_gen = db_gen;
   s->expires_at = exp;
-  snprintf(s->key, sizeof(s->key), "%s", key);
-  s->json = copy;
   s->json_len = len;
-  pthread_mutex_unlock(&ae_cache_mu);
+  pthread_mutex_unlock(mu);
 }
 #endif
 
@@ -5065,7 +5241,7 @@ static inline void ae_append_http_resp(AeStrBuf *resp, int status, const AeRespM
     ae_sb_puts(resp, "\r\n", 2);
   }
   ae_sb_puts(resp, "\r\n", 2);
-  if (body_len > 0) ae_sb_puts(resp, body_ptr, body_len);
+  if (body_len > 0 && !meta->is_head) ae_sb_puts(resp, body_ptr, body_len);
 }
 
 static inline char *ae_find_hdr_end(char *buf, size_t len) {
@@ -5378,7 +5554,12 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     }
     struct timespec rt0, rt1;
     clock_gettime(CLOCK_MONOTONIC, &rt0);
-    int status = ae_dispatch(arena, req, tstart, body, &meta, json_out);
+    const char *dispatch_method = req;
+    if (strcmp(req, "HEAD") == 0) {
+      meta.is_head = true;
+      dispatch_method = "GET";
+    }
+    int status = ae_dispatch(arena, dispatch_method, tstart, body, &meta, json_out);
     ae_in_request = false;
     clock_gettime(CLOCK_MONOTONIC, &rt1);
     int64_t dsec = (int64_t)(rt1.tv_sec - rt0.tv_sec);
@@ -5511,6 +5692,9 @@ static inline bool ae_conn_read(AeWorker *w, AeConn *c, AeArena *arena, AeStrBuf
 
 static void *ae_reactor_worker(void *arg) {
   AeWorker *w = (AeWorker*)arg;
+#if AE_HAS_DB
+  if (w->id == 0) (void)ae_db_reader();
+#endif
   AeArena arena;
   ae_arena_init(&arena, 65536);
   AeStrBuf json_out, resp_out;
@@ -5534,6 +5718,7 @@ static void *ae_reactor_worker(void *arg) {
     int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, w->sse_count > 0 ? &sse_ts : &ts);
     int nclosed = 0;
     int64_t now = ae_now_ms();
+    ae_tls_now_ms = now;
     for (int i = 0; i < nev; ++i) {
       AeConn *c = (AeConn*)events[i].udata;
       if (!c || c->closing) continue;
@@ -5561,6 +5746,7 @@ static void *ae_reactor_worker(void *arg) {
   for (;;) {
     int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, w->sse_count > 0 ? 20 : (int)tick_ms);
     int64_t now = ae_now_ms();
+    ae_tls_now_ms = now;
     for (int i = 0; i < nev; ++i) {
       AeConn *c = (AeConn*)events[i].data.ptr;
       if (!c) {
@@ -5647,6 +5833,9 @@ int main(void) {
   }
 #if AE_HAS_AUTH
   ae_auth_init();
+#endif
+#if AE_HAS_CACHE
+  ae_cache_init();
 #endif
   const char *idle_s = getenv("ORKALIO_IDLE_TIMEOUT_MS");
   if (idle_s && atoll(idle_s) >= 100) ae_idle_timeout_ms = (int64_t)atoll(idle_s);
@@ -5738,6 +5927,9 @@ __C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
     }
   }
 #elif defined(AE_USE_KQUEUE)
+  int bound_port = port;
+  int srv = ae_bind_listener(host, port, false, false, &bound_port);
+  if (srv < 0) { perror("bind/listen"); return 1; }
   for (int i = 0; i < nworkers; ++i) {
     workers[i].id = i;
     pthread_mutex_init(&workers[i].mu, NULL);
@@ -5747,9 +5939,6 @@ __C_DB_INIT__  const char *host = getenv("ORKALIO_HOST");
     pthread_create(&th, NULL, ae_reactor_worker, &workers[i]);
     pthread_detach(th);
   }
-  int bound_port = port;
-  int srv = ae_bind_listener(host, port, false, false, &bound_port);
-  if (srv < 0) { perror("bind/listen"); return 1; }
   printf("[orkalio-native-c11] Listening at http://%s:%d (%d kqueue reactor workers)\n", host, bound_port, nworkers);
   fflush(stdout);
   int one = 1;

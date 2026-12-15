@@ -387,3 +387,96 @@ route "/" -> Board
     }
     assert!(acc.contains("data: {\"gen\":"), "{acc}");
 }
+
+#[test]
+fn c_backend_sorted_take_head_and_page_width_full() {
+    let src = r#"
+model Car {
+  id: Id
+  name: String
+  price: Int
+}
+
+service Catalog {
+  @get "/api/cars"
+  @cache 5
+  fn top_cheapest(limit: Option<Int>) -> List<Car> uses [db.read, db.write] {
+    if db.count("Car") == 0 {
+      db.insert("Car", Car(id: "c1", name: "Tucson", price: 25350))
+      db.insert("Car", Car(id: "c2", name: "GX3", price: 14600))
+      db.insert("Car", Car(id: "c3", name: "Sonet", price: 20900))
+      db.insert("Car", Car(id: "c4", name: "Explorer", price: 28350))
+    }
+    let lim = limit.unwrap_or(2)
+    db.all("Car").sorted((a, b) => a.price - b.price).take(lim)
+  }
+
+  @get "/api/nums"
+  fn nums() -> List<Int> {
+    let xs = [40, 10, 30, 20]
+    xs.sorted().take(3)
+  }
+}
+
+view CatalogView uses [ui, net] {
+  state cars: List<Car> = []
+  on_mount { cars = Catalog.top_cheapest(some(2)) }
+  render {
+    Page(title: "Full Width", width: "full") {
+      Heading("Cars")
+      for c in cars { Text(c.name) }
+    }
+  }
+}
+
+route "/" -> CatalogView
+"#;
+    let res = analyze("sorted_head_full.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+
+    // Verify Page(width: "full") emits ae-page-w-full in web bundle and CSS
+    let bundle = aether::codegen::web::emit_web(&res.program);
+    assert!(bundle.js.contains("ae-page-w-"), "{}", bundle.js);
+    assert!(bundle.css.contains(".ae-page-w-full"), "{}", bundle.css);
+
+    let server = Server::start(&res.program, "sorted_take_head");
+
+    // 1. Custom comparator .sorted((a, b) => a.price - b.price).take(2)
+    let body = server.request("GET", "/api/cars", "", 200);
+    assert!(body.contains(r#""name":"GX3""#), "{body}");
+    assert!(body.contains(r#""name":"Sonet""#), "{body}");
+    assert!(
+        !body.contains("Tucson"),
+        "take(2) should exclude 3rd item: {body}"
+    );
+    assert!(
+        body.find("GX3").unwrap() < body.find("Sonet").unwrap(),
+        "GX3 (14600) must precede Sonet (20900): {body}"
+    );
+
+    // 2. Natural 0-arg .sorted().take(3)
+    let nums = server.request("GET", "/api/nums", "", 200);
+    assert_eq!(nums.trim(), "[10,20,30]");
+
+    // 3. HEAD on @get route returns 200 OK + Content-Length matching GET + empty body
+    let mut head_sock = TcpStream::connect(&server.address).expect("connect head");
+    head_sock
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    head_sock
+        .write_all(b"HEAD /api/cars HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut raw = String::new();
+    head_sock.read_to_string(&mut raw).expect("read head");
+    let (hdrs, head_body) = raw.split_once("\r\n\r\n").expect("head split");
+    assert!(hdrs.starts_with("HTTP/1.1 200 OK"), "{hdrs}");
+    assert!(
+        hdrs.contains(&format!("Content-Length: {}", body.len())),
+        "HEAD Content-Length must match GET body len ({}): {hdrs}",
+        body.len()
+    );
+    assert!(
+        head_body.is_empty(),
+        "HEAD must not send body: {head_body:?}"
+    );
+}

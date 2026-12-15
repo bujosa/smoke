@@ -1933,8 +1933,13 @@ fn emit_element_web(
                     )
                 });
             }
+            let width_cls = if let Some(w_expr) = get_prop(props, "width") {
+                format!(" ae-page-w-${{{}}}", emit_expr(w_expr, ctx))
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "{indent}{target}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{__pageTheme_{my_id}}}` }}, {children_arg}, {node_args}));\n"
+                "{indent}{target}.push(__ae_h(\"main\", {{ className: `ae-page ae-page-${{__pageTheme_{my_id}}}{width_cls}` }}, {children_arg}, {node_args}));\n"
             ));
         }
         "Column" | "Grid" | "Split" | "Row" | "Card" => {
@@ -3742,6 +3747,23 @@ body {
 }
 .ae-page-store {
   max-width: 1120px;
+}
+.ae-page-w-full {
+  max-width: none;
+  width: 100%;
+  padding: 0;
+}
+.ae-page-w-wide {
+  max-width: 1420px;
+}
+.ae-page-w-lg {
+  max-width: 1120px;
+}
+.ae-page-w-md {
+  max-width: 880px;
+}
+.ae-page-w-sm {
+  max-width: 640px;
 }
 .ae-col { display: flex; flex-direction: column; gap: var(--spacing, 12px); }
 .ae-row { display: flex; flex-direction: row; gap: var(--spacing, 8px); justify-content: flex-start; align-items: center; flex-wrap: wrap; }
