@@ -2189,3 +2189,91 @@ fn only_mapped_targets_name_a_map() {
     assert_lacks(&read(&edge.join("edge/worker.mjs")), "sourceMappingURL");
     assert!(!edge.join("edge/worker.mjs.map").exists());
 }
+
+#[test]
+fn ssr_prefetches_safe_on_mount_data_and_skips_protected_methods() {
+    let dir = std::env::temp_dir().join(format!("ork_ssr_prefetch_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.oki");
+    fs::write(
+        &app,
+        r#"
+model Article {
+  id: Id
+  title: String
+}
+
+service FeedApi {
+  @get "/api/articles"
+  fn list() -> List<Article> uses [db.read, db.write] {
+    if db.count("Article") == 0 {
+      db.insert("Article", Article(id: "a1", title: "Prefetched Headline"))
+      db.insert("Article", Article(id: "a2", title: "Zero-Flicker SSR"))
+    }
+    db.all("Article")
+  }
+
+  fn secret_admin() -> String uses [auth.admin] {
+    "TOP_SECRET_LEAK"
+  }
+}
+
+view Feed uses [ui, net] {
+  state items: List<Article> = []
+  state secret: String = ""
+
+  on_mount {
+    items = FeedApi.list()
+    secret = FeedApi.secret_admin()
+  }
+
+  render {
+    Page(title: "Live Feed") {
+      Heading("Live Feed")
+      for item in items {
+        Text(item.title)
+      }
+      if secret != "" {
+        Text(secret)
+      }
+    }
+  }
+}
+
+route "/" -> Feed
+"#,
+    )
+    .unwrap();
+
+    let out = dir.join("dist");
+    let build = Command::new(env!("CARGO_BIN_EXE_orkalio"))
+        .arg("build")
+        .arg(&app)
+        .args(["--target", "all", "--out"])
+        .arg(&out)
+        .output()
+        .expect("build ssr prefetch app");
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let project = Project { dir: dir.clone() };
+    let server = Server::start(&project, &out, &[]);
+    let res = server.page("/");
+    assert_eq!(res.header("x-aether-render"), Some("server"));
+    let html = res.text();
+    assert_has(&html, "Prefetched Headline");
+    assert_has(&html, "Zero-Flicker SSR");
+    assert_has(
+        &html,
+        r#"<script id="__ae_ssr_state" type="application/json">"#,
+    );
+    assert_lacks(&html, "TOP_SECRET_LEAK");
+
+    // Verify client bundle consumes __ae_ssr_state cleanly
+    let web_js = read(&out.join("web/app.js"));
+    assert_has(&web_js, "__ae_ssrStateTake(__ssr)");
+}

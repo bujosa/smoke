@@ -299,8 +299,9 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 model_order.push(m);
             }
             Item::View(v) => {
-                // Real-time channels/live streams still require the JS runtime for now.
-                if !v.on_channel.is_empty() || !v.on_live.is_empty() {
+                // Bidirectional WebSocket channels (`on_channel`) still require the JS runtime;
+                // real-time SSE (`on_live`) is served natively via `/_aether/events`.
+                if !v.on_channel.is_empty() {
                     return Err(C_LIMIT);
                 }
                 has_views = true;
@@ -5086,6 +5087,8 @@ typedef struct AeConn {
   bool write_armed;
   bool tracked;
   bool closing;
+  bool is_sse;
+  uint64_t sse_gen;
   char *rbuf;
   size_t rlen;
   size_t rcap;
@@ -5102,6 +5105,7 @@ typedef struct {
   int evfd;
   int listen_fd;
   int id;
+  int sse_count;
   pthread_mutex_t mu;
   AeConn *head;
 } AeWorker;
@@ -5116,6 +5120,8 @@ static inline AeConn *ae_conn_new(int fd, uint32_t peer_ip, int64_t now_ms) {
   c->write_armed = false;
   c->tracked = false;
   c->closing = false;
+  c->is_sse = false;
+  c->sse_gen = 0;
   c->rbuf = c->rbuf_inline;
   c->rlen = 0;
   c->rcap = sizeof(c->rbuf_inline);
@@ -5142,6 +5148,10 @@ static inline void ae_worker_track(AeWorker *w, AeConn *c) {
 
 static inline void ae_conn_close(AeWorker *w, AeConn *c) {
   pthread_mutex_lock(&w->mu);
+  if (c->is_sse) {
+    c->is_sse = false;
+    if (w->sse_count > 0) w->sse_count--;
+  }
   if (c->tracked) {
     if (c->prev) c->prev->next = c->next;
     else w->head = c->next;
@@ -5314,6 +5324,29 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
     req[total] = '\0';
     const char *body = req + hdr_len + 4;
 
+    if (strcmp(req, "GET") == 0
+        && (strcmp(tstart, "/_aether/events") == 0 || strncmp(tstart, "/_aether/events?", 16) == 0)) {
+      static const char sse_hdr[] =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/event-stream; charset=utf-8\r\n"
+        "Cache-Control: no-cache, no-transform\r\n"
+        "Connection: keep-alive\r\n"
+        "X-Accel-Buffering: no\r\n"
+        "Access-Control-Allow-Origin: *\r\n\r\n"
+        ": connected\n\n";
+      ae_sb_puts(resp_out, sse_hdr, sizeof(sse_hdr) - 1);
+      if (!c->is_sse) {
+        c->is_sse = true;
+        c->sse_gen = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&w->mu);
+        w->sse_count++;
+        pthread_mutex_unlock(&w->mu);
+      }
+      req[total] = saved_ch;
+      consumed += total;
+      break;
+    }
+
     ae_arena_reset(arena);
     json_out->len = 0;
     ae_tls_user.valid = false;
@@ -5388,6 +5421,10 @@ static inline void ae_sweep_idle(AeWorker *w, int64_t now_ms) {
   AeConn *cur = w->head;
   while (cur) {
     AeConn *next = cur->next;
+    if (cur->is_sse) {
+      cur = next;
+      continue;
+    }
     if ((now_ms - cur->last_active_ms) >= ae_idle_timeout_ms) {
       if (cur->prev) cur->prev->next = cur->next;
       else w->head = cur->next;
@@ -5414,9 +5451,51 @@ static inline void ae_sweep_idle(AeWorker *w, int64_t now_ms) {
   }
 }
 
+#define AE_EVENT_BATCH 256
+
+static inline void ae_flush_sse(AeWorker *w, int64_t now_ms) {
+  if (w->sse_count <= 0) return;
+  uint64_t cur_gen = __atomic_load_n(&ae_db_write_gen, __ATOMIC_RELAXED);
+  AeConn *targets[AE_EVENT_BATCH];
+  uint8_t kinds[AE_EVENT_BATCH]; /* 1 = change event, 2 = heartbeat ping */
+  int n = 0;
+  pthread_mutex_lock(&w->mu);
+  for (AeConn *c = w->head; c && n < AE_EVENT_BATCH; c = c->next) {
+    if (!c->is_sse || c->closing) continue;
+    if (c->sse_gen != cur_gen) {
+      c->sse_gen = cur_gen;
+      c->last_active_ms = now_ms;
+      targets[n] = c;
+      kinds[n++] = 1;
+    } else if ((now_ms - c->last_active_ms) >= 15000) {
+      c->last_active_ms = now_ms;
+      targets[n] = c;
+      kinds[n++] = 2;
+    }
+  }
+  pthread_mutex_unlock(&w->mu);
+  if (n == 0) return;
+  char evbuf[96];
+  int evlen = snprintf(evbuf, sizeof(evbuf), "event: change\ndata: {\"gen\":%llu}\n\n", (unsigned long long)cur_gen);
+  static const char ping[] = ": ping\n\n";
+  for (int i = 0; i < n; ++i) {
+    AeConn *c = targets[i];
+    bool ok = kinds[i] == 1
+      ? ae_conn_enqueue(w, c, evbuf, (size_t)evlen)
+      : ae_conn_enqueue(w, c, ping, sizeof(ping) - 1);
+    if (!ok) ae_conn_close(w, c);
+  }
+}
+
 /* Both pollers are level triggered. A short read needs no second syscall
    to discover EAGAIN. Limit a constantly ready pipeline to a fair turn. */
 static inline bool ae_conn_read(AeWorker *w, AeConn *c, AeArena *arena, AeStrBuf *json, AeStrBuf *resp) {
+  if (c->is_sse) {
+    char discard[128];
+    ssize_t n = recv(c->fd, discard, sizeof(discard), 0);
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    return n > 0;
+  }
   for (int batch = 0; batch < 8 && !c->close_after_write; ++batch) {
     if (c->rlen + 1 >= c->rcap && !ae_conn_grow_read(c, c->rlen + 2)) return false;
     size_t space = c->rcap - 1 - c->rlen;
@@ -5430,7 +5509,6 @@ static inline bool ae_conn_read(AeWorker *w, AeConn *c, AeArena *arena, AeStrBuf
   return !c->close_after_write || c->wlen != 0;
 }
 
-#define AE_EVENT_BATCH 256
 static void *ae_reactor_worker(void *arg) {
   AeWorker *w = (AeWorker*)arg;
   AeArena arena;
@@ -5449,8 +5527,11 @@ static void *ae_reactor_worker(void *arg) {
   struct timespec ts;
   ts.tv_sec = (time_t)(tick_ms / 1000);
   ts.tv_nsec = (long)((tick_ms % 1000) * 1000000L);
+  struct timespec sse_ts;
+  sse_ts.tv_sec = 0;
+  sse_ts.tv_nsec = 20000000L;
   for (;;) {
-    int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, &ts);
+    int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, w->sse_count > 0 ? &sse_ts : &ts);
     int nclosed = 0;
     int64_t now = ae_now_ms();
     for (int i = 0; i < nev; ++i) {
@@ -5468,6 +5549,7 @@ static void *ae_reactor_worker(void *arg) {
       if (dead) { c->closing = true; closed[nclosed++] = c; }
     }
     for (int i = 0; i < nclosed; ++i) ae_conn_close(w, closed[i]);
+    if (w->sse_count > 0) ae_flush_sse(w, now);
     if ((now - last_sweep) >= tick_ms) {
       ae_sweep_idle(w, now);
       last_sweep = now;
@@ -5477,7 +5559,7 @@ static void *ae_reactor_worker(void *arg) {
   struct epoll_event events[AE_EVENT_BATCH];
   int one = 1;
   for (;;) {
-    int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, (int)tick_ms);
+    int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, w->sse_count > 0 ? 20 : (int)tick_ms);
     int64_t now = ae_now_ms();
     for (int i = 0; i < nev; ++i) {
       AeConn *c = (AeConn*)events[i].data.ptr;
@@ -5513,6 +5595,7 @@ static void *ae_reactor_worker(void *arg) {
       }
       if (dead) ae_conn_close(w, c);
     }
+    if (w->sse_count > 0) ae_flush_sse(w, now);
     if ((now - last_sweep) >= tick_ms) {
       ae_sweep_idle(w, now);
       last_sweep = now;

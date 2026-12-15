@@ -310,3 +310,80 @@ fn folder_imports_and_service_middleware_boot_as_one_native_app() {
     assert_eq!(server.request("GET", "/api/notes", "", 200), "[]");
     server.request("GET", "/api/admin/stats", "", 401);
 }
+
+#[test]
+fn native_c11_supports_on_live_views_and_streams_sse_events() {
+    let src = r#"
+model Note {
+  id: Id
+  body: String
+}
+
+service Notes {
+  @get "/api/notes"
+  fn list() -> List<Note> uses [db.read] {
+    db.all("Note")
+  }
+
+  @post "/api/notes"
+  fn add(body: String) -> Note uses [db.write] {
+    db.insert("Note", Note(id: uid(), body: body))
+  }
+}
+
+view Board uses [ui, net] {
+  state notes: List<Note> = []
+
+  on_mount {
+    notes = Notes.list()
+  }
+
+  on_live [Note] {
+    notes = Notes.list()
+  }
+
+  render {
+    Page(title: "Live Native") {
+      Heading("Live Native")
+      for n in notes {
+        Text(n.body)
+      }
+    }
+  }
+}
+
+route "/" -> Board
+"#;
+    let res = analyze("live_native.oki", src);
+    assert!(!res.has_errors(), "{:#?}", res.diagnostics);
+    let server = Server::start(&res.program, "live_sse");
+
+    // Open an SSE stream to /_aether/events?models=Note
+    let mut sse = TcpStream::connect(&server.address).expect("connect sse");
+    sse.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    sse.write_all(
+        b"GET /_aether/events?models=Note HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
+    )
+    .unwrap();
+
+    // Read initial SSE headers + `: connected`
+    let mut buf = [0u8; 1024];
+    let mut acc = String::new();
+    while !acc.contains(": connected") {
+        let n = sse.read(&mut buf).expect("read sse handshake");
+        assert!(n > 0, "sse closed prematurely: {acc}");
+        acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    assert!(acc.contains("HTTP/1.1 200 OK"), "{acc}");
+    assert!(acc.contains("text/event-stream"), "{acc}");
+
+    // Trigger a DB write on another connection -> C11 reactor must push `event: change`!
+    server.request("POST", "/api/notes", r#"{"body":"hello sse"}"#, 200);
+
+    while !acc.contains("event: change") {
+        let n = sse.read(&mut buf).expect("read sse change event");
+        assert!(n > 0, "sse closed before event: {acc}");
+        acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    assert!(acc.contains("data: {\"gen\":"), "{acc}");
+}

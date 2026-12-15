@@ -2914,7 +2914,9 @@ async function __ae_ssrPage(doc, pathname) {
         __aeSsr.stamp = stamp;
       }
     }
-    return __aeSsr.mod.page(doc, pathname);
+    return __aeSsr.mod.pageAsync
+      ? await __aeSsr.mod.pageAsync(doc, pathname, __aetherServices)
+      : __aeSsr.mod.page(doc, pathname);
   } catch (e) {
     if (!__aeSsr.warned) {
       __aeSsr.warned = true;

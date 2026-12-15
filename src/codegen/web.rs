@@ -861,6 +861,14 @@ fn emit_view_web(
             emit_expr(&s.init, &ctx)
         ));
     }
+    if !view.states.is_empty() {
+        out.push_str("  const __ssrInit = __ae_ssrStateTake(__ssr);\n");
+        out.push_str("  if (__ssrInit) {\n");
+        out.push_str("    for (const __k of Object.keys(__ssrInit)) {\n");
+        out.push_str("      if (Object.prototype.hasOwnProperty.call(state, __k)) state[__k] = __ssrInit[__k];\n");
+        out.push_str("    }\n");
+        out.push_str("  }\n");
+    }
     out.push('\n');
 
     for d in &view.deriveds {
@@ -1014,16 +1022,21 @@ fn has_page(view: &ViewDecl) -> bool {
         .any(|node| matches!(node, UiNode::Element { tag, .. } if tag == "Page"))
 }
 
-/// The same view as a pure function from route parameters to its first tree:
-/// the starting state and `render`, with nothing scheduled and nothing mounted.
-fn emit_ssr_view(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
+/// The same view as a pure function from route parameters (and optional
+/// prefetched state) to its first tree, plus an optional async `on_mount`
+/// loader that runs statically safe read/GET service calls in-process on the
+/// server before SSR rendering.
+fn emit_ssr_view(view: &ViewDecl, base_ctx: &EmitCtx, service_names: &[String]) -> String {
     let ctx = view_ctx(view, base_ctx);
     let mode = UiMode {
         in_component: false,
         ssr: true,
         mark: false,
     };
-    let mut out = format!("function __ssr_{}(__routeParams) {{\n", view.name);
+    let mut out = format!(
+        "function __ssr_{}(__routeParams, __ssrInit) {{\n",
+        view.name
+    );
     if !view.params.is_empty() {
         let pnames: Vec<String> = view.params.iter().map(|p| p.name.clone()).collect();
         out.push_str(&format!(
@@ -1038,6 +1051,13 @@ fn emit_ssr_view(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
             s.name,
             emit_expr(&s.init, &ctx)
         ));
+    }
+    if !view.states.is_empty() {
+        out.push_str("  if (__ssrInit && typeof __ssrInit === \"object\") {\n");
+        out.push_str("    for (const __k of Object.keys(__ssrInit)) {\n");
+        out.push_str("      if (Object.prototype.hasOwnProperty.call(state, __k)) state[__k] = __ssrInit[__k];\n");
+        out.push_str("    }\n");
+        out.push_str("  }\n");
     }
     for d in &view.deriveds {
         out.push_str(&format!(
@@ -1073,6 +1093,60 @@ fn emit_ssr_view(view: &ViewDecl, base_ctx: &EmitCtx) -> String {
     }
     out.push_str("  return __children.length === 1 ? __children[0] : __ae_h(\"div\", { className: \"ae-root\" }, __children);\n");
     out.push_str("}\n");
+
+    if let Some(on_mount) = &view.on_mount {
+        if !view.states.is_empty() && !service_names.is_empty() {
+            out.push_str(&format!(
+                "async function __ssr_{}_load(__routeParams, __services) {{\n",
+                view.name
+            ));
+            if !view.params.is_empty() {
+                let pnames: Vec<String> = view.params.iter().map(|p| p.name.clone()).collect();
+                out.push_str(&format!(
+                    "  const {{ {} }} = __routeParams || {{}};\n",
+                    pnames.join(", ")
+                ));
+            }
+            for sname in service_names {
+                out.push_str(&format!(
+                    "  const {} = (__services && __services.{}) || __ae_ssrIdle;\n",
+                    sname, sname
+                ));
+            }
+            out.push_str("  const state = {};\n");
+            for s in &view.states {
+                out.push_str(&format!(
+                    "  state.{} = {};\n",
+                    s.name,
+                    emit_expr(&s.init, &ctx)
+                ));
+            }
+            out.push_str("  const __before = __ae_ssrSafeJson(state);\n");
+            for d in &view.deriveds {
+                out.push_str(&format!(
+                    "  const derived_{} = () => ({});\n",
+                    d.name,
+                    emit_expr(&d.expr, &ctx)
+                ));
+            }
+            out.push_str("  const __ae_schedule = () => {};\n");
+            out.push_str("  const __ae_snapshotState = () => ({ ...state });\n");
+            out.push_str(
+                "  const __ae_restoreState = (snap) => { Object.assign(state, snap); };\n",
+            );
+            out.push_str("  const __compCtx = null;\n");
+            for m in &view.methods {
+                out.push_str(&emit_method(m, &ctx, false));
+            }
+            out.push_str("  try {\n");
+            out.push_str(&emit_hook_body(on_mount, &ctx, "    ", false));
+            out.push_str("  } catch (_) {}\n");
+            out.push_str("  const __after = __ae_ssrSafeJson(state);\n");
+            out.push_str("  if (!__after || __after === __before) return null;\n");
+            out.push_str("  try { return JSON.parse(__after); } catch (_) { return null; }\n");
+            out.push_str("}\n");
+        }
+    }
     out
 }
 
@@ -1080,9 +1154,9 @@ fn js_opt_str(value: Option<&str>) -> String {
     value.map_or_else(|| "null".to_string(), escape_str)
 }
 
-/// One row of the server route table: the view, its renderer and the head
-/// values known at compile time, used where the render itself sets none.
-fn ssr_route_js(path: Option<&str>, view: &ViewDecl) -> String {
+/// One row of the server route table: the view, its renderer, optional async
+/// prefetch loader, and the head values known at compile time.
+fn ssr_route_js(path: Option<&str>, view: &ViewDecl, has_services: bool) -> String {
     let mut seo = StaticSeoMeta::default();
     collect_static_seo(&view.render, &mut seo);
     let title = seo
@@ -1090,15 +1164,64 @@ fn ssr_route_js(path: Option<&str>, view: &ViewDecl) -> String {
         .or(seo.heading)
         .unwrap_or_else(|| view.name.clone());
     let description: Option<String> = seo.description.map(|d| d.chars().take(180).collect());
+    let load_prop = if view.on_mount.is_some() && !view.states.is_empty() && has_services {
+        format!(", load: __ssr_{}_load", view.name)
+    } else {
+        String::new()
+    };
     format!(
-        "{{ {}view: {}, render: __ssr_{}, title: {}, description: {} }}",
+        "{{ {}view: {}, render: __ssr_{}{}, title: {}, description: {} }}",
         path.map(|p| format!("path: {}, ", escape_str(p)))
             .unwrap_or_default(),
         escape_str(&view.name),
         view.name,
+        load_prop,
         escape_str(&title),
         js_opt_str(description.as_deref())
     )
+}
+
+fn ssr_safe_service_methods(program: &Program) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for item in &program.items {
+        let Item::Service(s) = item else { continue };
+        let mut methods = Vec::new();
+        for m in &s.methods {
+            if !m.middlewares.is_empty() || m.schedule.is_some() || m.worker_topic.is_some() {
+                continue;
+            }
+            let has_unsafe_eff = m.uses.iter().any(|u| {
+                matches!(
+                    u.name.as_str(),
+                    "auth"
+                        | "auth.user"
+                        | "auth.admin"
+                        | "fs.write"
+                        | "email"
+                        | "queue"
+                        | "realtime"
+                        | "net"
+                )
+            });
+            if has_unsafe_eff {
+                continue;
+            }
+            let safe_verb = match &m.http_route {
+                Some(r) => r.method == "GET",
+                None => !m
+                    .uses
+                    .iter()
+                    .any(|u| u.name == "db.write" || u.name == "db"),
+            };
+            if safe_verb {
+                methods.push(m.name.clone());
+            }
+        }
+        if !methods.is_empty() {
+            out.push((s.name.clone(), methods));
+        }
+    }
+    out
 }
 
 /// The server renderer: every routed view as a pure function to a tree, a
@@ -1177,11 +1300,48 @@ fn emit_ssr_body(program: &Program, shares_router: bool) -> Option<String> {
         needs_client_decoders,
     ));
     body.push_str(&emit_client_fns_js(program, &base_ctx));
+    let mut service_names = Vec::new();
     for item in &program.items {
         if let Item::Service(s) = item {
+            service_names.push(s.name.clone());
             body.push_str(&format!("const {} = __ae_ssrIdle;\n", s.name));
         }
     }
+    let safe_svcs = ssr_safe_service_methods(program);
+    let allow_entries: Vec<String> = safe_svcs
+        .iter()
+        .map(|(sname, ms)| {
+            let mlist: Vec<String> = ms.iter().map(|m| escape_str(m)).collect();
+            format!("{}: [{}]", escape_str(sname), mlist.join(", "))
+        })
+        .collect();
+    body.push_str(&format!(
+        "const __ae_ssrAllow = {{ {} }};\n",
+        allow_entries.join(", ")
+    ));
+    let mut result_entries: Vec<String> = Vec::new();
+    for item in &program.items {
+        if let Item::Service(s) = item {
+            let rmethods: Vec<String> = s
+                .methods
+                .iter()
+                .filter(|m| m.return_type.as_ref().is_some_and(|t| t.name == "Result"))
+                .map(|m| escape_str(&m.name))
+                .collect();
+            if !rmethods.is_empty() {
+                result_entries.push(format!(
+                    "{}: [{}]",
+                    escape_str(&s.name),
+                    rmethods.join(", ")
+                ));
+            }
+        }
+    }
+    body.push_str(&format!(
+        "const __ae_ssrResultMethods = {{ {} }};\n",
+        result_entries.join(", ")
+    ));
+    let has_safe_services = !safe_svcs.is_empty();
 
     let mut referenced_children = HashSet::new();
     let mut has_hold = false;
@@ -1216,7 +1376,7 @@ fn emit_ssr_body(program: &Program, shares_router: bool) -> Option<String> {
             body.push_str(include_str!("routes.js"));
         }
         for v in routed_views(program, &routes) {
-            body.push_str(&emit_ssr_view(v, &base_ctx));
+            body.push_str(&emit_ssr_view(v, &base_ctx, &service_names));
         }
         body.push_str("const __ae_ssrTable = __ae_routeTable([\n");
         for r in &routes {
@@ -1224,17 +1384,20 @@ fn emit_ssr_body(program: &Program, shares_router: bool) -> Option<String> {
                 Item::View(v) if v.name == r.view_name => Some(v),
                 _ => None,
             }) {
-                body.push_str(&format!("  {},\n", ssr_route_js(Some(&r.path), v)));
+                body.push_str(&format!(
+                    "  {},\n",
+                    ssr_route_js(Some(&r.path), v, has_safe_services)
+                ));
             }
         }
         body.push_str("]);\n");
         body.push_str("const __ae_ssrDeclared = { ...__ae_ssrTable, fallback: null };\n");
         body.push_str("function __ae_ssrFind(pathname, declared) {\n  return __ae_matchRoute(declared ? __ae_ssrDeclared : __ae_ssrTable, pathname);\n}\n");
     } else {
-        body.push_str(&emit_ssr_view(root_view, &base_ctx));
+        body.push_str(&emit_ssr_view(root_view, &base_ctx, &service_names));
         body.push_str(&format!(
             "const __ae_ssrOnly = {};\n",
-            ssr_route_js(None, root_view)
+            ssr_route_js(None, root_view, has_safe_services)
         ));
         body.push_str("function __ae_ssrFind(pathname, declared) {\n  if (declared && String(pathname || \"/\").split(/[?#]/)[0].replace(/\\/+$/, \"\") !== \"\") return null;\n  return { route: __ae_ssrOnly, params: {} };\n}\n");
     }
@@ -1262,7 +1425,7 @@ pub(super) fn emit_ssr_module(program: &Program) -> Option<String> {
     out.push_str(&core);
     out.push_str(&body);
     out.push_str(
-        "export { __ae_ssrPage as page, __ae_ssrRender as render, __ae_ssrDeclares as declares };\n",
+        "export { __ae_ssrPage as page, __ae_ssrPageAsync as pageAsync, __ae_ssrRender as render, __ae_ssrDeclares as declares };\n",
     );
     Some(out)
 }
@@ -1275,7 +1438,7 @@ pub(super) fn emit_ssr_inline(program: &Program) -> String {
         return "const __ae_ssr = null;\n".to_string();
     };
     format!(
-        "const __ae_ssr = (() => {{\n  try {{\n{body}const __ae_ssrDocument = {};\nreturn {{ document: __ae_ssrDocument, page: (pathname) => __ae_ssrPage(__ae_ssrDocument, pathname), declares: __ae_ssrDeclares }};\n  }} catch (_) {{\n    return null;\n  }}\n}})();\n",
+        "const __ae_ssr = (() => {{\n  try {{\n{body}const __ae_ssrDocument = {};\nreturn {{ document: __ae_ssrDocument, page: (pathname) => __ae_ssrPage(__ae_ssrDocument, pathname), pageAsync: (pathname, services) => __ae_ssrPageAsync(__ae_ssrDocument, pathname, services), declares: __ae_ssrDeclares }};\n  }} catch (_) {{\n    return null;\n  }}\n}})();\n",
         escape_str(&emit_html(program))
     )
 }
@@ -3156,6 +3319,21 @@ function __ae_ssrTake(root, view) {
   return mine ? 2 : 1;
 }
 
+function __ae_ssrStateTake(ssrMode) {
+  if (typeof document === "undefined") return null;
+  const el = document.getElementById("__ae_ssr_state");
+  if (!el) return null;
+  const raw = el.textContent || "";
+  if (el.parentNode) el.parentNode.removeChild(el);
+  if (ssrMode !== 2 || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function __ae_hydrateEl(el, vnode) {
   const props = vnode.props;
   const own = new Set(["value", "checked", "selected", "disabled"]);
@@ -3328,13 +3506,49 @@ function __ae_ssrHtml(node) {
 // Route to page. The document is the compiled `index.html`: the shell inside
 // `#app` becomes the rendered view and the head takes the values of this route.
 const WEB_SSR_PAGE_JS: &str = r##"
-function __ae_ssrRender(pathname) {
+function __ae_ssrSafeJson(value) {
+  try {
+    return JSON.stringify(value)
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e")
+      .replace(/&/g, "\\u0026")
+      .replace(/\u2028/g, "\\u2028")
+      .replace(/\u2029/g, "\\u2029");
+  } catch (_) {
+    return "";
+  }
+}
+
+function __ae_ssrPickServices(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const safe = {};
+  for (const sname of Object.keys(raw)) {
+    const src = Object.prototype.hasOwnProperty.call(raw, sname) ? raw[sname] : null;
+    if (!src || typeof src !== "object") continue;
+    const allowed = new Set(__ae_ssrAllow[sname] || []);
+    const returnsResult = new Set(__ae_ssrResultMethods[sname] || []);
+    safe[sname] = new Proxy({}, {
+      get(_, prop) {
+        if (typeof prop === "string" && allowed.has(prop) && typeof src[prop] === "function") {
+          return (...args) => src[prop](...args);
+        }
+        if (typeof prop === "string" && returnsResult.has(prop)) {
+          return () => Promise.resolve({ _tag: "Err", error: "SSR skipped non-prefetchable method" });
+        }
+        return () => Promise.reject(new Error("SSR skipped non-prefetchable method"));
+      },
+    });
+  }
+  return safe;
+}
+
+function __ae_ssrRender(pathname, initState) {
   const hit = __ae_ssrFind(pathname, false);
   if (!hit || !hit.route) return null;
   __ae_ssrMeta = {};
   __ae_activeMotion = {};
   __ae_ssrReset();
-  const html = __ae_ssrHtml(hit.route.render(hit.params));
+  const html = __ae_ssrHtml(hit.route.render(hit.params, initState));
   const meta = __ae_ssrMeta;
   __ae_ssrMeta = {};
   const title = meta.title || hit.route.title || "";
@@ -3356,15 +3570,7 @@ function __ae_ssrDeclares(pathname) {
   return Boolean(hit && hit.route);
 }
 
-// Returns null when the route cannot be rendered or the document is not the
-// compiled one. The caller then serves the static shell.
-function __ae_ssrPage(doc, pathname) {
-  let page;
-  try {
-    page = __ae_ssrRender(pathname);
-  } catch (_) {
-    return null;
-  }
+function __ae_ssrBuildDoc(doc, page, stateJson) {
   doc = String(doc || "");
   const start = doc.indexOf('<div id="app"');
   const open = start < 0 ? -1 : doc.indexOf(">", start);
@@ -3390,8 +3596,64 @@ function __ae_ssrPage(doc, pathname) {
     tail = tail.replace(/(<noscript><p[^>]*>Enable JavaScript to interact with )[^<]*(\.<\/p>)/,
       (_, before, close) => before + __ae_ssrEsc(page.title) + close);
   }
+  const stateTag = stateJson
+    ? '<script id="__ae_ssr_state" type="application/json">' + stateJson + "</script>"
+    : "";
+  const closeEnd = tail.startsWith("</div>") ? 6 : 0;
   return head + '<div id="app" data-ae-ssr="1" data-ae-ssr-view="' + __ae_ssrEsc(page.view)
-    + '" data-ae-ssr-route="' + __ae_ssrEsc(page.route) + '">' + page.html + tail;
+    + '" data-ae-ssr-route="' + __ae_ssrEsc(page.route) + '">' + page.html
+    + tail.slice(0, closeEnd) + stateTag + tail.slice(closeEnd);
+}
+
+// Returns null when the route cannot be rendered or the document is not the
+// compiled one. The caller then serves the static shell.
+function __ae_ssrPage(doc, pathname) {
+  let page;
+  try {
+    page = __ae_ssrRender(pathname, null);
+  } catch (_) {
+    return null;
+  }
+  return __ae_ssrBuildDoc(doc, page, "");
+}
+
+// Async server renderer: runs statically safe read/GET on_mount prefetch
+// calls in-process with a tight timeout, renders populated HTML, and embeds
+// the hydrated initial state right after `#app`.
+async function __ae_ssrPageAsync(doc, pathname, services) {
+  let initState = null;
+  let stateJson = "";
+  try {
+    const hit = __ae_ssrFind(pathname, false);
+    if (hit && hit.route && typeof hit.route.load === "function" && services) {
+      const safeSvcs = __ae_ssrPickServices(services);
+      if (safeSvcs && Object.keys(safeSvcs).length > 0) {
+        let timer = null;
+        const loaded = await Promise.race([
+          hit.route.load(hit.params, safeSvcs),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(null), 250); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (loaded && typeof loaded === "object") {
+          const encoded = __ae_ssrSafeJson(loaded);
+          if (encoded && encoded.length <= 262144) {
+            initState = loaded;
+            stateJson = encoded;
+          }
+        }
+      }
+    }
+  } catch (_) {
+    initState = null;
+    stateJson = "";
+  }
+  let page;
+  try {
+    page = __ae_ssrRender(pathname, initState);
+  } catch (_) {
+    return null;
+  }
+  return __ae_ssrBuildDoc(doc, page, stateJson);
 }
 "##;
 

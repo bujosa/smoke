@@ -750,7 +750,9 @@ export default {
     // stylesheet and the script it links are served by the static host beside it.
     if (__ae_ssr && (request.method === "GET" || request.method === "HEAD") && !url.pathname.startsWith("/_aether/")
         && ((headers["accept"] || "").includes("text/html") || __ae_ssr.declares(url.pathname))) {
-      const html = __ae_ssr.page(url.pathname);
+      const html = __ae_ssr.pageAsync
+        ? await __ae_ssr.pageAsync(url.pathname, __aetherServices)
+        : __ae_ssr.page(url.pathname);
       return done(new Response(request.method === "HEAD" ? null : (html ?? __ae_ssr.document), {
         status: 200,
         headers: {
