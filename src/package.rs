@@ -1159,7 +1159,14 @@ fn walk_pkg_dir(root: &Path, cur: &Path, out: &mut Vec<String>) -> Result<(), St
         let name = entry.file_name().to_string_lossy().to_string();
         if matches!(
             name.as_str(),
-            ".git" | ".aether" | ".aether-data" | "dist" | "target" | "node_modules" | ".DS_Store"
+            ".git"
+                | ".aether"
+                | ".aether-data"
+                | ".onza-data"
+                | "dist"
+                | "target"
+                | "node_modules"
+                | ".DS_Store"
         ) || name.ends_with(".tar.gz")
         {
             continue;

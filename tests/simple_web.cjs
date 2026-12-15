@@ -150,7 +150,7 @@ route "/items/new" -> Form
   window.dispatchEvent(new window.PopStateEvent("popstate"));
   assert.equal(window.document.querySelector("h1").textContent, "item-café");
 
-  const native = await import("data:text/javascript;base64," + Buffer.from(read("mobile/aether-runtime.js")).toString("base64"));
+  const native = await import("data:text/javascript;base64," + Buffer.from(read("mobile/onza-runtime.js")).toString("base64"));
   const routes = native.__ae_routeTable([{path: "/items/:id"}, {path: "/items/new"}]);
   assert.equal(native.__ae_matchRoute(routes, "/items/new/?source=x#tab").route.path, "/items/new");
   assert.equal(native.__ae_matchRoute(routes, "/items/azul%2Fmar").params.id, "azul/mar");
@@ -219,7 +219,7 @@ service Calls {
     const other = await bob();
     assert.equal(other.status, 200);
     assert.notEqual(await other.json(), id);
-    assert.equal((await alice()).headers.get("x-aether-cache"), "HIT");
+    assert.equal((await alice()).headers.get("x-onza-cache"), "HIT");
   }
 });
 

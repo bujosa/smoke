@@ -51,7 +51,7 @@ pub fn emit_mobile(program: &Program) -> String {
     out.push_str("import React, { useState, useRef, useEffect } from \"react\";\n");
     out.push_str("import { StatusBar as NativeStatusBar, Platform, Keyboard, ScrollView, View, Text, TextInput, Pressable, Switch, Modal, Image, ActivityIndicator, Linking, Vibration, StyleSheet, useWindowDimensions, AccessibilityInfo, findNodeHandle } from \"react-native\";\nimport { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from \"react-native-safe-area-context\";\n\n");
     out.push_str(&format!(
-        "import {{ {RUNTIME_BINDINGS} }} from \"./aether-runtime.js\";\n"
+        "import {{ {RUNTIME_BINDINGS} }} from \"./onza-runtime.js\";\n"
     ));
     // Expo replaces direct process.env.EXPO_PUBLIC_* accesses at bundle time.
     out.push_str(

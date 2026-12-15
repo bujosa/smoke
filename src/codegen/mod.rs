@@ -541,7 +541,7 @@ fn build_program_inner(
             code = minify::minify_js(&code);
         }
         fs::write(&app_path, code).map_err(|e| e.to_string())?;
-        let runtime_path = mobile_dir.join("aether-runtime.js");
+        let runtime_path = mobile_dir.join("onza-runtime.js");
         let mut runtime = mobile::emit_mobile_runtime();
         if options.minify {
             runtime = minify::minify_js(&runtime);

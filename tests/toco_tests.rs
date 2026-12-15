@@ -795,7 +795,7 @@ fn console_entry_runs_once_and_builds_a_standalone_module() {
         "Hello, world!\n"
     );
     assert!(!dir.join("dist").exists());
-    assert!(!dir.join(".aether-data").exists());
+    assert!(!dir.join(".onza-data").exists() && !dir.join(".aether-data").exists());
     orkalio(dir, &["build", "hola.oki", "--minify"]);
     assert!(!dir.join("dist/server").exists());
     let runtime = std::env::var("AETHER_TEST_RUNTIME").unwrap_or_else(|_| "node".to_owned());

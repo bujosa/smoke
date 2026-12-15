@@ -242,6 +242,7 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
         let mut scope = Scope {
             functions: &functions,
             models: &models,
+            impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
         };
@@ -253,6 +254,7 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
         let mut scope = Scope {
             functions: &functions,
             models: &models,
+            impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
         };
@@ -471,6 +473,7 @@ fn emit_parse_body_param_rs(
 struct Scope<'a> {
     functions: &'a HashMap<String, (String, Ty)>,
     models: &'a HashMap<&'a str, &'a ModelDecl>,
+    impl_calls: &'a HashMap<crate::span::Span, (String, bool)>,
     locals: HashMap<String, (usize, Ty)>,
     next_id: usize,
 }
@@ -757,6 +760,21 @@ impl<'a> Scope<'a> {
                 ))
             }
             ExprKind::Call { callee, args } => {
+                if let Some((mangled, has_self)) = self.impl_calls.get(&callee.span).cloned() {
+                    if let Some((rs_name, ret)) = self.functions.get(&mangled).cloned() {
+                        let mut vals = Vec::new();
+                        if has_self {
+                            if let ExprKind::Field { object, .. } = &callee.kind {
+                                vals.push(self.expr(object)?.0);
+                            }
+                        }
+                        for a in args {
+                            vals.push(self.expr(&a.value)?.0);
+                        }
+                        return Ok((format!("{rs_name}({})", vals.join(", ")), ret));
+                    }
+                    return Err(LIMIT);
+                }
                 // Method calls & module calls (`obj.push(x)`, `obj.len()`, `math.sqrt(x)`, `Service.method(...)`)
                 if let ExprKind::Field { object, field } = &callee.kind {
                     if let ExprKind::Ident(mod_name) = &object.kind {

@@ -283,7 +283,7 @@ fn fn_outline_json(f: &FnDecl, files: &FileMap, target: &str, service_name: Opti
         .map(|t| t.display())
         .unwrap_or_else(|| "Void".to_string());
     let mut fields = vec![
-        ("name", Json::s(&f.name)),
+        ("name", Json::s(f.display_name())),
         ("file", Json::s(&fname)),
         ("target", Json::s(target)),
         ("params", Json::Arr(params)),

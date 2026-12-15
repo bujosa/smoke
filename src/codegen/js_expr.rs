@@ -1613,6 +1613,7 @@ pub struct EmitCtx {
     pub binding_calls: std::sync::Arc<HashSet<crate::span::Span>>,
     pub task_ops: std::sync::Arc<HashMap<crate::span::Span, TaskOp>>,
     pub task_calls: std::sync::Arc<HashSet<crate::span::Span>>,
+    pub impl_calls: std::sync::Arc<HashMap<crate::span::Span, (String, bool)>>,
     pub model_updates: std::sync::Arc<HashMap<crate::span::Span, String>>,
     pub shown_parts: std::sync::Arc<HashSet<crate::span::Span>>,
     pub models: HashMap<String, Vec<String>>,
@@ -1682,6 +1683,7 @@ impl EmitCtx {
             binding_calls: program.binding_calls.clone(),
             task_ops: program.task_ops.clone(),
             task_calls: program.task_calls.clone(),
+            impl_calls: program.impl_calls.clone(),
             model_updates: program.model_updates.clone(),
             shown_parts: program.shown_parts.clone(),
             model_schemas: std::sync::Arc::new(crate::schema::ModelSchemas::new(program)),
@@ -2116,6 +2118,14 @@ fn emit_models(
 
 /// Every name an expression mentions, including the functions and models it calls.
 pub(crate) fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+    collect_refs_expr(expr, None, out);
+}
+
+fn collect_refs_expr(
+    expr: &Expr,
+    impl_calls: Option<&HashMap<crate::span::Span, (String, bool)>>,
+    out: &mut HashSet<String>,
+) {
     match &expr.kind {
         ExprKind::Ident(n) => {
             out.insert(n.clone());
@@ -2123,54 +2133,61 @@ pub(crate) fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
         ExprKind::Template(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {
-                    collect_refs_in_expr(e, out);
+                    collect_refs_expr(e, impl_calls, out);
                 }
             }
         }
         ExprKind::List(items) => {
             for e in items {
-                collect_refs_in_expr(e, out);
+                collect_refs_expr(e, impl_calls, out);
             }
         }
         ExprKind::Map(entries) => {
             for (k, v) in entries {
-                collect_refs_in_expr(k, out);
-                collect_refs_in_expr(v, out);
+                collect_refs_expr(k, impl_calls, out);
+                collect_refs_expr(v, impl_calls, out);
             }
         }
-        ExprKind::Unary { expr: e, .. } | ExprKind::Try(e) => collect_refs_in_expr(e, out),
+        ExprKind::Unary { expr: e, .. } | ExprKind::Try(e) => collect_refs_expr(e, impl_calls, out),
         ExprKind::Binary { left, right, .. } => {
-            collect_refs_in_expr(left, out);
-            collect_refs_in_expr(right, out);
+            collect_refs_expr(left, impl_calls, out);
+            collect_refs_expr(right, impl_calls, out);
         }
         ExprKind::Call { callee, args } => {
-            collect_refs_in_expr(callee, out);
+            if let Some(ic) = impl_calls {
+                if let Some((mangled, _)) = ic.get(&callee.span) {
+                    out.insert(mangled.clone());
+                }
+            }
+            collect_refs_expr(callee, impl_calls, out);
             for a in args {
-                collect_refs_in_expr(&a.value, out);
+                collect_refs_expr(&a.value, impl_calls, out);
             }
         }
-        ExprKind::Field { object, .. } => collect_refs_in_expr(object, out),
+        ExprKind::Field { object, .. } => collect_refs_expr(object, impl_calls, out),
         ExprKind::Index { object, index } => {
-            collect_refs_in_expr(object, out);
-            collect_refs_in_expr(index, out);
+            collect_refs_expr(object, impl_calls, out);
+            collect_refs_expr(index, impl_calls, out);
         }
-        ExprKind::Lambda { body, .. } => collect_refs_in_expr(body, out),
-        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => collect_refs_in_block(blk, out),
+        ExprKind::Lambda { body, .. } => collect_refs_expr(body, impl_calls, out),
+        ExprKind::Block(blk) | ExprKind::Optimistic(blk) => {
+            collect_refs_block(blk, impl_calls, out)
+        }
         ExprKind::If {
             cond,
             then_block,
             else_block,
         } => {
-            collect_refs_in_expr(cond, out);
-            collect_refs_in_block(then_block, out);
+            collect_refs_expr(cond, impl_calls, out);
+            collect_refs_block(then_block, impl_calls, out);
             if let Some(eb) = else_block {
-                collect_refs_in_block(eb, out);
+                collect_refs_block(eb, impl_calls, out);
             }
         }
         ExprKind::Match { subject, arms } => {
-            collect_refs_in_expr(subject, out);
+            collect_refs_expr(subject, impl_calls, out);
             for arm in arms {
-                collect_refs_in_expr(&arm.body, out);
+                collect_refs_expr(&arm.body, impl_calls, out);
             }
         }
         ExprKind::Int(_)
@@ -2181,48 +2198,60 @@ pub(crate) fn collect_refs_in_expr(expr: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_refs_in_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
+fn collect_refs_stmt(
+    stmt: &Stmt,
+    impl_calls: Option<&HashMap<crate::span::Span, (String, bool)>>,
+    out: &mut HashSet<String>,
+) {
     match stmt {
-        Stmt::Let { value, .. } => collect_refs_in_expr(value, out),
+        Stmt::Let { value, .. } => collect_refs_expr(value, impl_calls, out),
         Stmt::Assign { target, value, .. } => {
-            collect_refs_in_expr(target, out);
-            collect_refs_in_expr(value, out);
+            collect_refs_expr(target, impl_calls, out);
+            collect_refs_expr(value, impl_calls, out);
         }
         Stmt::Return { value, .. } => {
             if let Some(v) = value {
-                collect_refs_in_expr(v, out);
+                collect_refs_expr(v, impl_calls, out);
             }
         }
-        Stmt::Assert { cond, .. } => collect_refs_in_expr(cond, out),
+        Stmt::Assert { cond, .. } => collect_refs_expr(cond, impl_calls, out),
         Stmt::For { iter, body, .. } => {
-            collect_refs_in_expr(iter, out);
-            collect_refs_in_block(body, out);
+            collect_refs_expr(iter, impl_calls, out);
+            collect_refs_block(body, impl_calls, out);
         }
         Stmt::While { cond, body, .. } => {
-            collect_refs_in_expr(cond, out);
-            collect_refs_in_block(body, out);
+            collect_refs_expr(cond, impl_calls, out);
+            collect_refs_block(body, impl_calls, out);
         }
-        Stmt::Expr(e) => collect_refs_in_expr(e, out),
+        Stmt::Expr(e) => collect_refs_expr(e, impl_calls, out),
         Stmt::Break { .. } | Stmt::Continue { .. } => {}
     }
 }
 
-fn collect_refs_in_block(blk: &Block, out: &mut HashSet<String>) {
+fn collect_refs_block(
+    blk: &Block,
+    impl_calls: Option<&HashMap<crate::span::Span, (String, bool)>>,
+    out: &mut HashSet<String>,
+) {
     for s in &blk.stmts {
-        collect_refs_in_stmt(s, out);
+        collect_refs_stmt(s, impl_calls, out);
     }
 }
 
-fn collect_refs_in_ui_node(node: &UiNode, out: &mut HashSet<String>) {
+fn collect_refs_ui_node(
+    node: &UiNode,
+    impl_calls: Option<&HashMap<crate::span::Span, (String, bool)>>,
+    out: &mut HashSet<String>,
+) {
     match node {
         UiNode::Element {
             props, children, ..
         } => {
             for p in props {
-                collect_refs_in_expr(&p.value, out);
+                collect_refs_expr(&p.value, impl_calls, out);
             }
             for c in children {
-                collect_refs_in_ui_node(c, out);
+                collect_refs_ui_node(c, impl_calls, out);
             }
         }
         UiNode::If {
@@ -2231,12 +2260,12 @@ fn collect_refs_in_ui_node(node: &UiNode, out: &mut HashSet<String>) {
             else_nodes,
             ..
         } => {
-            collect_refs_in_expr(cond, out);
+            collect_refs_expr(cond, impl_calls, out);
             for n in then_nodes {
-                collect_refs_in_ui_node(n, out);
+                collect_refs_ui_node(n, impl_calls, out);
             }
             for n in else_nodes {
-                collect_refs_in_ui_node(n, out);
+                collect_refs_ui_node(n, impl_calls, out);
             }
         }
         UiNode::IfLet {
@@ -2245,39 +2274,43 @@ fn collect_refs_in_ui_node(node: &UiNode, out: &mut HashSet<String>) {
             else_nodes,
             ..
         } => {
-            collect_refs_in_expr(e, out);
+            collect_refs_expr(e, impl_calls, out);
             for n in then_nodes {
-                collect_refs_in_ui_node(n, out);
+                collect_refs_ui_node(n, impl_calls, out);
             }
             for n in else_nodes {
-                collect_refs_in_ui_node(n, out);
+                collect_refs_ui_node(n, impl_calls, out);
             }
         }
         UiNode::Match { subject, arms, .. } => {
-            collect_refs_in_expr(subject, out);
+            collect_refs_expr(subject, impl_calls, out);
             for arm in arms {
                 for n in &arm.body {
-                    collect_refs_in_ui_node(n, out);
+                    collect_refs_ui_node(n, impl_calls, out);
                 }
             }
         }
         UiNode::For { iter, body, .. } => {
-            collect_refs_in_expr(iter, out);
+            collect_refs_expr(iter, impl_calls, out);
             for n in body {
-                collect_refs_in_ui_node(n, out);
+                collect_refs_ui_node(n, impl_calls, out);
             }
         }
     }
 }
 
-fn collect_fn_refs(f: &FnDecl, out: &mut HashSet<String>) {
+fn collect_fn_refs(
+    f: &FnDecl,
+    impl_calls: Option<&HashMap<crate::span::Span, (String, bool)>>,
+    out: &mut HashSet<String>,
+) {
     for r in &f.requires {
-        collect_refs_in_expr(r, out);
+        collect_refs_expr(r, impl_calls, out);
     }
     for e in &f.ensures {
-        collect_refs_in_expr(e, out);
+        collect_refs_expr(e, impl_calls, out);
     }
-    collect_refs_in_block(&f.body, out);
+    collect_refs_block(&f.body, impl_calls, out);
 }
 
 fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<String> {
@@ -2289,6 +2322,7 @@ fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<St
             _ => None,
         })
         .collect();
+    let ic = Some(program.impl_calls.as_ref());
     let mut visited: HashSet<String> = HashSet::new();
     let mut queue: Vec<String> = seeds.into_iter().collect();
     while let Some(name) = queue.pop() {
@@ -2297,7 +2331,7 @@ fn expand_reachable_fns(program: &Program, seeds: HashSet<String>) -> HashSet<St
         }
         if let Some(f) = fn_map.get(name.as_str()) {
             let mut next = HashSet::new();
-            collect_fn_refs(f, &mut next);
+            collect_fn_refs(f, ic, &mut next);
             for n in next {
                 if !visited.contains(&n) {
                     queue.push(n);
@@ -2347,14 +2381,15 @@ fn emit_consts_js(program: &Program, ctx: &EmitCtx, reachable: Option<&HashSet<S
 }
 
 fn collect_model_refs(program: &Program, out: &mut HashSet<String>) {
+    let ic = Some(program.impl_calls.as_ref());
     for item in &program.items {
         if let Item::Model(m) = item {
             for f in &m.fields {
                 if let Some(d) = &f.default {
-                    collect_refs_in_expr(d, out);
+                    collect_refs_expr(d, ic, out);
                 }
                 if let Some(c) = &f.constraint {
-                    collect_refs_in_expr(c, out);
+                    collect_refs_expr(c, ic, out);
                 }
             }
         }
@@ -2371,6 +2406,7 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
         .any(|it| matches!(it, Item::Service(_)));
     let reachable = if has_services {
         let mut seeds = HashSet::new();
+        let ic = Some(program.impl_calls.as_ref());
         collect_model_refs(program, &mut seeds);
         for item in &program.items {
             match item {
@@ -2382,7 +2418,7 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
                         for (mw, _) in &m.middlewares {
                             seeds.insert(mw.clone());
                         }
-                        collect_fn_refs(m, &mut seeds);
+                        collect_fn_refs(m, ic, &mut seeds);
                     }
                 }
                 Item::Fn(f) if f.http_hook.is_some() => {
@@ -2458,29 +2494,30 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let has_views = program.items.iter().any(|it| matches!(it, Item::View(_)));
     let reachable = if has_views {
         let mut seeds = HashSet::new();
+        let ic = Some(program.impl_calls.as_ref());
         collect_model_refs(program, &mut seeds);
         for item in &program.items {
             if let Item::View(v) = item {
                 for s in &v.states {
-                    collect_refs_in_expr(&s.init, &mut seeds);
+                    collect_refs_expr(&s.init, ic, &mut seeds);
                 }
                 for d in &v.deriveds {
-                    collect_refs_in_expr(&d.expr, &mut seeds);
+                    collect_refs_expr(&d.expr, ic, &mut seeds);
                 }
                 if let Some(om) = &v.on_mount {
-                    collect_refs_in_block(om, &mut seeds);
+                    collect_refs_block(om, ic, &mut seeds);
                 }
                 for ol in &v.on_live {
-                    collect_refs_in_block(&ol.body, &mut seeds);
+                    collect_refs_block(&ol.body, ic, &mut seeds);
                 }
                 for oc in &v.on_channel {
-                    collect_refs_in_block(&oc.body, &mut seeds);
+                    collect_refs_block(&oc.body, ic, &mut seeds);
                 }
                 for m in &v.methods {
-                    collect_fn_refs(m, &mut seeds);
+                    collect_fn_refs(m, ic, &mut seeds);
                 }
                 for node in &v.render {
-                    collect_refs_in_ui_node(node, &mut seeds);
+                    collect_refs_ui_node(node, ic, &mut seeds);
                 }
             }
         }
@@ -3442,6 +3479,28 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     }
                 }
             }
+            // Static or instance `impl` method calls (`Type.method(...)` or `value.method(...)`)
+            if let Some((mangled, has_self)) = ctx.impl_calls.get(&callee.span).cloned() {
+                let mut combined_args: Vec<CallArg> = Vec::with_capacity(args.len() + 1);
+                if has_self {
+                    if let ExprKind::Field { object, .. } = &callee.kind {
+                        combined_args.push(CallArg {
+                            name: None,
+                            name_span: None,
+                            value: (**object).clone(),
+                            span: object.span,
+                        });
+                    }
+                }
+                combined_args.extend(args.iter().cloned());
+                let params = ctx.fn_params.get(&mangled).map(|v| v.as_slice());
+                let call = emit_call_ordered(&mangled, params, &combined_args, ctx);
+                return if ctx.fn_is_async(&mangled) {
+                    format!("(await {call})")
+                } else {
+                    call
+                };
+            }
             // Helper methods on Result/Option/List/String/Map (skip capability namespaces)
             if let ExprKind::Field { object, field } = &callee.kind {
                 let is_ns = matches!(
@@ -3969,6 +4028,9 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
     }
     if ctx.binding_calls.contains(&callee.span) {
         return false;
+    }
+    if let Some((mangled, _)) = ctx.impl_calls.get(&callee.span) {
+        return ctx.fn_is_async(mangled);
     }
     match &callee.kind {
         ExprKind::Field { object, field } => {

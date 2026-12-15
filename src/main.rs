@@ -93,6 +93,7 @@ fn main() {
         "build" | "video" => cmd_build(rest),
         "verify" | "generate" => cmd_workflow(rest),
         "test" => cmd_test(rest),
+        "repl" => cmd_repl(),
         "dev" => cmd_dev(rest),
         "run" => cmd_run(rest),
         "new" => cmd_new(rest),
@@ -411,14 +412,17 @@ fn cmd_build(args: &Args) -> i32 {
     }
 }
 
-fn cmd_test(args: &Args) -> i32 {
-    let file_path = args.input.as_str();
-    let json_mode = args.has("--json");
-
+fn run_test_once(file_path: &str, filter: Option<&str>, json_mode: bool) -> (i32, Vec<PathBuf>) {
     let res = match aether::analyze_file(file_path) {
         Ok(r) => r,
-        Err(e) => return command_error(json_mode, e),
+        Err(e) => return (command_error(json_mode, e), vec![PathBuf::from(file_path)]),
     };
+    let tracked: Vec<PathBuf> = res
+        .files
+        .entries
+        .iter()
+        .filter_map(|e| e.abs_path.clone())
+        .collect();
     if res.has_errors() {
         if json_mode {
             println!(
@@ -430,10 +434,10 @@ fn cmd_test(args: &Args) -> i32 {
                 eprint!("{}", d.render_human_with_map(&res.files));
             }
         }
-        return 1;
+        return (1, tracked);
     }
 
-    match test_runner::run_inline_tests(&res.program) {
+    let code = match test_runner::run_inline_tests_filtered(&res.program, filter, &[]) {
         Ok((ok, output)) => {
             let summary = if json_mode {
                 None
@@ -448,7 +452,259 @@ fn cmd_test(args: &Args) -> i32 {
             }
         }
         Err(e) => command_error(json_mode, format!("Test execution failed: {e}")),
+    };
+    (code, tracked)
+}
+
+fn file_mtimes(paths: &[PathBuf]) -> Vec<(PathBuf, Option<(std::time::SystemTime, u64)>)> {
+    paths
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(p)
+                .ok()
+                .map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
+            (p.clone(), meta)
+        })
+        .collect()
+}
+
+fn cmd_test(args: &Args) -> i32 {
+    let file_path = args.input.as_str();
+    let json_mode = args.has("--json");
+    let filter = args.value("--filter");
+    let watch = args.has("--watch");
+
+    let (code, mut tracked) = run_test_once(file_path, filter, json_mode);
+    if !watch {
+        return code;
     }
+    if tracked.is_empty() {
+        tracked.push(PathBuf::from(file_path));
+    }
+    if !json_mode {
+        let filter_note = filter
+            .map(|f| format!(" (filter: '{f}')"))
+            .unwrap_or_default();
+        eprintln!(
+            "Watching {} file(s) for changes{filter_note}... Press Ctrl+C to stop.",
+            tracked.len()
+        );
+    }
+    let mut prev = file_mtimes(&tracked);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let cur = file_mtimes(&tracked);
+        if cur != prev {
+            if !json_mode {
+                eprintln!("\n--- File changed, re-running tests ---");
+            }
+            let (_, next_tracked) = run_test_once(file_path, filter, json_mode);
+            if !next_tracked.is_empty() {
+                tracked = next_tracked;
+            }
+            prev = file_mtimes(&tracked);
+        }
+    }
+}
+
+fn repl_is_balanced(src: &str) -> bool {
+    let mut depth: i32 = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in src.chars() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    !in_str && depth <= 0
+}
+
+fn repl_is_decl(src: &str) -> bool {
+    let first = src.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "model" | "enum" | "impl" | "fn" | "service" | "view" | "route" | "import" | "theme"
+    ) || first.starts_with('@')
+}
+
+fn repl_assemble(decls: &[String], stmts: &[String], extra: Option<&str>) -> String {
+    let mut buf = String::new();
+    for d in decls {
+        buf.push_str(d);
+        buf.push('\n');
+    }
+    for s in stmts {
+        buf.push_str(s);
+        buf.push('\n');
+    }
+    if let Some(ex) = extra {
+        buf.push_str(ex);
+        buf.push('\n');
+    }
+    buf
+}
+
+fn cmd_repl() -> i32 {
+    use std::io::{self, BufRead, IsTerminal, Write};
+
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let bin = brand().binary();
+    if interactive {
+        println!(
+            "{} {} REPL — type expressions, models, impls, or :help (:quit to exit)",
+            brand().title(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut decls: Vec<String> = Vec::new();
+    let mut stmts: Vec<String> = Vec::new();
+    let mut pending = String::new();
+
+    loop {
+        if interactive {
+            let prompt = if pending.is_empty() {
+                format!("{bin}> ")
+            } else {
+                "... ".to_string()
+            };
+            print!("{prompt}");
+            let _ = io::stdout().flush();
+        }
+        let Some(Ok(line)) = lines.next() else {
+            break;
+        };
+        let trimmed_line = line.trim();
+        if pending.is_empty() {
+            if trimmed_line.is_empty() {
+                continue;
+            }
+            match trimmed_line {
+                ":quit" | ":exit" | ":q" => break,
+                ":help" | ":h" => {
+                    println!("REPL commands:");
+                    println!("  :help   Show this help");
+                    println!("  :list   Show defined declarations and bindings");
+                    println!("  :reset  Clear session state");
+                    println!("  :quit   Exit the REPL");
+                    continue;
+                }
+                ":reset" | ":clear" => {
+                    decls.clear();
+                    stmts.clear();
+                    println!("Session reset.");
+                    continue;
+                }
+                ":list" => {
+                    if decls.is_empty() && stmts.is_empty() {
+                        println!("(empty session)");
+                    } else {
+                        for d in &decls {
+                            println!("{d}");
+                        }
+                        for s in &stmts {
+                            println!("{s}");
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if !pending.is_empty() {
+            pending.push('\n');
+        }
+        pending.push_str(&line);
+        if !repl_is_balanced(&pending) {
+            continue;
+        }
+        let input = std::mem::take(&mut pending);
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if repl_is_decl(trimmed) {
+            let mut next_decls = decls.clone();
+            next_decls.push(trimmed.to_string());
+            let source = repl_assemble(&next_decls, &stmts, None);
+            let res = aether::analyze("<repl>", &source);
+            if res.has_errors() {
+                for d in &res.diagnostics {
+                    eprint!("{}", d.render_human_with_map(&res.files));
+                }
+            } else {
+                decls = next_decls;
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("let ") {
+            let mut next_stmts = stmts.clone();
+            next_stmts.push(trimmed.to_string());
+            let source = repl_assemble(&decls, &next_stmts, None);
+            let res = aether::analyze("<repl>", &source);
+            if res.has_errors() {
+                for d in &res.diagnostics {
+                    eprint!("{}", d.render_human_with_map(&res.files));
+                }
+            } else {
+                stmts = next_stmts;
+            }
+            continue;
+        }
+
+        let is_stmt = trimmed.starts_with("print(")
+            || trimmed.starts_with("assert ")
+            || trimmed.starts_with("for ")
+            || trimmed.starts_with("while ")
+            || trimmed.starts_with("return ");
+
+        let wrapped = if is_stmt {
+            trimmed.to_string()
+        } else {
+            format!("print({trimmed})")
+        };
+
+        let mut source = repl_assemble(&decls, &stmts, Some(&wrapped));
+        let mut res = aether::analyze("<repl>", &source);
+        if !is_stmt && res.has_errors() {
+            let raw_source = repl_assemble(&decls, &stmts, Some(trimmed));
+            let raw_res = aether::analyze("<repl>", &raw_source);
+            if !raw_res.has_errors() {
+                source = raw_source;
+                res = raw_res;
+            }
+        }
+        let _ = source;
+        if res.has_errors() {
+            for d in &res.diagnostics {
+                eprint!("{}", d.render_human_with_map(&res.files));
+            }
+            continue;
+        }
+        if aether::codegen::console::entry(&res.program).is_some() {
+            if let Err(e) = aether::codegen::console::run(&res.program) {
+                eprintln!("{e}");
+            }
+        }
+    }
+    0
 }
 
 fn cmd_run(args: &Args) -> i32 {

@@ -998,18 +998,24 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Fn(f) => {
-                    self.check_top_level_name("Function", &f.name, f.name_span);
-                    if self
-                        .functions
-                        .insert(f.name.clone(), f.as_ref().clone())
-                        .is_some()
-                    {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0100",
-                            "semantic",
-                            format!("Duplicate function declaration '{}'", f.name),
-                            f.name_span,
-                        ));
+                    if f.impl_target.is_some() {
+                        self.functions
+                            .entry(f.name.clone())
+                            .or_insert_with(|| f.as_ref().clone());
+                    } else {
+                        self.check_top_level_name("Function", &f.name, f.name_span);
+                        if self
+                            .functions
+                            .insert(f.name.clone(), f.as_ref().clone())
+                            .is_some()
+                        {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0100",
+                                "semantic",
+                                format!("Duplicate function declaration '{}'", f.name),
+                                f.name_span,
+                            ));
+                        }
                     }
                 }
                 Item::Const(c) => {
@@ -4950,6 +4956,39 @@ impl<'a> Checker<'a> {
                 self.check_expr(callee, scope, ctx, state_names, effects);
             }
             ExprKind::Field { object, field } => {
+                if let Some((mangled, has_self)) =
+                    self.async_info.impl_calls.get(&callee.span).cloned()
+                {
+                    if has_self {
+                        self.check_expr(object, scope, ctx, state_names, effects);
+                    }
+                    if let Some(func) = self.functions.get(&mangled).cloned() {
+                        let expected_params = if has_self && !func.params.is_empty() {
+                            &func.params[1..]
+                        } else {
+                            &func.params[..]
+                        };
+                        let label = func.display_name();
+                        self.check_named_args(&format!("Method '{label}'"), expected_params, args);
+                        if args.len() != expected_params.len() {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!(
+                                    "Method '{}' expects {} argument(s), got {}",
+                                    label,
+                                    expected_params.len(),
+                                    args.len()
+                                ),
+                                call_span,
+                            ));
+                        }
+                        for eff in &func.uses {
+                            effects.entry(eff.name.clone()).or_insert(call_span);
+                        }
+                    }
+                    return;
+                }
                 if let ExprKind::Ident(root) = &object.kind {
                     // Capability calls: db.*, ui.*, net.*, fs.*, device.*, etc.
                     if root == "db" && !scope.contains("db") {
@@ -5608,6 +5647,15 @@ impl<'a> Checker<'a> {
             return Some(("local lambda".into(), false));
         }
         if self.async_info.binding_calls.contains(&callee.span) {
+            return None;
+        }
+        if let Some((mangled, _)) = self.async_info.impl_calls.get(&callee.span) {
+            let func = self.functions.get(mangled)?;
+            if self.async_info.async_fns.contains(mangled)
+                || (self.client_realm && self.async_info.client_async_fns.contains(mangled))
+            {
+                return Some((func.display_name(), false));
+            }
             return None;
         }
         match &callee.kind {

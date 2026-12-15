@@ -103,6 +103,12 @@ impl LspServer {
                             ),
                             ("documentSymbolProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
+                            ("referencesProvider", Json::Bool(true)),
+                            (
+                                "renameProvider",
+                                Json::obj(vec![("prepareProvider", Json::Bool(true))]),
+                            ),
+                            ("inlayHintProvider", Json::Bool(true)),
                             (
                                 "codeActionProvider",
                                 Json::obj(vec![(
@@ -242,6 +248,22 @@ impl LspServer {
             }
             "textDocument/formatting" => {
                 let res = self.handle_formatting(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/references" => {
+                let res = self.handle_references(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/prepareRename" => {
+                let res = self.handle_prepare_rename(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/rename" => {
+                let res = self.handle_rename(params);
+                (vec![rpc_response(id, res)], false)
+            }
+            "textDocument/inlayHint" => {
+                let res = self.handle_inlay_hint(params);
                 (vec![rpc_response(id, res)], false)
             }
             _ => {
@@ -390,9 +412,123 @@ impl LspServer {
             .find(|e| e.abs_path.as_deref() == Some(canon.as_path()))?;
         let offset = entry.file.byte_offset_from_utf16(line, character);
         let (ident, qualifier) = ident_at_offset(&entry.file.source, offset)?;
+        if let Some(ref q) = qualifier {
+            if let Some(sym) = self.last_symbols.lookup(Some(q), &ident) {
+                return Some(sym.clone());
+            }
+            let global_offset = entry.base_offset + offset;
+            if let Some(resolved_ty) = self.resolve_binding_type(q, global_offset) {
+                if let Some(sym) = self.last_symbols.lookup(Some(&resolved_ty), &ident) {
+                    return Some(sym.clone());
+                }
+            }
+        }
         self.last_symbols
             .lookup(qualifier.as_deref(), &ident)
             .cloned()
+    }
+
+    /// Best-effort type lookup for a local variable / parameter / view state / `self` at `global_offset`,
+    /// used to power receiver dot-completion, hover, and go-to-definition on `impl` methods & model fields.
+    fn resolve_binding_type(&self, var_name: &str, global_offset: usize) -> Option<String> {
+        let program = self.last_program.as_ref()?;
+        let files = self.last_files.as_ref()?;
+        let mut best: Option<(usize, String)> = None;
+        let mut consider = |span: Span, ty_name: String| {
+            let base = ty_name
+                .split('<')
+                .next()
+                .unwrap_or(&ty_name)
+                .trim()
+                .to_string();
+            if base.is_empty() {
+                return;
+            }
+            if span.start <= global_offset
+                && best.as_ref().map_or(true, |(prev, _)| span.start >= *prev)
+            {
+                best = Some((span.start, base));
+            }
+        };
+
+        // 1. Check inferred `let` / `const` bindings recorded by typeck
+        for (span, ty_str) in program.inferred_lets.iter() {
+            let (fe, local) = files.resolve_entry(*span);
+            if fe
+                .file
+                .source
+                .get(local.start..local.end)
+                .is_some_and(|s| s == var_name)
+            {
+                consider(*span, ty_str.clone());
+            }
+        }
+
+        // 2. Check enclosing function / service method / view params, states, `self`, and annotated `let`s
+        for item in &program.items {
+            match item {
+                Item::Fn(f) => {
+                    if global_offset >= f.span.start && global_offset <= f.span.end {
+                        for p in &f.params {
+                            if p.name == var_name {
+                                consider(p.name_span, p.ty.name.clone());
+                            }
+                        }
+                        collect_annotated_lets(&f.body, var_name, &mut consider);
+                    }
+                }
+                Item::Service(s) => {
+                    for m in &s.methods {
+                        if global_offset >= m.span.start && global_offset <= m.span.end {
+                            for p in &m.params {
+                                if p.name == var_name {
+                                    consider(p.name_span, p.ty.name.clone());
+                                }
+                            }
+                            collect_annotated_lets(&m.body, var_name, &mut consider);
+                        }
+                    }
+                }
+                Item::View(v) => {
+                    if global_offset >= v.span.start && global_offset <= v.span.end {
+                        for p in &v.params {
+                            if p.name == var_name {
+                                consider(p.name_span, p.ty.name.clone());
+                            }
+                        }
+                        for st in &v.states {
+                            if st.name == var_name {
+                                if let Some(t) = &st.ty {
+                                    consider(st.name_span, t.name.clone());
+                                }
+                            }
+                        }
+                        for m in &v.methods {
+                            if global_offset >= m.span.start && global_offset <= m.span.end {
+                                for p in &m.params {
+                                    if p.name == var_name {
+                                        consider(p.name_span, p.ty.name.clone());
+                                    }
+                                }
+                                collect_annotated_lets(&m.body, var_name, &mut consider);
+                            }
+                        }
+                    }
+                }
+                Item::Test(t) => {
+                    if global_offset >= t.span.start && global_offset <= t.span.end {
+                        collect_annotated_lets(&t.body, var_name, &mut consider);
+                    }
+                }
+                Item::Const(c) if c.name == var_name => {
+                    if let Some(t) = &c.ty {
+                        consider(c.name_span, t.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        best.map(|(_, ty)| ty)
     }
 
     fn handle_hover(&mut self, params: Option<&JsonVal>) -> Json {
@@ -597,7 +733,16 @@ impl LspServer {
                 ],
                 pre,
             ),
-            CompletionContext::Member(q, pre) => (self.last_symbols.completions(Some(&q)), pre),
+            CompletionContext::Member(q, pre) => {
+                let mut cands = self.last_symbols.completions(Some(&q));
+                if cands.is_empty() {
+                    let global_offset = entry.base_offset + offset;
+                    if let Some(resolved_ty) = self.resolve_binding_type(&q, global_offset) {
+                        cands = self.last_symbols.completions(Some(&resolved_ty));
+                    }
+                }
+                (cands, pre)
+            }
             CompletionContext::General(pre) => (self.last_symbols.completions(None), pre),
         };
         let pre_lower = prefix.to_lowercase();
@@ -754,12 +899,14 @@ impl LspServer {
                     }
                 }
                 Item::Fn(f) => {
-                    let det = if f.extern_from.is_some() {
-                        "extern fn"
+                    let (name, det, kind) = if f.impl_target.is_some() {
+                        (f.display_name(), "method", 6usize)
+                    } else if f.extern_from.is_some() {
+                        (f.name.clone(), "extern fn", 12usize)
                     } else {
-                        "fn"
+                        (f.name.clone(), "fn", 12usize)
                     };
-                    if let Some(s) = make_sym(&f.name, det, 12, f.span, f.name_span, Vec::new()) {
+                    if let Some(s) = make_sym(&name, det, kind, f.span, f.name_span, Vec::new()) {
                         symbols.push(s);
                     }
                 }
@@ -816,6 +963,333 @@ impl LspServer {
             ("newText", Json::s(formatted)),
         ])])
     }
+
+    fn ident_token_at_params(
+        &mut self,
+        params: Option<&JsonVal>,
+    ) -> Option<(PathBuf, String, Option<String>, Span)> {
+        let uri = params?.get("textDocument")?.get("uri")?.as_str()?;
+        let pos = params?.get("position")?;
+        let line = pos.get("line")?.as_u32()?;
+        let character = pos.get("character")?.as_u32()?;
+        let path = uri_to_path(uri)?;
+        let canon = fs::canonicalize(&path).unwrap_or(path);
+        self.ensure_analyzed_for(&canon);
+
+        let files = self.last_files.as_ref()?;
+        let entry = files
+            .entries
+            .iter()
+            .find(|e| e.abs_path.as_deref() == Some(canon.as_path()))?;
+        let offset = entry.file.byte_offset_from_utf16(line, character);
+        let (tokens, _) = crate::lexer::Lexer::new(&entry.file.source).tokenize();
+        let tok_idx = tokens.iter().position(|t| {
+            matches!(t.kind, crate::lexer::TokenKind::Ident(_))
+                && offset >= t.span.start
+                && offset <= t.span.end
+        })?;
+        let tok = &tokens[tok_idx];
+        let crate::lexer::TokenKind::Ident(ident) = &tok.kind else {
+            return None;
+        };
+        let qualifier =
+            if tok_idx >= 2 && matches!(tokens[tok_idx - 1].kind, crate::lexer::TokenKind::Dot) {
+                match &tokens[tok_idx - 2].kind {
+                    crate::lexer::TokenKind::Ident(q) => Some(q.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        Some((canon, ident.clone(), qualifier, tok.span))
+    }
+
+    fn collect_workspace_refs(
+        &self,
+        ident: &str,
+        is_member: bool,
+    ) -> Vec<(String, Span, u32, u32, u32, u32)> {
+        let Some(files) = &self.last_files else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for fe in &files.entries {
+            let uri = fe
+                .abs_path
+                .as_ref()
+                .map(|p| self.uri_for_path(p))
+                .unwrap_or_else(|| path_to_uri(Path::new(&fe.file.name)));
+            let (tokens, _) = crate::lexer::Lexer::new(&fe.file.source).tokenize();
+            for (i, tok) in tokens.iter().enumerate() {
+                let crate::lexer::TokenKind::Ident(name) = &tok.kind else {
+                    continue;
+                };
+                if name != ident {
+                    continue;
+                }
+                let prev_is_dot =
+                    i > 0 && matches!(tokens[i - 1].kind, crate::lexer::TokenKind::Dot);
+                let prev_is_fn_or_field_decl = i > 0
+                    && matches!(tokens[i - 1].kind, crate::lexer::TokenKind::Fn)
+                    || (i + 1 < tokens.len()
+                        && matches!(tokens[i + 1].kind, crate::lexer::TokenKind::Colon));
+                let matched = if is_member {
+                    prev_is_dot || prev_is_fn_or_field_decl
+                } else {
+                    true
+                };
+                if matched {
+                    let (sl, sc) = fe.file.utf16_line_col(tok.span.start);
+                    let (el, ec) = fe.file.utf16_line_col(tok.span.end);
+                    out.push((uri.clone(), tok.span, sl, sc, el, ec));
+                }
+            }
+        }
+        out
+    }
+
+    fn handle_references(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some((_, ident, qualifier, _)) = self.ident_token_at_params(params) else {
+            return Json::Arr(Vec::new());
+        };
+        let include_decl = params
+            .and_then(|p| p.get("context"))
+            .and_then(|c| c.get("includeDeclaration"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let decl_loc = if !include_decl {
+            self.last_symbols
+                .lookup(qualifier.as_deref(), &ident)
+                .map(|s| {
+                    let u = s
+                        .location
+                        .abs_path
+                        .as_ref()
+                        .map(|p| self.uri_for_path(p))
+                        .unwrap_or_else(|| path_to_uri(Path::new(&s.location.file_name)));
+                    (u, s.location.start_line, s.location.start_utf16)
+                })
+        } else {
+            None
+        };
+        let refs = self.collect_workspace_refs(&ident, qualifier.is_some());
+        let locs: Vec<Json> = refs
+            .into_iter()
+            .filter(|(u, _, sl, sc, _, _)| {
+                decl_loc
+                    .as_ref()
+                    .map_or(true, |(du, dl, dc)| !(du == u && *dl == *sl && *dc == *sc))
+            })
+            .map(|(u, _, sl, sc, el, ec)| {
+                Json::obj(vec![
+                    ("uri", Json::s(u)),
+                    ("range", lsp_range(sl, sc, el, ec)),
+                ])
+            })
+            .collect();
+        Json::Arr(locs)
+    }
+
+    fn handle_prepare_rename(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some((canon, ident, _, local_span)) = self.ident_token_at_params(params) else {
+            return Json::Null;
+        };
+        if !is_renameable_ident(&ident) {
+            return Json::Null;
+        }
+        let Some(files) = &self.last_files else {
+            return Json::Null;
+        };
+        let Some(fe) = files
+            .entries
+            .iter()
+            .find(|e| e.abs_path.as_deref() == Some(canon.as_path()))
+        else {
+            return Json::Null;
+        };
+        let (sl, sc) = fe.file.utf16_line_col(local_span.start);
+        let (el, ec) = fe.file.utf16_line_col(local_span.end);
+        Json::obj(vec![
+            ("range", lsp_range(sl, sc, el, ec)),
+            ("placeholder", Json::s(ident)),
+        ])
+    }
+
+    fn handle_rename(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some(new_name) = params
+            .and_then(|p| p.get("newName"))
+            .and_then(|v| v.as_str())
+        else {
+            return Json::Null;
+        };
+        if !is_valid_new_ident(new_name) {
+            return Json::Null;
+        }
+        let Some((_, ident, qualifier, _)) = self.ident_token_at_params(params) else {
+            return Json::Null;
+        };
+        if !is_renameable_ident(&ident) {
+            return Json::Null;
+        }
+        let refs = self.collect_workspace_refs(&ident, qualifier.is_some());
+        if refs.is_empty() {
+            return Json::Null;
+        }
+        let mut by_uri: std::collections::BTreeMap<String, Vec<Json>> =
+            std::collections::BTreeMap::new();
+        for (u, _, sl, sc, el, ec) in refs {
+            by_uri.entry(u).or_default().push(Json::obj(vec![
+                ("range", lsp_range(sl, sc, el, ec)),
+                ("newText", Json::s(new_name)),
+            ]));
+        }
+        let changes: Vec<(String, Json)> = by_uri
+            .into_iter()
+            .map(|(u, edits)| (u, Json::Arr(edits)))
+            .collect();
+        Json::obj(vec![("changes", Json::Obj(changes))])
+    }
+
+    fn handle_inlay_hint(&mut self, params: Option<&JsonVal>) -> Json {
+        let Some(uri) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|td| td.get("uri"))
+            .and_then(|v| v.as_str())
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Json::Arr(Vec::new());
+        };
+        let canon = fs::canonicalize(&path).unwrap_or(path);
+        self.ensure_analyzed_for(&canon);
+
+        let req_start_line = params
+            .and_then(|p| p.get("range"))
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(|v| v.as_u32())
+            .unwrap_or(0);
+        let req_end_line = params
+            .and_then(|p| p.get("range"))
+            .and_then(|r| r.get("end"))
+            .and_then(|e| e.get("line"))
+            .and_then(|v| v.as_u32())
+            .unwrap_or(u32::MAX);
+
+        let (Some(files), Some(program)) = (&self.last_files, &self.last_program) else {
+            return Json::Arr(Vec::new());
+        };
+        let mut entries: Vec<(usize, u32, u32, &String)> = Vec::new();
+        for (span, ty_str) in program.inferred_lets.iter() {
+            let (fe, local) = files.resolve_entry(*span);
+            if fe.abs_path.as_deref() != Some(canon.as_path()) {
+                continue;
+            }
+            let (el, ec) = fe.file.utf16_line_col(local.end);
+            if el < req_start_line || el > req_end_line {
+                continue;
+            }
+            entries.push((local.end, el, ec, ty_str));
+        }
+        entries.sort_by_key(|(off, _, _, _)| *off);
+        let hints = entries
+            .into_iter()
+            .map(|(_, line, ch, ty)| {
+                Json::obj(vec![
+                    (
+                        "position",
+                        Json::obj(vec![
+                            ("line", Json::n(line as usize)),
+                            ("character", Json::n(ch as usize)),
+                        ]),
+                    ),
+                    ("label", Json::s(format!(": {ty}"))),
+                    ("kind", Json::n(1)), // InlayHintKind::Type
+                    ("paddingLeft", Json::Bool(false)),
+                    ("paddingRight", Json::Bool(false)),
+                ])
+            })
+            .collect();
+        Json::Arr(hints)
+    }
+}
+
+fn collect_annotated_lets(
+    block: &crate::ast::Block,
+    var_name: &str,
+    consider: &mut impl FnMut(Span, String),
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            crate::ast::Stmt::Let {
+                name,
+                name_span,
+                ty: Some(te),
+                ..
+            } if name == var_name => {
+                consider(*name_span, te.name.clone());
+            }
+            crate::ast::Stmt::For { body, .. } | crate::ast::Stmt::While { body, .. } => {
+                collect_annotated_lets(body, var_name, consider);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_renameable_ident(ident: &str) -> bool {
+    !matches!(
+        ident,
+        "self"
+            | "db"
+            | "http"
+            | "auth"
+            | "net"
+            | "queue"
+            | "time"
+            | "log"
+            | "json"
+            | "env"
+            | "fs"
+            | "crypto"
+            | "email"
+            | "ai"
+            | "math"
+            | "rand"
+            | "device"
+            | "ui"
+            | "storage"
+            | "realtime"
+            | "parallel"
+            | "physics"
+            | "print"
+            | "ok"
+            | "err"
+            | "some"
+            | "none"
+            | "Int"
+            | "Float"
+            | "String"
+            | "Bool"
+            | "Void"
+            | "List"
+            | "Map"
+            | "Option"
+            | "Result"
+            | "Action"
+    )
+}
+
+fn is_valid_new_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && is_renameable_ident(name)
 }
 
 /// Discover the project entry `.ae` file for `file_path`:

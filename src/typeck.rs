@@ -236,6 +236,8 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.indirect_callbacks = checked.indirect_callbacks.into();
     program.binding_calls = checked.binding_calls.into();
     program.callback_aliases = checked.callback_aliases.into();
+    program.impl_calls = checked.impl_calls.into();
+    program.inferred_lets = checked.inferred_lets.into();
     checked.diagnostics
 }
 
@@ -246,6 +248,9 @@ fn infer(program: &Program) -> TypeChecker {
         shown_parts: Default::default(),
         task_calls: Default::default(),
         task_ops: Default::default(),
+        impl_methods: HashMap::new(),
+        impl_calls: HashMap::new(),
+        inferred_lets: HashMap::new(),
         local_calls: HashMap::new(),
         escaping: Default::default(),
         task_depth: 0,
@@ -277,6 +282,9 @@ struct TypeChecker {
     task_depth: usize,
     task_calls: std::collections::HashSet<Span>,
     task_ops: HashMap<Span, TaskOp>,
+    impl_methods: HashMap<(String, String), (String, bool, FnSig)>,
+    impl_calls: HashMap<Span, (String, bool)>,
+    inferred_lets: HashMap<Span, String>,
     lambda_returns: Option<Vec<(Ty, Span)>>,
     model_updates: HashMap<Span, String>,
     shown_parts: std::collections::HashSet<Span>,
@@ -391,6 +399,96 @@ impl TypeChecker {
             match item {
                 Item::Fn(f) => {
                     let sig = self.fn_sig(f);
+                    if let (Some((target, target_span)), Some(method)) =
+                        (&f.impl_target, &f.impl_method)
+                    {
+                        let is_model = self.models.contains_key(target);
+                        let is_enum = self.enums.contains_key(target);
+                        if !is_model && !is_enum {
+                            let mut cands: Vec<String> = self
+                                .models
+                                .keys()
+                                .chain(self.enums.keys())
+                                .cloned()
+                                .collect();
+                            cands.sort();
+                            let mut diag = Diagnostic::error(
+                                "E0150",
+                                "type",
+                                format!("Unknown type '{}' in 'impl {}'", target, target),
+                                *target_span,
+                            );
+                            if let Some(best) = closest_match(target, &cands) {
+                                diag = diag
+                                    .with_hint(format!("Did you mean '{}'?", best))
+                                    .with_fix(
+                                        format!("Replace with '{}'", best),
+                                        *target_span,
+                                        best,
+                                    );
+                            } else {
+                                diag = diag.with_hint(
+                                    "'impl' blocks attach methods to a declared 'model' or 'enum'.",
+                                );
+                            }
+                            self.diagnostics.push(diag);
+                        } else if is_model && method == "with" {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0151",
+                                    "semantic",
+                                    format!(
+                                        "Cannot override built-in method '.with()' on model '{}'",
+                                        target
+                                    ),
+                                    f.name_span,
+                                )
+                                .with_hint(
+                                    "Choose another method name; '.with(...)' is reserved for immutable model updates.",
+                                ),
+                            );
+                        } else if is_enum
+                            && (method == "values"
+                                || method == "parse"
+                                || self
+                                    .enums
+                                    .get(target)
+                                    .is_some_and(|e| e.variants.iter().any(|v| v.name == *method)))
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0151",
+                                    "semantic",
+                                    format!(
+                                        "Method '{}.{}' collides with an existing enum variant or built-in on '{}'",
+                                        target, method, target
+                                    ),
+                                    f.name_span,
+                                )
+                                .with_hint("Pick a method name that does not match any variant or built-in ('values', 'parse')."),
+                            );
+                        } else {
+                            let mut call_sig = sig.clone();
+                            if f.has_self && !call_sig.params.is_empty() {
+                                call_sig.params.remove(0);
+                            }
+                            if self
+                                .impl_methods
+                                .insert(
+                                    (target.clone(), method.clone()),
+                                    (f.name.clone(), f.has_self, call_sig),
+                                )
+                                .is_some()
+                            {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0151",
+                                    "semantic",
+                                    format!("Duplicate method '{}' in 'impl {}'", method, target),
+                                    f.name_span,
+                                ));
+                            }
+                        }
+                    }
                     self.functions.insert(f.name.clone(), sig);
                 }
                 Item::Service(s) => {
@@ -420,7 +518,12 @@ impl TypeChecker {
                     );
                     expected
                 }
-                None => value_ty,
+                None => {
+                    if !matches!(value_ty, Ty::Unknown | Ty::Void) {
+                        self.inferred_lets.insert(c.name_span, value_ty.display());
+                    }
+                    value_ty
+                }
             };
             let mut binding = Binding::immutable(ty);
             // Keeps the 'let mut' repair for a counter written as a plain 'let'.
@@ -1319,6 +1422,9 @@ impl TypeChecker {
                         );
                         expected
                     } else {
+                        if !matches!(val_ty, Ty::Unknown | Ty::Void) && name != "_" {
+                            self.inferred_lets.insert(*name_span, val_ty.display());
+                        }
                         val_ty
                     };
                     let function = if !mutable && matches!(bound_ty, Ty::Action(_)) {
@@ -2432,7 +2538,62 @@ impl TypeChecker {
                         }
                         return Ty::Unknown;
                     }
-                    // Enum constructor, Enum.values(), or Enum.parse(text)
+                    // Static `impl` method on a Model: Model.method(...)
+                    if self.models.contains_key(root) && !env.contains_key(root) {
+                        if let Some((mangled, has_self, sig)) = self
+                            .impl_methods
+                            .get(&(root.clone(), field.clone()))
+                            .cloned()
+                        {
+                            if has_self {
+                                for a in args {
+                                    self.infer_expr(&a.value, env);
+                                }
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        format!(
+                                            "Method '{}.{}' takes 'self' and must be called on a '{}' value",
+                                            root, field, root
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Call it on an instance, e.g. 'item.{}(...)'.",
+                                        field
+                                    )),
+                                );
+                                return sig.ret;
+                            }
+                            self.impl_calls.insert(callee.span, (mangled, false));
+                            return self.check_call_args(
+                                &format!("{}.{}", root, field),
+                                &sig,
+                                args,
+                                env,
+                            );
+                        }
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        let mspan = field_tail_span(callee.span, field);
+                        let statics: Vec<String> = self
+                            .impl_methods
+                            .iter()
+                            .filter(|((t, _), (_, has_self, _))| t == root && !*has_self)
+                            .map(|((_, m), _)| m.clone())
+                            .collect();
+                        let refs: Vec<&str> = statics.iter().map(|s| s.as_str()).collect();
+                        self.emit_unknown_method(
+                            &Ty::Model(root.clone(), vec![]),
+                            field,
+                            &refs,
+                            mspan,
+                        );
+                        return Ty::Unknown;
+                    }
+                    // Enum constructor, Enum.values(), Enum.parse(text), or static `impl` method
                     if let Some(ed) = self.enums.get(root).cloned() {
                         if field == "values" {
                             return Ty::List(Box::new(Ty::Enum(ed.name)));
@@ -2464,6 +2625,40 @@ impl TypeChecker {
                                 );
                             }
                             return Ty::Enum(ed.name);
+                        }
+                        if let Some((mangled, has_self, sig)) = self
+                            .impl_methods
+                            .get(&(ed.name.clone(), field.clone()))
+                            .cloned()
+                        {
+                            if has_self {
+                                for a in args {
+                                    self.infer_expr(&a.value, env);
+                                }
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        format!(
+                                            "Method '{}.{}' takes 'self' and must be called on a '{}' value",
+                                            ed.name, field, ed.name
+                                        ),
+                                        call_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Call it on an instance, e.g. 'value.{}(...)'.",
+                                        field
+                                    )),
+                                );
+                                return sig.ret;
+                            }
+                            self.impl_calls.insert(callee.span, (mangled, false));
+                            return self.check_call_args(
+                                &format!("{}.{}", ed.name, field),
+                                &sig,
+                                args,
+                                env,
+                            );
                         }
                         for a in args {
                             self.infer_expr(&a.value, env);
@@ -2520,7 +2715,16 @@ impl TypeChecker {
                     return self.infer_task_method(callee.span, &obj_ty, field, args, env);
                 }
                 let mspan = field_tail_span(callee.span, field);
-                self.infer_method_call(object, &obj_ty, field, args, mspan, call_span, env)
+                self.infer_method_call(
+                    object,
+                    &obj_ty,
+                    field,
+                    args,
+                    mspan,
+                    callee.span,
+                    call_span,
+                    env,
+                )
             }
             ExprKind::Lambda { params, body } => {
                 self.local_calls
@@ -3254,6 +3458,7 @@ impl TypeChecker {
         method: &str,
         args: &[CallArg],
         method_span: Span,
+        callee_span: Span,
         call_span: Span,
         env: &HashMap<String, Binding>,
     ) -> Ty {
@@ -3641,12 +3846,45 @@ impl TypeChecker {
                 }
                 Ty::Str
             }
-            Ty::Enum(_) => {
+            Ty::Enum(ename) => {
+                if let Some((mangled, has_self, sig)) = self
+                    .impl_methods
+                    .get(&(ename.clone(), method.to_string()))
+                    .cloned()
+                {
+                    if !has_self {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!(
+                                    "Method '{}.{}' has no 'self' parameter and must be called on the type",
+                                    ename, method
+                                ),
+                                call_span,
+                            )
+                            .with_hint(format!("Call it as '{}.{}(...)'.", ename, method)),
+                        );
+                        return sig.ret;
+                    }
+                    self.impl_calls.insert(callee_span, (mangled, true));
+                    return self.check_call_args(&format!("{}.{}", ename, method), &sig, args, env);
+                }
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }
                 if method != "to_string" {
-                    self.emit_unknown_method(obj_ty, method, &["to_string"], method_span);
+                    let mut valid: Vec<String> = vec!["to_string".to_string()];
+                    for ((t, m), (_, has_self, _)) in &self.impl_methods {
+                        if t == ename && *has_self {
+                            valid.push(m.clone());
+                        }
+                    }
+                    let refs: Vec<&str> = valid.iter().map(|s| s.as_str()).collect();
+                    self.emit_unknown_method(obj_ty, method, &refs, method_span);
                     return Ty::Unknown;
                 }
                 self.method_arity(method, method_span, args.len(), 0, 0);
@@ -3747,10 +3985,43 @@ impl TypeChecker {
                     }
                     return obj_ty.clone();
                 }
+                if let Some((mangled, has_self, sig)) = self
+                    .impl_methods
+                    .get(&(mname.clone(), method.to_string()))
+                    .cloned()
+                {
+                    if !has_self {
+                        for a in args {
+                            self.infer_expr(&a.value, env);
+                        }
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0102",
+                                "type",
+                                format!(
+                                    "Method '{}.{}' has no 'self' parameter and must be called on the type",
+                                    mname, method
+                                ),
+                                call_span,
+                            )
+                            .with_hint(format!("Call it as '{}.{}(...)'.", mname, method)),
+                        );
+                        return sig.ret;
+                    }
+                    self.impl_calls.insert(callee_span, (mangled, true));
+                    return self.check_call_args(&format!("{}.{}", mname, method), &sig, args, env);
+                }
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }
-                self.emit_unknown_method(obj_ty, method, &["with"], method_span);
+                let mut valid: Vec<String> = vec!["with".to_string()];
+                for ((t, m), (_, has_self, _)) in &self.impl_methods {
+                    if t == mname && *has_self {
+                        valid.push(m.clone());
+                    }
+                }
+                let refs: Vec<&str> = valid.iter().map(|s| s.as_str()).collect();
+                self.emit_unknown_method(obj_ty, method, &refs, method_span);
                 Ty::Unknown
             }
             Ty::Channel(_) | Ty::Routine(_) | Ty::Void | Ty::Action(_) | Ty::Param(_, _) => {

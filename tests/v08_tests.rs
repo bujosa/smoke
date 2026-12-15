@@ -270,7 +270,7 @@ service Notes {
     let (s1, h1, b1) = srv.request("GET", "/api/notes", "", &[]);
     assert_eq!(s1, 200);
     assert_eq!(b1.trim(), "[]");
-    assert!(h1.to_lowercase().contains("x-aether-cache: miss"), "{}", h1);
+    assert!(h1.to_lowercase().contains("x-onza-cache: miss"), "{}", h1);
     assert!(h1.to_lowercase().contains("x-ratelimit-limit: 3"), "{}", h1);
     assert!(
         h1.to_lowercase().contains("x-ratelimit-remaining: 2"),
@@ -281,7 +281,7 @@ service Notes {
     let (s2, h2, b2) = srv.request("GET", "/api/notes", "", &[]);
     assert_eq!(s2, 200);
     assert_eq!(b2.trim(), "[]");
-    assert!(h2.to_lowercase().contains("x-aether-cache: hit"), "{}", h2);
+    assert!(h2.to_lowercase().contains("x-onza-cache: hit"), "{}", h2);
     assert!(
         h2.to_lowercase().contains("x-ratelimit-remaining: 1"),
         "{}",
@@ -299,7 +299,7 @@ service Notes {
 
     let (s3, h3, b3) = srv.request("GET", "/api/notes", "", &[]);
     assert_eq!(s3, 200);
-    assert!(h3.to_lowercase().contains("x-aether-cache: miss"), "{}", h3);
+    assert!(h3.to_lowercase().contains("x-onza-cache: miss"), "{}", h3);
     assert!(b3.contains("fresh after write"), "{}", b3);
     assert!(
         h3.to_lowercase().contains("x-ratelimit-remaining: 0"),

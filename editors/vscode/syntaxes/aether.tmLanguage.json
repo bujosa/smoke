@@ -43,11 +43,11 @@
       "patterns": [
         {
           "name": "keyword.declaration.aether",
-          "match": "\\b(import|from|as|extern|model|api|crud|page|theme|enum|service|view|route|test|fn|const|let|mut|state|derived|on_mount|on_live|on_channel|render|server|client|shared|effect)\\b"
+          "match": "\\b(import|from|as|extern|model|impl|api|crud|page|theme|enum|service|view|route|test|fn|const|let|mut|state|derived|on_mount|on_live|on_channel|render|server|client|shared|effect)\\b"
         },
         {
           "name": "storage.modifier.attribute.aether",
-          "match": "@(index|unique|ref|get|post|put|patch|delete|every|cron|rate_limit|cache|worker|retries)\\b"
+          "match": "@(index|unique|ref|db|table|collection|timestamps|soft_delete|secret|immutable|check|before|after|middleware|on_error|use|get|post|put|patch|delete|every|cron|rate_limit|cache|worker|retries)\\b"
         },
         {
           "name": "keyword.control.aether",
@@ -59,7 +59,7 @@
         },
         {
           "name": "variable.language.aether",
-          "match": "\\b(db|ui|net|fs|env|auth|time|math|physics|parallel|channel|rand|log|storage|device|json|http|realtime|ai|queue|email|crypto|print)\\b"
+          "match": "\\b(self|db|ui|net|fs|env|auth|time|math|physics|parallel|channel|rand|log|storage|device|json|http|realtime|ai|queue|email|crypto|print)\\b"
         }
       ]
     },

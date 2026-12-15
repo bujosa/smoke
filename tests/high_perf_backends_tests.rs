@@ -781,17 +781,17 @@ if (admRes.status !== 200 || (await admRes.json()) !== "ok-admin") throw new Err
 
 // 2. DB-invalidated @cache
 const c1 = await fetch(base + "/notes");
-if (c1.headers.get("x-aether-cache") !== "MISS" || (await c1.json()).length !== 0) throw new Error("expected MISS []");
+if (c1.headers.get("x-onza-cache") !== "MISS" || (await c1.json()).length !== 0) throw new Error("expected MISS []");
 const c2 = await fetch(base + "/notes");
-if (c2.headers.get("x-aether-cache") !== "HIT") throw new Error("expected HIT");
+if (c2.headers.get("x-onza-cache") !== "HIT") throw new Error("expected HIT");
 await fetch(base + "/notes", {{
   method: "POST", headers: {{ "Content-Type": "application/json" }},
   body: JSON.stringify({{ id: "n1", body: "hello" }})
 }});
 const c3 = await fetch(base + "/notes");
 const c3Body = await c3.json();
-if (c3.headers.get("x-aether-cache") !== "MISS" || c3Body.length !== 1 || c3Body[0].body !== "hello") {{
-  throw new Error("cache did not invalidate on DB write: " + c3.headers.get("x-aether-cache") + " " + JSON.stringify(c3Body));
+if (c3.headers.get("x-onza-cache") !== "MISS" || c3Body.length !== 1 || c3Body[0].body !== "hello") {{
+  throw new Error("cache did not invalidate on DB write: " + c3.headers.get("x-onza-cache") + " " + JSON.stringify(c3Body));
 }}
 
 // 3. @rate_limit 2

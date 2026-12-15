@@ -70,14 +70,24 @@ pub(super) fn emit_module(program: &Program, local: bool) -> String {
 }
 
 pub fn emit_test_harness(program: &Program) -> String {
+    emit_test_harness_filtered(program, None)
+}
+
+pub fn emit_test_harness_filtered(program: &Program, filter: Option<&str>) -> String {
     let mut out = emit_module(program, true);
     let ctx = EmitCtx {
         extern_file_urls: true,
         ..EmitCtx::from_program(program)
     };
+    let needle = filter.map(|f| f.to_lowercase());
     out.push_str("const __tests = [\n");
     for item in &program.items {
         if let Item::Test(t) = item {
+            if let Some(ref pat) = needle {
+                if !t.name.to_lowercase().contains(pat) {
+                    continue;
+                }
+            }
             out.push_str(&format!(
                 "  {{ name: {}, fn: async () => {{\n    db.reset();\n    auth.clear();\n    __ae_env_reset();\n    __ae_fs_reset();\n    __ae_http_reset();\n    __ae_net_test_mode();\n    __ae_ai_test_mode();\n    __ae_queue_reset();\n    __ae_email_reset();\n{}  }} }},\n",
                 escape_str(&t.name),
@@ -130,7 +140,7 @@ pub fn emit_test_harness(program: &Program) -> String {
 }
 
 pub fn run_inline_tests(program: &Program) -> Result<(bool, String), String> {
-    run_inline_tests_with_env(program, &[])
+    run_inline_tests_filtered(program, None, &[])
 }
 
 /// Runs inline tests with extra environment variables for the spawned runtime.
@@ -141,7 +151,16 @@ pub fn run_inline_tests_with_env(
     program: &Program,
     extra_env: &[(&str, &str)],
 ) -> Result<(bool, String), String> {
-    let harness = emit_test_harness(program);
+    run_inline_tests_filtered(program, None, extra_env)
+}
+
+/// Runs inline tests, optionally filtered by a case-insensitive substring match on the test name.
+pub fn run_inline_tests_filtered(
+    program: &Program,
+    filter: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Result<(bool, String), String> {
+    let harness = emit_test_harness_filtered(program, filter);
     let dir = HarnessDir::new()?;
     let tmp_path = dir.0.join("run.mjs");
     fs::write(&tmp_path, harness).map_err(|e| format!("Failed writing test harness: {}", e))?;

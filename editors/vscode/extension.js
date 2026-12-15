@@ -434,6 +434,94 @@ async function activate(context) {
           return vscode.TextEdit.replace(r, te.newText);
         });
       },
+    }),
+    vscode.languages.registerReferenceProvider("aether", {
+      async provideReferences(doc, pos, ctx) {
+        if (!client) return [];
+        const res = await client.request("textDocument/references", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          context: { includeDeclaration: Boolean(ctx?.includeDeclaration) },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((loc) => {
+          const r = new vscode.Range(
+            loc.range.start.line,
+            loc.range.start.character,
+            loc.range.end.line,
+            loc.range.end.character
+          );
+          return new vscode.Location(normalizeUriForOpenDocs(loc.uri), r);
+        });
+      },
+    }),
+    vscode.languages.registerRenameProvider("aether", {
+      async prepareRename(doc, pos) {
+        if (!client) return null;
+        const res = await client.request("textDocument/prepareRename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.range) {
+          throw new Error("This symbol cannot be renamed.");
+        }
+        return {
+          range: new vscode.Range(
+            res.range.start.line,
+            res.range.start.character,
+            res.range.end.line,
+            res.range.end.character
+          ),
+          placeholder: res.placeholder || "",
+        };
+      },
+      async provideRenameEdits(doc, pos, newName) {
+        if (!client) return null;
+        const res = await client.request("textDocument/rename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          newName,
+        });
+        if (!res || !res.changes) return null;
+        const edit = new vscode.WorkspaceEdit();
+        for (const [uriStr, edits] of Object.entries(res.changes)) {
+          const targetUri = normalizeUriForOpenDocs(uriStr);
+          for (const te of edits) {
+            const r = new vscode.Range(
+              te.range.start.line,
+              te.range.start.character,
+              te.range.end.line,
+              te.range.end.character
+            );
+            edit.replace(targetUri, r, te.newText);
+          }
+        }
+        return edit;
+      },
+    }),
+    vscode.languages.registerInlayHintsProvider("aether", {
+      async provideInlayHints(doc, range) {
+        if (!client) return [];
+        const res = await client.request("textDocument/inlayHint", {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character },
+          },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((h) => {
+          const pos = new vscode.Position(h.position.line, h.position.character);
+          const hint = new vscode.InlayHint(
+            pos,
+            String(h.label || ""),
+            h.kind === 2 ? vscode.InlayHintKind.Parameter : vscode.InlayHintKind.Type
+          );
+          hint.paddingLeft = Boolean(h.paddingLeft);
+          hint.paddingRight = Boolean(h.paddingRight);
+          return hint;
+        });
+      },
     })
   );
 }

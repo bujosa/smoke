@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTAL = Path("repos/onza-docs")
 BLOCKED = re.compile(
     r"(^|/)(\.env.*|.*\.(pem|key|p12|pfx|jks|keystore)|credentials.*|\.npmrc|"
-    r"\.git|\.aether-data|node_modules|target)(/|$)",
+    r"\.git|\.aether-data|\.onza-data|node_modules|target)(/|$)",
     re.IGNORECASE,
 )
 

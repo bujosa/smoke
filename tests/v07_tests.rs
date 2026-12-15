@@ -635,8 +635,8 @@ test "v0.7.1 stdlib, ranges, map mutations, rand, time, log, and HMAC webhook" {
     assert!(web_js.contains("const log = {"));
     assert!(web_js.contains("const rand = {"));
     let mob_tsx = fs::read_to_string(dir.join("mobile/App.tsx")).unwrap();
-    assert!(mob_tsx.contains("from \"./aether-runtime.js\""));
-    let runtime = fs::read_to_string(dir.join("mobile/aether-runtime.js")).unwrap();
+    assert!(mob_tsx.contains("from \"./onza-runtime.js\""));
+    let runtime = fs::read_to_string(dir.join("mobile/onza-runtime.js")).unwrap();
     assert!(runtime.contains("const log = {"));
     assert!(runtime.contains("const rand = {"));
 

@@ -1,8 +1,8 @@
 {
   "name": "onza-lang",
   "displayName": "Onza · Full-stack language",
-  "description": "Create, run, test, and verify Onza projects. Zero-dependency LSP diagnostics, completion, formatting, quick fixes, snippets, and syntax highlighting for .oz and .onza.",
-  "version": "1.6.0",
+  "description": "Create, run, test, and verify Onza projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, and syntax highlighting for .oz and .onza.",
+  "version": "1.7.0",
   "publisher": "onza-lang",
   "license": "MIT",
   "repository": {

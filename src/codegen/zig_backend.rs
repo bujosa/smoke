@@ -200,6 +200,7 @@ pub fn emit_zig(program: &Program) -> Result<String, &'static str> {
         let mut sc = ZScope {
             functions: &functions,
             models: &models,
+            impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
         };
@@ -209,6 +210,7 @@ pub fn emit_zig(program: &Program) -> Result<String, &'static str> {
         let mut sc = ZScope {
             functions: &functions,
             models: &models,
+            impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
         };
@@ -344,6 +346,7 @@ fn emit_zig_parse(var: &str, raw: &str, ty: &ZTy) -> Result<String, &'static str
 struct ZScope<'a> {
     functions: &'a HashMap<String, (String, ZTy)>,
     models: &'a HashMap<&'a str, &'a ModelDecl>,
+    impl_calls: &'a HashMap<crate::span::Span, (String, bool)>,
     locals: HashMap<String, (String, ZTy)>,
     next_id: usize,
 }
@@ -640,6 +643,21 @@ impl<'a> ZScope<'a> {
                 ))
             }
             ExprKind::Call { callee, args } => {
+                if let Some((mangled, has_self)) = self.impl_calls.get(&callee.span).cloned() {
+                    if let Some((zname, ret)) = self.functions.get(&mangled).cloned() {
+                        let mut vals = vec!["alloc".to_string()];
+                        if has_self {
+                            if let ExprKind::Field { object, .. } = &callee.kind {
+                                vals.push(self.expr(object)?.0);
+                            }
+                        }
+                        for a in args {
+                            vals.push(self.expr(&a.value)?.0);
+                        }
+                        return Ok((format!("{zname}({})", vals.join(", ")), ret));
+                    }
+                    return Err(ZIG_LIMIT);
+                }
                 if let ExprKind::Field { object, field } = &callee.kind {
                     let (obj, ty) = self.expr(object)?;
                     return match (ty, field.as_str()) {

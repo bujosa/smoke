@@ -22,7 +22,7 @@ function validar(id, build) {
   if (!/^[1-9][0-9]{0,8}$/.test(build)) throw new Error("El número de compilación debe ser un entero positivo");
 }
 
-const archivos = ["App.tsx","aether-runtime.js","package.json","tsconfig.json"];
+const archivos = ["App.tsx","onza-runtime.js","package.json","tsconfig.json"];
 
 export async function comprobar(dir) {
   const {expo} = await leer(dir,"app.json");

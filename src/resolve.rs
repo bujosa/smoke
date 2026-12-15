@@ -238,7 +238,8 @@ fn item_name(item: &Item) -> Option<&str> {
         Item::Enum(e) => Some(&e.name),
         Item::Service(s) => Some(&s.name),
         Item::View(v) => Some(&v.name),
-        Item::Fn(f) => Some(&f.name),
+        Item::Fn(f) if f.impl_target.is_none() => Some(&f.name),
+        Item::Fn(_) => None,
         Item::Const(c) => Some(&c.name),
         Item::Import(_) | Item::Route(_) | Item::Test(_) => None,
     }
@@ -408,6 +409,12 @@ impl<'a> Rewriter<'a> {
     }
 
     fn func(&mut self, f: &mut FnDecl) {
+        if let Some((target, tspan)) = &mut f.impl_target {
+            self.symbol(target, *tspan);
+            if let Some(method) = &f.impl_method {
+                f.name = format!("__impl_{target}__{method}");
+            }
+        }
         for p in &f.type_params {
             self.binding(&p.name, p.span);
         }

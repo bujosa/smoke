@@ -68,7 +68,7 @@ fn builds_all_three_targets_cleanly() {
     let out = std::env::temp_dir().join(format!("aether_build_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let artifacts = build_program(&res.program, BuildTarget::All, &out).expect("build failed");
-    assert_eq!(artifacts.len(), 9); // tsconfig.json, server.mjs, index.html, app.js, styles.css, App.tsx, aether-runtime.js, package.json, app.json
+    assert_eq!(artifacts.len(), 9); // tsconfig.json, server.mjs, index.html, app.js, styles.css, App.tsx, onza-runtime.js, package.json, app.json
 
     let server_js = std::fs::read_to_string(out.join("server/server.mjs")).unwrap();
     assert!(server_js.contains("/_aether/rpc/"));

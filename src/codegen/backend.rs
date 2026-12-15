@@ -128,12 +128,21 @@ function __aeFsSafeRel(rel) {
   }
   return clean;
 }
+function __aeFsDefaultDataDir() {
+  if (typeof path === "undefined" || typeof process === "undefined") return ".onza-data";
+  const onzaDir = path.resolve(process.cwd(), ".onza-data");
+  const legacyDir = path.resolve(process.cwd(), ".aether-data");
+  if (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(onzaDir) && __aeNodeFs.existsSync(legacyDir)) {
+    return legacyDir;
+  }
+  return onzaDir;
+}
 function __aeFsResolve(rel) {
   const clean = __aeFsSafeRel(rel);
   if (!clean) return null;
   const root = (typeof process !== "undefined" && process.env && process.env.AETHER_FS_ROOT)
     ? path.resolve(process.env.AETHER_FS_ROOT)
-    : path.resolve(process.cwd(), ".aether-data/files");
+    : path.join(__aeFsDefaultDataDir(), "files");
   const full = path.resolve(root, clean);
   if (full !== root && !full.startsWith(root + path.sep)) return null;
   return { root, full, clean };
@@ -1482,6 +1491,15 @@ async function createAetherDb() {
 
   function openNamedStore(storeName) {
     const safeName = String(storeName || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const __aeDefaultDataDir = () => {
+      if (typeof path === "undefined" || typeof process === "undefined") return ".onza-data";
+      const onzaDir = path.resolve(process.cwd(), ".onza-data");
+      const legacyDir = path.resolve(process.cwd(), ".aether-data");
+      if (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(onzaDir) && __aeNodeFs.existsSync(legacyDir)) {
+        return legacyDir;
+      }
+      return onzaDir;
+    };
     const envKey = "ONZA_DB_" + safeName.toUpperCase() + "_PATH";
     const namedPath = typeof process !== "undefined" ? (process.env[envKey] || "") : "";
     if (SqliteCtor) {
@@ -1489,14 +1507,18 @@ async function createAetherDb() {
       if (isMemory) {
         dbPath = ":memory:";
       } else if (storeName === "default") {
+        const ddir = __aeDefaultDataDir();
+        const defaultFile = (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(path.join(ddir, "onza.db")) && __aeNodeFs.existsSync(path.join(ddir, "aether.db")))
+          ? "aether.db"
+          : "onza.db";
         dbPath = envPath || (typeof path !== "undefined" && typeof process !== "undefined"
-          ? path.resolve(process.cwd(), ".aether-data/aether.db")
+          ? path.join(ddir, defaultFile)
           : ":memory:");
       } else {
         const baseDir = envPath && typeof path !== "undefined"
           ? path.dirname(path.resolve(envPath))
           : (typeof path !== "undefined" && typeof process !== "undefined"
-              ? path.resolve(process.cwd(), ".aether-data")
+              ? __aeDefaultDataDir()
               : null);
         dbPath = namedPath || (baseDir ? path.join(baseDir, `${safeName}.db`) : ":memory:");
       }
@@ -1506,10 +1528,10 @@ async function createAetherDb() {
       ? null
       : (storeName === "default"
           ? (envPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
-              ? path.resolve(process.cwd(), ".aether-data/db.json")
+              ? path.join(__aeDefaultDataDir(), "db.json")
               : null))
           : (namedPath || (typeof path !== "undefined" && typeof process !== "undefined" && typeof __aeNodeFs !== "undefined"
-              ? path.resolve(process.cwd(), `.aether-data/${safeName}.json`)
+              ? path.join(__aeDefaultDataDir(), `${safeName}.json`)
               : null)));
     return createJsonDb(jsonPath);
   }
@@ -3694,7 +3716,7 @@ const __aeHandleHttp = async (req, res) => {
           __aeMetrics.cacheHits += 1;
           __aeMetrics.rpcCalls += 1;
           if (!extraHdrs) extraHdrs = {};
-          extraHdrs["X-Aether-Cache"] = "HIT";
+          extraHdrs["X-Onza-Cache"] = "HIT";
           sendJson(res, hit.status, hit.payload, extraHdrs);
           return;
         }
@@ -3730,7 +3752,7 @@ const __aeHandleHttp = async (req, res) => {
           __aeMetrics.cacheMisses += 1;
           __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);
           if (!extraHdrs) extraHdrs = {};
-          extraHdrs["X-Aether-Cache"] = "MISS";
+          extraHdrs["X-Onza-Cache"] = "MISS";
         }
         if (__aeHasHooks) await __ae_runAfterHooks(pathname, 200);
         sendJson(res, 200, payload, __ae_mergeReqHeaders(reqCtx, extraHdrs));
@@ -3814,7 +3836,7 @@ const __aeHandleHttp = async (req, res) => {
             __aeMetrics.cacheHits += 1;
             __aeMetrics.restCalls += 1;
             if (!extraHdrs) extraHdrs = {};
-            extraHdrs["X-Aether-Cache"] = "HIT";
+            extraHdrs["X-Onza-Cache"] = "HIT";
             if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, extraHdrs);
             else sendJson(res, hit.status, hit.payload, extraHdrs);
             return;
@@ -3859,7 +3881,7 @@ const __aeHandleHttp = async (req, res) => {
             if (hit) {
               __aeMetrics.cacheHits += 1;
               if (!extraHdrs) extraHdrs = {};
-              extraHdrs["X-Aether-Cache"] = "HIT";
+              extraHdrs["X-Onza-Cache"] = "HIT";
               await __ae_runAfterHooks(pathname, hit.status);
               const hdrs = __ae_mergeReqHeaders(reqCtx, extraHdrs);
               if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, hdrs);
@@ -3881,7 +3903,7 @@ const __aeHandleHttp = async (req, res) => {
             __aeMetrics.cacheMisses += 1;
             __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
             if (!extraHdrs) extraHdrs = {};
-            extraHdrs["X-Aether-Cache"] = "MISS";
+            extraHdrs["X-Onza-Cache"] = "MISS";
           }
           if (__aeHasHooks) await __ae_runAfterHooks(pathname, outStatus);
           sendRawJson(res, outStatus, outJson, __ae_mergeReqHeaders(reqCtx, extraHdrs));
@@ -3973,7 +3995,7 @@ const __aeHandleHttp = async (req, res) => {
         "Cache-Control": "no-cache",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin",
-        "X-Aether-Render": "server",
+        "X-Onza-Render": "server",
       };
       if (useGzip) {
         hdrs["Content-Encoding"] = "gzip";
@@ -4166,7 +4188,7 @@ if (__useBunNative) {
       __aeMetrics.cacheMisses += 1;
       __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
       if (!extraHdrs) extraHdrs = {};
-      extraHdrs["X-Aether-Cache"] = "MISS";
+      extraHdrs["X-Onza-Cache"] = "MISS";
     }
     return __aeBunRawJson(webReq, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
   };
@@ -4272,7 +4294,7 @@ if (__useBunNative) {
               __aeMetrics.cacheHits += 1;
               __aeMetrics.restCalls += 1;
               if (!extraHdrs) extraHdrs = {};
-              extraHdrs["X-Aether-Cache"] = "HIT";
+              extraHdrs["X-Onza-Cache"] = "HIT";
               return typeof hit.payload === "string"
                 ? __aeBunRawJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs)
                 : __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs);
@@ -4460,7 +4482,7 @@ if (__useBunNative) {
       __aeMetrics.cacheMisses += 1;
       __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
       if (!extraHdrs) extraHdrs = {};
-      extraHdrs["X-Aether-Cache"] = "MISS";
+      extraHdrs["X-Onza-Cache"] = "MISS";
     }
     __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
   };
@@ -4513,7 +4535,7 @@ if (__useBunNative) {
                 __aeMetrics.cacheHits += 1;
                 __aeMetrics.restCalls += 1;
                 if (!extraHdrs) extraHdrs = {};
-                extraHdrs["X-Aether-Cache"] = "HIT";
+                extraHdrs["X-Onza-Cache"] = "HIT";
                 __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, hit.status, typeof hit.payload === "string" ? hit.payload : JSON.stringify(hit.payload), extraHdrs);
                 return;
               }

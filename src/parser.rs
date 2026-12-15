@@ -50,6 +50,9 @@ pub(crate) fn script_main(stmts: Vec<Stmt>, start: Span, span: Span) -> FnDecl {
         cache_ttl_secs: None,
         worker_topic: None,
         worker_retries: None,
+        impl_target: None,
+        impl_method: None,
+        has_self: false,
         span,
     }
 }
@@ -339,6 +342,14 @@ impl Parser {
                 }
                 TokenKind::Ident(kw) if kw == "api" || kw == "page" => {
                     compact.parse(self);
+                }
+                TokenKind::Ident(kw)
+                    if kw == "impl" && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) =>
+                {
+                    let methods = self.parse_impl_block();
+                    for m in methods {
+                        items.push(Item::Fn(Box::new(m)));
+                    }
                 }
                 TokenKind::Ident(kw)
                     if kw == "extern" && matches!(self.peek_nth(1).kind, TokenKind::Fn) =>
@@ -645,6 +656,9 @@ impl Parser {
             cache_ttl_secs: None,
             worker_topic: None,
             worker_retries: None,
+            impl_target: None,
+            impl_method: None,
+            has_self: false,
             span: keyword_span.merge(end),
         })
     }
@@ -1940,8 +1954,181 @@ impl Parser {
             cache_ttl_secs: None,
             worker_topic: None,
             worker_retries: None,
+            impl_target: None,
+            impl_method: None,
+            has_self: false,
             span,
         })
+    }
+
+    fn parse_impl_block(&mut self) -> Vec<FnDecl> {
+        let mut methods = Vec::new();
+        let _start = self.advance().span; // consume 'impl'
+        let Some((first, first_span)) = self.expect_ident("model or enum name after 'impl'") else {
+            return methods;
+        };
+        let (target_name, target_span) = self.parse_dotted_tail(first, first_span);
+        if self.expect(&TokenKind::LBrace, "'{'").is_none() {
+            return methods;
+        }
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let pos_before = self.pos;
+            if self.check(&TokenKind::Fn) {
+                if let Some(m) = self.parse_impl_fn(&target_name, target_span) {
+                    methods.push(m);
+                }
+            } else {
+                let tok = self.peek().clone();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0011",
+                        "syntax",
+                        format!(
+                            "Expected 'fn' inside 'impl {}' block, found {}",
+                            target_name,
+                            tok.kind.describe()
+                        ),
+                        tok.span,
+                    )
+                    .with_hint(format!(
+                        "Declare methods inside 'impl {}' with 'fn method(self, ...) -> Type {{ ... }}'.",
+                        target_name
+                    )),
+                );
+                self.advance();
+            }
+            if self.pos == pos_before {
+                self.advance();
+            }
+        }
+        let _ = self.expect(&TokenKind::RBrace, "'}'");
+        methods
+    }
+
+    fn parse_impl_fn(&mut self, target_name: &str, target_span: Span) -> Option<FnDecl> {
+        let start = self.expect(&TokenKind::Fn, "'fn'")?.span;
+        let (method_name, name_span) = self.expect_ident("method name")?;
+        let type_params = self.parse_type_params(true)?;
+        let (params, has_self) = self.parse_impl_param_list(target_name, target_span)?;
+        let return_type = if self.eat(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let (uses, uses_span) = self.parse_optional_uses();
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            if self.eat(&TokenKind::Requires).is_some() {
+                if let Some(expr) = self.parse_expr() {
+                    requires.push(expr);
+                }
+            } else if self.eat(&TokenKind::Ensures).is_some() {
+                if let Some(expr) = self.parse_expr() {
+                    ensures.push(expr);
+                }
+            } else {
+                break;
+            }
+        }
+        let header_end_span = Span::new(self.peek().span.start, self.peek().span.start);
+        let body = self.parse_block()?;
+        let span = start.merge(body.span);
+        let mangled = format!("__impl_{target_name}__{method_name}");
+        Some(FnDecl {
+            type_params,
+            name: mangled,
+            name_span,
+            params,
+            return_type,
+            uses,
+            uses_span,
+            header_end_span,
+            requires,
+            ensures,
+            body,
+            extern_from: None,
+            http_route: None,
+            http_hook: None,
+            middlewares: Vec::new(),
+            schedule: None,
+            rate_limit_rpm: None,
+            cache_ttl_secs: None,
+            worker_topic: None,
+            worker_retries: None,
+            impl_target: Some((target_name.to_string(), target_span)),
+            impl_method: Some(method_name),
+            has_self,
+            span,
+        })
+    }
+
+    fn parse_impl_param_list(
+        &mut self,
+        target_name: &str,
+        target_span: Span,
+    ) -> Option<(Vec<Param>, bool)> {
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut params = Vec::new();
+        let mut has_self = false;
+        while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
+            let (pname, pspan) = self.expect_ident("parameter name")?;
+            if params.is_empty() && pname == "self" {
+                has_self = true;
+                let (ty, span) = if self.eat(&TokenKind::Colon).is_some() {
+                    let ty = self.parse_type()?;
+                    let span = pspan.merge(ty.span);
+                    (ty, span)
+                } else {
+                    (
+                        TypeExpr {
+                            name: target_name.to_string(),
+                            args: Vec::new(),
+                            span: target_span,
+                        },
+                        pspan,
+                    )
+                };
+                params.push(Param {
+                    name: pname,
+                    name_span: pspan,
+                    ty,
+                    span,
+                });
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                continue;
+            }
+            if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0010",
+                        "syntax",
+                        format!("Parameter '{pname}' needs a type"),
+                        pspan,
+                    )
+                    .with_hint(format!(
+                        "Write '{pname}: Int', '{pname}: String', '{pname}: List<Int>' or a model name. Only 'self' (as first parameter in an 'impl' method) and lambdas can omit the type."
+                    )),
+                );
+                return None;
+            }
+            self.expect(&TokenKind::Colon, "':'")?;
+            let ty = self.parse_type()?;
+            let span = pspan.merge(ty.span);
+            params.push(Param {
+                name: pname,
+                name_span: pspan,
+                ty,
+                span,
+            });
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        Some((params, has_self))
     }
 
     fn parse_test(&mut self) -> Option<TestDecl> {

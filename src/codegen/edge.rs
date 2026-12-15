@@ -655,10 +655,10 @@ export default {
           __aeEdgeMetrics.restCalls += 1;
           if (__ae_hooks) await __ae_hooks.after(url.pathname, hit.status);
           return done(typeof hit.body === "string"
-            ? __aeEdgeRawJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" })
-            : __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Aether-Cache": "HIT" }));
+            ? __aeEdgeRawJson(hit.status, hit.body, { ...extraHdrs, "X-Onza-Cache": "HIT" })
+            : __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Onza-Cache": "HIT" }));
         }
-        extraHdrs["X-Aether-Cache"] = "MISS";
+        extraHdrs["X-Onza-Cache"] = "MISS";
       }
       let rawBody = "";
       if (["POST", "PUT", "PATCH"].includes(request.method)) {
@@ -761,7 +761,7 @@ export default {
           "Cache-Control": "no-cache",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "strict-origin-when-cross-origin",
-          "X-Aether-Render": html == null ? "shell" : "server",
+          "X-Onza-Render": html == null ? "shell" : "server",
         },
       }));
     }

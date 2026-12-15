@@ -256,15 +256,56 @@ impl SymbolIndex {
                     );
                 }
                 Item::Fn(f) => {
-                    idx.top_level.insert(
-                        f.name.clone(),
-                        SymbolInfo {
-                            name: f.name.clone(),
-                            kind: "fn",
-                            hover_md: format!("```aether\n{}\n```", format_fn_sig(f)),
+                    if let (Some((target, _)), Some(method)) = (&f.impl_target, &f.impl_method) {
+                        let params: Vec<String> = f
+                            .params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                if i == 0 && f.has_self {
+                                    "self".to_string()
+                                } else {
+                                    format!("{}: {}", p.name, p.ty.display())
+                                }
+                            })
+                            .collect();
+                        let ret = f
+                            .return_type
+                            .as_ref()
+                            .map(|t| format!(" -> {}", t.display()))
+                            .unwrap_or_default();
+                        let uses = if f.uses.is_empty() {
+                            String::new()
+                        } else {
+                            let us: Vec<&str> = f.uses.iter().map(|u| u.name.as_str()).collect();
+                            format!(" uses [{}]", us.join(", "))
+                        };
+                        let info = SymbolInfo {
+                            name: method.clone(),
+                            kind: "method",
+                            hover_md: format!(
+                                "```aether\nimpl {target} {{\n  fn {method}({}){ret}{uses}\n}}\n```",
+                                params.join(", ")
+                            ),
                             location: loc_for(files, f.name_span),
-                        },
-                    );
+                        };
+                        idx.members
+                            .insert((target.clone(), method.clone()), info.clone());
+                        idx.field_index
+                            .entry(method.clone())
+                            .or_default()
+                            .push(info);
+                    } else {
+                        idx.top_level.insert(
+                            f.name.clone(),
+                            SymbolInfo {
+                                name: f.name.clone(),
+                                kind: "fn",
+                                hover_md: format!("```aether\n{}\n```", format_fn_sig(f)),
+                                location: loc_for(files, f.name_span),
+                            },
+                        );
+                    }
                 }
                 Item::Const(c) => {
                     let annotation =

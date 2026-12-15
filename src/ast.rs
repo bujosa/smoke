@@ -21,6 +21,12 @@ pub struct Program {
     pub task_ops: std::sync::Arc<std::collections::HashMap<Span, TaskOp>>,
     /// Resolved task builtins. A local called "parallel" can still be an ordinary list.
     pub task_calls: std::sync::Arc<std::collections::HashSet<Span>>,
+    /// Calls resolved to `impl TypeName { fn method(...) }` functions, keyed by `callee.span`.
+    /// Maps `callee.span -> (mangled_fn_name, has_self)`.
+    pub impl_calls: std::sync::Arc<std::collections::HashMap<Span, (String, bool)>>,
+    /// Inferred types of unannotated `let` / `const` / `state` bindings (`name_span -> type`),
+    /// consumed by LSP inlay hints and receiver dot-completion.
+    pub inferred_lets: std::sync::Arc<std::collections::HashMap<Span, String>>,
     /// One entry per loaded source file (multi-file projects). Empty for single-source `analyze`.
     /// Consumed by `resolve` to validate `import ... as` / `import { ... } from` and rewrite
     /// qualified names to canonical symbols.
@@ -375,6 +381,12 @@ pub struct FnDecl {
     pub worker_topic: Option<(String, Span)>,
     /// Optional total attempt limit for `@worker` handlers (`@retries 3`).
     pub worker_retries: Option<(i64, Span)>,
+    /// If declared inside `impl TypeName { ... }`, stores `(TypeName, target_span)`.
+    pub impl_target: Option<(String, Span)>,
+    /// User-facing method name inside `impl TypeName { ... }` (while `name` is mangled `__impl_{Type}__{method}`).
+    pub impl_method: Option<String>,
+    /// True when parameter 0 of an `impl` method is `self` (instance method, called as `x.method(...)`).
+    pub has_self: bool,
     pub span: Span,
 }
 
@@ -383,6 +395,15 @@ impl FnDecl {
     /// it the span of the first statement as both name and header end.
     pub fn is_script(&self) -> bool {
         self.name == "main" && self.name_span == self.header_end_span
+    }
+
+    /// Human-readable function name (`Type.method` for `impl` methods, `name` otherwise).
+    pub fn display_name(&self) -> String {
+        if let (Some((target, _)), Some(method)) = (&self.impl_target, &self.impl_method) {
+            format!("{target}.{method}")
+        } else {
+            self.name.clone()
+        }
     }
 }
 
