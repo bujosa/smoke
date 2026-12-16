@@ -48,13 +48,12 @@ pub fn fill_call_sites(program: &mut Program) {
                     }
                 }
             }
-            Item::View(v) => {
+            Item::View(v)
                 if v.methods
                     .iter()
-                    .any(|m| m.params.iter().any(|p| p.default.is_some()))
-                {
-                    has_any_default = true;
-                }
+                    .any(|m| m.params.iter().any(|p| p.default.is_some())) =>
+            {
+                has_any_default = true;
             }
             _ => {}
         }
