@@ -111,7 +111,7 @@ for (const template of starters) {
     call("context", {file: `${dir}/app.${ext}`}, r => {
       assert.equal(r.http_routes, 1);
       assert.equal(r.tests, 1);
-      assert.equal(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), readFileSync(join(root, "examples/hello.oki"), "utf8"));
+      assert.equal(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), readFileSync(join(root, "examples/hello.oz"), "utf8"));
     });
   }
   if (template === "simple") {

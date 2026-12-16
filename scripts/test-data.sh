@@ -20,7 +20,7 @@ cleanup() {
   if [[ "$work" == /tmp/orkalio-data.* && -d "$work" ]]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
-cp examples/datos/{*.oki,*.mjs,*.sql,package*.json} tests/{data_runtime.mjs,pg_api.oki,pg_server.mjs} "$work/"
+cp examples/datos/{*.oz,*.mjs,*.sql,package*.json} tests/{data_runtime.mjs,pg_api.oki,pg_server.mjs} "$work/"
 cd "$work"
 npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
 unset ORKALIO_POSTGRES_URL ORKALIO_REDIS_URL PGHOSTADDR PGSERVICE PGOPTIONS PGPASSWORD PGSSLMODE REDISCLI_AUTH
@@ -36,8 +36,8 @@ for i in {1..50}; do [[ -S "$ORKALIO_REDIS_SOCKET" ]] && break; sleep 0.1; done
 redis-cli -s "$ORKALIO_REDIS_SOCKET" ping | grep -q PONG
 psql -X -v ON_ERROR_STOP=1 -f cola.sql
 expected='[{"saludo":"Hello, world!"}]'
-"$compiler" run app.oki --strict | grep -Fx "$expected"
-"$compiler" build app.oki --strict --minify --target console
+"$compiler" run app.oz --strict | grep -Fx "$expected"
+"$compiler" build app.oz --strict --minify --target console
 node dist/console/main.mjs | grep -Fx "$expected"
 if command -v bun >/dev/null; then bun dist/console/main.mjs | grep -Fx "$expected"; fi
 node data_runtime.mjs
@@ -48,8 +48,8 @@ for pass in 1 2; do
   psql -X -v ON_ERROR_STOP=1 -1 -f dist/postgres/schema.sql
 done
 node --test pg_server.mjs
-cat >trabajos.oki <<'EOF'
-import "./conectores.oki"
+cat >trabajos.oz <<'EOF'
+import "./conectores.oz"
 test "la reserva de un trabajo solo se confirma una vez" {
   assert enviar("tres", "hola").unwrap()
   let tarea = reservar(10).unwrap().unwrap()
@@ -59,4 +59,4 @@ test "la reserva de un trabajo solo se confirma una vez" {
   assert reservar(10).unwrap().is_none()
 }
 EOF
-"$compiler" test trabajos.oki --strict
+"$compiler" test trabajos.oz --strict

@@ -127,8 +127,8 @@ async function benchServer(label, cmd, args, reqPath, opts) {
 const tmp = mkdtempSync(path.join(os.tmpdir(), "orkalio-bench-"));
 try {
   const projects = [
-    { name: "hello", file: "examples/hello.oki", route: "/hello" },
-    { name: "tareas", file: "examples/tareas.oki", route: "/_aether/health" },
+    { name: "hello", file: "examples/hello.oz", route: "/hello" },
+    { name: "tareas", file: "examples/tareas.oz", route: "/_aether/health" },
   ];
   if (existsSync(path.join(root, "repos/onza-todo/todo.oz"))) {
     projects.push({ name: "todo", file: "repos/onza-todo/todo.oz", route: "/_onza/health" });

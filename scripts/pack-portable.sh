@@ -35,8 +35,8 @@ cp -R "$target/Marea.app" "$target/Orbita.app" "$kit/"
   codesign --verify --strict Marea.app
   codesign --verify --strict Orbita.app
   codesign --verify --strict bin/orkalio-macos
-  ./bin/orkalio run examples/hola.oki --strict | grep -Fx 'Hello, world!'
-  ./bin/orkalio verify examples/genericos.oki --strict --out "$stage/demo"
+  ./bin/orkalio run examples/hola.oz --strict | grep -Fx 'Hello, world!'
+  ./bin/orkalio verify examples/genericos.oz --strict --out "$stage/demo"
   node scripts/check-mcp.mjs
   shasum -a 256 bin/* orkalio-fuentes.zip *.vsix Marea.app/Contents/MacOS/Marea Orbita.app/Contents/MacOS/Orbita > SHA256SUMS
 )

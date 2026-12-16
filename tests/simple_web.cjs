@@ -327,7 +327,7 @@ test("simple syncs a typed checkbox with SQLite, RPC, REST and live changes", as
 function example(t, name) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-example-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  execFileSync(compiler, ["verify", path.resolve("examples", name + ".oki"), "--strict", "--minify"], { cwd });
+  execFileSync(compiler, ["verify", path.resolve("examples", name + ".oz"), "--strict", "--minify"], { cwd });
   return cwd;
 }
 

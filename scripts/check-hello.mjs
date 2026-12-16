@@ -96,7 +96,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.ok(["node","bun"].includes(runtime));
   const cwd = mkdtempSync(join(tmpdir(),"orkalio-hello-"));
   try {
-    const report = JSON.parse(execFileSync(bin,["verify",join(root,"examples/hello.oki"),"--target","server",
+    const report = JSON.parse(execFileSync(bin,["verify",join(root,"examples/hello.oz"),"--target","server",
       "--strict","--minify","--json","--out",cwd], {cwd,encoding:"utf8"}));
     assert.ok(report.ok && report.tests_passed === 1);
     await withLocalServer(cwd,async request => {

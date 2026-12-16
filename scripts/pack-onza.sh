@@ -33,28 +33,28 @@ sed 's|(\.\./examples/|(examples/|g' docs/ONZA.md > "$kit/README.md"
 # Keep the schema and migration examples in the reference runnable offline.
 mkdir -p "$kit/apps/shop" "$kit/examples/migrations"
 cp apps/{ai-studio,shop}.ae "$kit/apps/"
-cp examples/{aurora,tareas,chat,reservas,panel,hola,guion,hello,nativo,genericos,archivos,marea,cajas,paralelo,rutinas,lotes,canales,orbita,pulso,ondas,eclipse}.oki "$kit/examples/"
+cp examples/{aurora,tareas,chat,reservas,panel,hola,guion,hello,nativo,genericos,archivos,marea,cajas,paralelo,rutinas,lotes,canales,orbita,pulso,ondas,eclipse}.oz "$kit/examples/"
 cp apps/shop/{models,store,components}.ae "$kit/apps/shop/"
-cp examples/migrations/{before,after}.ae "$kit/examples/migrations/"
+cp examples/migrations/{before,after}.oz "$kit/examples/migrations/"
 sed -e 's/(ONZA\.md/(README.md/g' -e 's|(\.\./apps/|(apps/|g' docs/LANGUAGE_SPEC.md > "$kit/LANGUAGE_SPEC.md"
 cp scripts/{local-compiler,check-examples,check-hello,check-mcp,eval-agents,registro,preparar-tiendas}.mjs scripts/test-data.sh "$kit/scripts/"
 mkdir -p "$kit/examples/datos" "$kit/tests"
 mkdir -p "$kit/examples/norte" "$kit/examples/checkout"
 cp -R examples/modular "$kit/examples/"
-cp examples/checkout/{app.oki,stripe.mjs,README.md} "$kit/examples/checkout/"
+cp examples/checkout/{app.oz,stripe.mjs,README.md} "$kit/examples/checkout/"
 cp docs/REGISTRO.md "$kit/"
-cp examples/norte/{app.oki,norte.css} "$kit/examples/norte/"
-"$kit/bin/onza" build "$kit/examples/norte/app.oki" --target html --out "$stage/norte-html" --strict --minify
+cp examples/norte/{app.oz,norte.css} "$kit/examples/norte/"
+"$kit/bin/onza" build "$kit/examples/norte/app.oz" --target html --out "$stage/norte-html" --strict --minify
 cp "$stage/norte-html/html/index.html" "$kit/Norte.html"
-"$kit/bin/onza" build "$kit/examples/pulso.oki" --target html --out "$stage/pulso-html" --strict --minify
+"$kit/bin/onza" build "$kit/examples/pulso.oz" --target html --out "$stage/pulso-html" --strict --minify
 cp "$stage/pulso-html/html/index.html" "$kit/Pulso.html"
-"$kit/bin/onza" build "$kit/examples/ondas.oki" --target html --out "$stage/ondas-html" --strict --minify
+"$kit/bin/onza" build "$kit/examples/ondas.oz" --target html --out "$stage/ondas-html" --strict --minify
 cp "$stage/ondas-html/html/index.html" "$kit/Ondas.html"
-"$kit/bin/onza" build "$kit/examples/eclipse.oki" --target html --out "$stage/eclipse-html" --strict --minify
+"$kit/bin/onza" build "$kit/examples/eclipse.oz" --target html --out "$stage/eclipse-html" --strict --minify
 cp "$stage/eclipse-html/html/index.html" "$kit/Eclipse.html"
 mkdir -p "$kit/examples/luna"
-cp examples/luna/{app.oki,tema.css} "$kit/examples/luna/"
-cp examples/datos/{*.oki,*.mjs,*.sql,*.md,package*.json} "$kit/examples/datos/"
+cp examples/luna/{app.oz,tema.css} "$kit/examples/luna/"
+cp examples/datos/{*.oz,*.mjs,*.sql,*.md,package*.json} "$kit/examples/datos/"
 cp tests/{data_runtime.mjs,pg_api.oki,pg_server.mjs,registro.mjs,tiendas.mjs,checkout.mjs,task_groups.mjs} "$kit/tests/"
 export ONZA_BIN="$kit/bin/onza"
 node "$kit/scripts/eval-agents.mjs" --reference
@@ -101,8 +101,8 @@ STARTERS
 if [[ "$os" == macos && "${ONZA_DESKTOP_DEMOS:-0}" == 1 ]]; then
   for demo in aurora marea orbita norte pulso eclipse; do
     out="$stage/$demo"
-    entry="$kit/examples/$demo.oki"
-    if [[ -d "$kit/examples/$demo" ]]; then entry="$kit/examples/$demo/app.oki"; fi
+    entry="$kit/examples/$demo.oz"
+    if [[ -d "$kit/examples/$demo" ]]; then entry="$kit/examples/$demo/app.oz"; fi
     "$kit/bin/onza" build "$entry" --target desktop --strict --minify --out "$out"
     bash "$out/desktop/build.sh"
     cp -R "$out"/desktop/*.app "$kit/"

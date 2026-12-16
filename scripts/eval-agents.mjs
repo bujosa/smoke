@@ -22,7 +22,7 @@ const tasks = [
    'service Echo { fn greet(name: String) -> String { "Hola, {name.trim()}" } }',
    'assert Echo.greet("  Ada ") == "Hola, Ada"\n assert Echo.greet("Leo") == "Hola, Leo"'],
   ["endpoint", "Crea un endpoint REST GET /hello que devuelva la cadena Hello, world! y una prueba automática en Orkalio de la función.",
-   readFileSync(new URL("../examples/hello.oki",import.meta.url),"utf8"), null]
+   readFileSync(new URL("../examples/hello.oz",import.meta.url),"utf8"), null]
 ];
 const [mode, directory] = process.argv.slice(2);
 if (!mode || mode === "--prompts") {

@@ -103,7 +103,7 @@ route "/plain" -> Plain`, ".panel { gap: 33px; } .panel h1 { color: #426688; }")
 
 test("Luna preserves button state, focus and built-in classes when CSS changes", async t => {
   const read = name => fs.readFileSync(path.join("examples/luna", name), "utf8");
-  const win = build(t, read("app.oki"), read("tema.css"));
+  const win = build(t, read("app.oz"), read("tema.css"));
   const { document } = win;
   const title = document.querySelector(".luna .ficha .titulo");
   assert.equal(win.getComputedStyle(title).color, "rgb(51, 33, 70)");
