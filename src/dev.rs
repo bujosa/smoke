@@ -227,7 +227,7 @@ fn collect_watch_paths(
 #[cfg(test)]
 #[test]
 fn watches_local_stylesheets_alongside_the_entry_point() {
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luna/app.oki");
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luna/app.oz");
     let app = analyze_file(&entry).unwrap();
     assert!(!app.has_errors(), "{:?}", app.diagnostics);
     let watched = collect_watch_paths(&app.program, &app.files, None, &entry);
@@ -413,7 +413,7 @@ fn single_get(program: &Program) -> Option<&str> {
 
 #[test]
 fn dev_links_only_unambiguous_get_examples() {
-    let greeting = crate::analyze("hello.oki", include_str!("../examples/hello.oki"));
+    let greeting = crate::analyze("hello.oki", include_str!("../examples/hello.oz"));
     assert_eq!(single_get(&greeting.program), Some("/hello"));
     for method in [
         r#"@get "/hello/:name" fn hi(name: String) -> String { name }"#,

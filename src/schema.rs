@@ -98,30 +98,34 @@ fn schema_key(ty: &TypeExpr) -> String {
     format!("{}.{}.{}", ty.name, ty.args.len(), args)
 }
 
-fn substitute(ty: &mut TypeExpr, model: &ModelDecl, args: &[TypeExpr]) {
-    if let Some(i) = model.type_params.iter().position(|p| p.name == ty.name) {
+fn substitute_params(ty: &mut TypeExpr, type_params: &[TypeParam], args: &[TypeExpr]) {
+    if let Some(i) = type_params.iter().position(|p| p.name == ty.name) {
         *ty = args[i].clone();
     } else {
         for arg in &mut ty.args {
-            substitute(arg, model, args);
+            substitute_params(arg, type_params, args);
         }
     }
 }
 
 fn specializations(program: &Program) -> Vec<Item> {
-    if !program
-        .items
-        .iter()
-        .any(|item| matches!(item,Item::Model(m) if !m.type_params.is_empty()))
-    {
+    if !program.items.iter().any(|item| match item {
+        Item::Model(m) => !m.type_params.is_empty(),
+        Item::Enum(e) => !e.type_params.is_empty(),
+        _ => false,
+    }) {
         return Vec::new();
     }
-    let mut templates = BTreeMap::new();
+    let mut model_templates = BTreeMap::new();
+    let mut enum_templates = BTreeMap::new();
     let mut pending = Vec::new();
     for item in &program.items {
         match item {
             Item::Model(m) if !m.type_params.is_empty() => {
-                templates.insert(m.name.as_str(), m);
+                model_templates.insert(m.name.as_str(), m);
+            }
+            Item::Enum(e) if !e.type_params.is_empty() => {
+                enum_templates.insert(e.name.as_str(), e);
             }
             Item::Model(m) => pending.extend(m.fields.iter().map(|f| f.ty.clone())),
             Item::Enum(e) => pending.extend(e.variants.iter().filter_map(|v| v.payload.clone())),
@@ -138,26 +142,37 @@ fn specializations(program: &Program) -> Vec<Item> {
     let mut seen = HashSet::new();
     while let Some(ty) = pending.pop() {
         let key = schema_key(&ty);
-        // Recursive models normally revisit the same application. A recursively
-        // expanding type (Tree<List<T>>) must not grow without bound.
         if key.len() > 1024 || !seen.insert(key.clone()) {
             continue;
         }
         pending.extend(ty.args.iter().cloned());
-        let Some(model) = templates.get(ty.name.as_str()).copied() else {
-            continue;
-        };
-        if model.type_params.len() != ty.args.len() || items.len() >= 512 {
-            continue;
+        if let Some(model) = model_templates.get(ty.name.as_str()).copied() {
+            if model.type_params.len() != ty.args.len() || items.len() >= 512 {
+                continue;
+            }
+            let mut concrete = model.clone();
+            concrete.name = key;
+            concrete.type_params.clear();
+            for field in &mut concrete.fields {
+                substitute_params(&mut field.ty, &model.type_params, &ty.args);
+                pending.push(field.ty.clone());
+            }
+            items.push(Item::Model(concrete));
+        } else if let Some(en) = enum_templates.get(ty.name.as_str()).copied() {
+            if en.type_params.len() != ty.args.len() || items.len() >= 512 {
+                continue;
+            }
+            let mut concrete = en.clone();
+            concrete.name = key;
+            concrete.type_params.clear();
+            for variant in &mut concrete.variants {
+                if let Some(p) = &mut variant.payload {
+                    substitute_params(p, &en.type_params, &ty.args);
+                    pending.push(p.clone());
+                }
+            }
+            items.push(Item::Enum(concrete));
         }
-        let mut concrete = model.clone();
-        concrete.name = key;
-        concrete.type_params.clear();
-        for field in &mut concrete.fields {
-            substitute(&mut field.ty, model, &ty.args);
-            pending.push(field.ty.clone());
-        }
-        items.push(Item::Model(concrete));
     }
     items
 }
@@ -169,7 +184,7 @@ pub(crate) fn names(program: &Program) -> HashSet<String> {
         .chain(specializations(program).iter())
         .filter_map(|item| match item {
             Item::Model(m) if m.type_params.is_empty() => Some(m.name.clone()),
-            Item::Enum(e) => Some(e.name.clone()),
+            Item::Enum(e) if e.type_params.is_empty() => Some(e.name.clone()),
             _ => None,
         })
         .collect()
@@ -311,7 +326,7 @@ fn definitions(program: &Program, known: &HashSet<String>, prefix: &str) -> Vec<
                 }
                 defs.push((m.name.clone(), Json::obj(fields)));
             }
-            Item::Enum(e) => {
+            Item::Enum(e) if e.type_params.is_empty() => {
                 // Unit variants are strings even when other variants carry payloads.
                 let mut choices = Vec::new();
                 let mut units = Vec::new();

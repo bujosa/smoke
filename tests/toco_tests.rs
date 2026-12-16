@@ -263,7 +263,7 @@ fn endpoint_starter_matches_the_first_lesson_and_has_a_single_server_target() {
     let dir = root.0.join("saludo");
     assert_eq!(
         fs::read_to_string(dir.join("app.oki")).unwrap(),
-        include_str!("../examples/hello.oki")
+        include_str!("../examples/hello.oz")
     );
     let readme = fs::read_to_string(dir.join("README.md")).unwrap();
     assert!(readme.contains("curl -i http://localhost:3000/hello") && readme.contains("200 OK"));
@@ -789,7 +789,7 @@ view Ui() uses [ui, net] {
 fn console_entry_runs_once_and_builds_a_standalone_module() {
     let root = Workspace::new();
     let dir = &root.0;
-    fs::write(dir.join("hola.oki"), include_str!("../examples/hola.oki")).unwrap();
+    fs::write(dir.join("hola.oki"), include_str!("../examples/hola.oz")).unwrap();
     assert_eq!(
         orkalio(dir, &["run", "hola.oki", "--strict"]),
         "Hello, world!\n"
@@ -813,7 +813,7 @@ fn inferred_generics_are_local_to_each_call() {
     let dir = &root.0;
     fs::write(
         dir.join("app.oki"),
-        include_str!("../examples/genericos.oki"),
+        include_str!("../examples/genericos.oz"),
     )
     .unwrap();
     assert_eq!(orkalio(dir, &["run", "--strict"]), "Luna\n42\n");
@@ -964,9 +964,9 @@ fn generic_models_and_ordered_task_groups() {
     let root = Workspace::new();
     let dir = &root.0;
     for (src, expected) in [
-        (include_str!("../examples/cajas.oki"), "Hello, world!\n42\n"),
+        (include_str!("../examples/cajas.oz"), "Hello, world!\n42\n"),
         (
-            include_str!("../examples/paralelo.oki"),
+            include_str!("../examples/paralelo.oz"),
             "primero, segundo\n",
         ),
     ] {

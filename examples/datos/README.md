@@ -1,6 +1,6 @@
 # PostgreSQL y Redis desde Orkalio
 
-Este ejemplo contiene funciones `extern` para programas de consola y servicios. `app.oki` envía un saludo como parámetro SQL, guarda la respuesta en Redis durante 30 segundos, lee la clave y la retira. Los controladores de JavaScript están fijados en `package-lock.json`.
+Este ejemplo contiene funciones `extern` para programas de consola y servicios. `app.oz` envía un saludo como parámetro SQL, guarda la respuesta en Redis durante 30 segundos, lee la clave y la retira. Los controladores de JavaScript están fijados en `package-lock.json`.
 
 ## Prueba aislada
 
@@ -8,10 +8,10 @@ Desde la raíz del kit, con Node, npm, PostgreSQL y Redis en el PATH, ejecuta `b
 
 ## Integra las funciones
 
-1. Copia `conectores.oki` y `datos.mjs` juntos dentro del proyecto. Instala las dependencias `pg` y `redis` del manifiesto en el proyecto que ejecutará el código generado. Para el ejemplo puedes usar `npm ci --ignore-scripts` en esta carpeta.
+1. Copia `conectores.oz` y `datos.mjs` juntos dentro del proyecto. Instala las dependencias `pg` y `redis` del manifiesto en el proyecto que ejecutará el código generado. Para el ejemplo puedes usar `npm ci --ignore-scripts` en esta carpeta.
 2. Configura `ORKALIO_POSTGRES_URL` y `ORKALIO_REDIS_URL` en el entorno del servidor. Para sockets locales puedes usar `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` y `ORKALIO_REDIS_SOCKET`. Mantén estos datos fuera de los archivos fuente y los clientes.
-3. Ejecuta `orkalio run app.oki`. La salida esperada es `[{"saludo":"Hello, world!"}]`. Para generar un módulo usa `orkalio build app.oki --target console` y `node dist/console/main.mjs` desde esta carpeta.
-4. En tu código importa `"./conectores.oki"`. Declara `uses [server.postgres]` para SQL y `uses [server.redis]` para caché. Maneja los errores con `match` o `?`. El saludo usa `unwrap()` para que un fallo interrumpa el ejemplo.
+3. Ejecuta `orkalio run app.oz`. La salida esperada es `[{"saludo":"Hello, world!"}]`. Para generar un módulo usa `orkalio build app.oz --target console` y `node dist/console/main.mjs` desde esta carpeta.
+4. En tu código importa `"./conectores.oz"`. Declara `uses [server.postgres]` para SQL y `uses [server.redis]` para caché. Maneja los errores con `match` o `?`. El saludo usa `unwrap()` para que un fallo interrumpa el ejemplo.
 
 `pg_rows` recibe una consulta fija y una lista de cadenas para los parámetros `$1`, `$2`, etc. Devuelve las filas como JSON dentro de un `Result`. Mantén la consulta y los nombres de tabla en el servidor. Los clientes solo deben aportar los valores. `cache_get` distingue una clave ausente de un error de conexión. Se abre una conexión Redis por operación. Para cargas sostenidas mide la latencia antes de considerar un cliente compartido.
 

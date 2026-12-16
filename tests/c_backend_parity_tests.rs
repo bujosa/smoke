@@ -302,7 +302,7 @@ fn native_hooks_enums_crud_and_try_work_on_live_http() {
 
 #[test]
 fn folder_imports_and_service_middleware_boot_as_one_native_app() {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.oki");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.oz");
     let result = analyze_file(&source).unwrap();
     assert!(!result.has_errors(), "{:#?}", result.diagnostics);
     let server = Server::start(&result.program, "modules");

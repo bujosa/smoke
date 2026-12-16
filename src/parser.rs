@@ -299,7 +299,7 @@ impl Parser {
                             items.push(Item::Fn(Box::new(f)));
                         }
                     }
-                    TokenKind::Ident(attr) if attr == "use" => {
+                    TokenKind::Ident(attr) if matches!(attr.as_str(), "use" | "prefix") => {
                         if let Some(s) = self.parse_service() {
                             items.push(Item::Service(s));
                         }
@@ -343,6 +343,15 @@ impl Parser {
                 }
                 TokenKind::Ident(kw) if kw == "api" || kw == "page" => {
                     compact.parse(self);
+                }
+                TokenKind::Ident(kw)
+                    if kw == "type"
+                        && matches!(self.peek_nth(1).kind, TokenKind::Ident(_))
+                        && matches!(self.peek_nth(2).kind, TokenKind::Eq | TokenKind::Lt) =>
+                {
+                    if let Some(ta) = self.parse_type_alias() {
+                        items.push(Item::TypeAlias(ta));
+                    }
                 }
                 TokenKind::Ident(kw)
                     if kw == "trait" && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) =>
@@ -782,6 +791,22 @@ impl Parser {
         }
     }
 
+    fn parse_type_alias(&mut self) -> Option<TypeAliasDecl> {
+        let start = self.advance().span; // contextual `type`
+        let (name, name_span) = self.expect_ident("type alias name")?;
+        let type_params = self.parse_type_params(false)?;
+        self.expect(&TokenKind::Eq, "'='")?;
+        let target = self.parse_type()?;
+        let span = start.merge(target.span);
+        Some(TypeAliasDecl {
+            name,
+            name_span,
+            type_params,
+            target,
+            span,
+        })
+    }
+
     fn parse_type_params(&mut self, bounds: bool) -> Option<Vec<TypeParam>> {
         let mut params = Vec::new();
         if self.eat(&TokenKind::Lt).is_some() {
@@ -1140,6 +1165,7 @@ impl Parser {
     fn parse_enum(&mut self) -> Option<EnumDecl> {
         let start = self.expect(&TokenKind::Enum, "'enum'")?.span;
         let (name, name_span) = self.expect_ident("enum name")?;
+        let type_params = self.parse_type_params(false)?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut variants = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -1182,6 +1208,7 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
         Some(EnumDecl {
+            type_params,
             name,
             name_span,
             variants,
@@ -1345,16 +1372,63 @@ impl Parser {
 
     fn parse_service(&mut self) -> Option<ServiceDecl> {
         let mut service_middlewares: Vec<(String, Span)> = Vec::new();
+        let mut service_prefix: Option<(String, Span)> = None;
         let mut deco_start: Option<Span> = None;
         while let Some(at_tok) = self.eat(&TokenKind::At) {
             if deco_start.is_none() {
                 deco_start = Some(at_tok.span);
             }
-            let Some((attr, attr_span)) = self.expect_ident("service attribute ('use')") else {
+            let Some((attr, attr_span)) =
+                self.expect_ident("service attribute ('use' or 'prefix')")
+            else {
                 break;
             };
             if attr == "use" {
                 self.parse_use_attr_list(&mut service_middlewares);
+            } else if attr == "prefix" {
+                let (path, path_span) = match self.peek_kind().clone() {
+                    TokenKind::StringLit(s) | TokenKind::RawStringLit(s) => {
+                        let sp = self.advance().span;
+                        (s, sp)
+                    }
+                    _ => {
+                        let tok = self.peek().clone();
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0022",
+                                "syntax",
+                                "Expected route prefix string literal after '@prefix'",
+                                tok.span,
+                            )
+                            .with_hint("Write: @prefix \"/api/v1/tickets\""),
+                        );
+                        continue;
+                    }
+                };
+                let full_span = at_tok.span.merge(path_span);
+                if !path.starts_with('/') {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            "syntax",
+                            format!("Service '@prefix' path '{}' must start with '/'", path),
+                            path_span,
+                        )
+                        .with_hint("Write: @prefix \"/api/resource\""),
+                    );
+                } else if service_prefix.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0022",
+                            "syntax",
+                            "Duplicate '@prefix' attribute on the same service",
+                            full_span,
+                        )
+                        .with_hint("Declare a single '@prefix \"/api/...\"' per service."),
+                    );
+                } else {
+                    service_prefix = Some((path, path_span));
+                }
             } else {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -1363,7 +1437,9 @@ impl Parser {
                         format!("Unknown service attribute '@{attr}'"),
                         at_tok.span.merge(attr_span),
                     )
-                    .with_hint("Use '@use(middleware_fn)' above a service declaration."),
+                    .with_hint(
+                        "Supported service attributes: '@prefix \"/api/...\"' and '@use(middleware_fn)'.",
+                    ),
                 );
             }
         }
@@ -1685,6 +1761,9 @@ impl Parser {
                     if let Some(a_sp) = attr_start {
                         m.span = a_sp.merge(m.span);
                     }
+                    if let (Some((pfx, _)), Some(hr)) = (&service_prefix, &mut http_route) {
+                        hr.path = join_route_prefix(pfx, &hr.path);
+                    }
                     m.http_route = http_route;
                     m.middlewares = method_middlewares;
                     m.schedule = schedule;
@@ -1712,6 +1791,7 @@ impl Parser {
         Some(ServiceDecl {
             name,
             name_span,
+            prefix: service_prefix,
             middlewares: service_middlewares,
             methods,
             span: start.merge(end),
@@ -2200,6 +2280,7 @@ impl Parser {
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
         let mut has_self = false;
+        let mut seen_default = false;
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
             let (pname, pspan) = self.expect_ident("parameter name")?;
             if params.is_empty() && pname == "self" {
@@ -2222,6 +2303,7 @@ impl Parser {
                     name: pname,
                     name_span: pspan,
                     ty,
+                    default: None,
                     span,
                 });
                 if self.eat(&TokenKind::Comma).is_none() {
@@ -2245,11 +2327,34 @@ impl Parser {
             }
             self.expect(&TokenKind::Colon, "':'")?;
             let ty = self.parse_type()?;
-            let span = pspan.merge(ty.span);
+            let default = if self.eat(&TokenKind::Eq).is_some() {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            if default.is_some() {
+                seen_default = true;
+            } else if seen_default {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0023",
+                        "syntax",
+                        format!(
+                            "Required parameter '{pname}' cannot follow a parameter with a default value"
+                        ),
+                        pspan,
+                    )
+                    .with_hint(
+                        "Move required parameters before defaulted parameters, or give this parameter a default value.",
+                    ),
+                );
+            }
+            let span = pspan.merge(default.as_ref().map_or(ty.span, |e| e.span));
             params.push(Param {
                 name: pname,
                 name_span: pspan,
                 ty,
+                default,
                 span,
             });
             if self.eat(&TokenKind::Comma).is_none() {
@@ -2286,6 +2391,7 @@ impl Parser {
     fn parse_param_list(&mut self) -> Option<Vec<Param>> {
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
+        let mut seen_default = false;
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
             let (pname, pspan) = self.expect_ident("parameter name")?;
             if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
@@ -2304,11 +2410,34 @@ impl Parser {
             }
             self.expect(&TokenKind::Colon, "':'")?;
             let ty = self.parse_type()?;
-            let span = pspan.merge(ty.span);
+            let default = if self.eat(&TokenKind::Eq).is_some() {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            if default.is_some() {
+                seen_default = true;
+            } else if seen_default {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0023",
+                        "syntax",
+                        format!(
+                            "Required parameter '{pname}' cannot follow a parameter with a default value"
+                        ),
+                        pspan,
+                    )
+                    .with_hint(
+                        "Move required parameters before defaulted parameters, or give this parameter a default value.",
+                    ),
+                );
+            }
+            let span = pspan.merge(default.as_ref().map_or(ty.span, |e| e.span));
             params.push(Param {
                 name: pname,
                 name_span: pspan,
                 ty,
+                default,
                 span,
             });
             if self.eat(&TokenKind::Comma).is_none() {
@@ -3284,10 +3413,16 @@ impl Parser {
             }
             TokenKind::Bind => {
                 let start = self.advance().span;
+                let has_paren = self.eat(&TokenKind::LParen).is_some();
                 let (name, nspan) = self.expect_ident("state variable name after 'bind'")?;
+                let end = if has_paren {
+                    self.expect(&TokenKind::RParen, "')'")?.span
+                } else {
+                    nspan
+                };
                 Some(Expr {
                     kind: ExprKind::Bind(name),
-                    span: start.merge(nspan),
+                    span: start.merge(end),
                 })
             }
             TokenKind::LBracket => {
@@ -3860,5 +3995,21 @@ fn pattern_span(p: &Pattern) -> Span {
         | Pattern::Int(_, s)
         | Pattern::Bool(_, s)
         | Pattern::Str(_, s) => *s,
+    }
+}
+
+fn join_route_prefix(prefix: &str, route: &str) -> String {
+    let base = prefix.trim_end_matches('/');
+    let sub = route.trim();
+    if sub.is_empty() || sub == "/" {
+        if base.is_empty() {
+            "/".to_string()
+        } else {
+            base.to_string()
+        }
+    } else if sub.starts_with('/') {
+        format!("{base}{sub}")
+    } else {
+        format!("{base}/{sub}")
     }
 }

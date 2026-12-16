@@ -383,7 +383,7 @@ fn motion_effects_compile_without_a_vector_dependency() {
         assert!(!app.has_errors(), "{effect}: {:?}", app.diagnostics);
         assert!(!emit_mobile_package_json(&app.program).contains("react-native-svg"));
     }
-    let demo = analyze("marea.oki", include_str!("../examples/marea.oki"));
+    let demo = analyze("marea.oki", include_str!("../examples/marea.oz"));
     assert!(!demo.has_errors(), "{:?}", demo.diagnostics);
     assert!(emit_mobile_package_json(&demo.program).contains("react-native-svg"));
 }

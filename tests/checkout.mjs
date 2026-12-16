@@ -38,7 +38,7 @@ function offline() {
 test("Checkout devuelve el mismo pedido y confirma solo con datos válidos del proveedor", async t => {
   const cwd = mkdtempSync(join(tmpdir(), "orkalio-checkout-"));
   t.after(() => rmSync(cwd, {recursive:true,force:true}));
-  execFileSync(bin, ["build", join(root,"examples/checkout/app.oki"),"--target","server","--out",cwd,"--strict","--minify"]);
+  execFileSync(bin, ["build", join(root,"examples/checkout/app.oz"),"--target","server","--out",cwd,"--strict","--minify"]);
   writeFileSync(join(cwd,"mock.mjs"), "(" + offline.toString() + ")();");
   const options = {NODE_OPTIONS:"--import=./mock.mjs", ORKALIO_CHECKOUT_ORIGIN:"https://app.example"};
   const post = (request, path, token) => request("/api/" + path, {

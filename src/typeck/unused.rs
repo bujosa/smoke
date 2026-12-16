@@ -42,6 +42,7 @@ pub(super) fn report(program: &Program, results: &HashSet<Span>) -> Vec<Diagnost
             }
             Item::Model(_)
             | Item::Enum(_)
+            | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_)
             | Item::Route(_)

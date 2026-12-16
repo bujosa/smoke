@@ -15,7 +15,8 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
     (
         "Column",
         &[
-            "gap", "padding", "width", "grow", "radius", "tone", "hide_on", "class", "key",
+            "gap", "padding", "align", "justify", "width", "grow", "radius", "tone", "hide_on",
+            "class", "key",
         ],
     ),
     (
@@ -285,8 +286,10 @@ pub fn ui_prop_allowed_values(tag: &str, prop: &str) -> Option<&'static [&'stati
         ("Card", "variant") => Some(&["default", "elevated", "list", "item", "product", "sidebar"]),
         ("Link", "variant") => Some(&["default", "muted", "button"]),
         ("Spinner" | "Avatar" | "Price", "size") => Some(&["sm", "md", "lg"]),
-        ("Row", "align") => Some(&["start", "center", "end", "stretch", "baseline"]),
-        ("Row", "justify") => Some(&["start", "center", "end", "between", "around", "evenly"]),
+        ("Row" | "Column", "align") => Some(&["start", "center", "end", "stretch", "baseline"]),
+        ("Row" | "Column", "justify") => {
+            Some(&["start", "center", "end", "between", "around", "evenly"])
+        }
         ("Row", "compact") => Some(&["wrap", "stack", "keep"]),
         ("Input", "kind") => Some(&[
             "text", "password", "email", "number", "search", "tel", "url", "date",
@@ -1038,6 +1041,7 @@ impl<'a> Checker<'a> {
                 Item::Import(_)
                 | Item::Route(_)
                 | Item::Test(_)
+                | Item::TypeAlias(_)
                 | Item::Trait(_)
                 | Item::TraitImpl(_) => {}
             }
@@ -1075,7 +1079,7 @@ impl<'a> Checker<'a> {
         // Pass 2: Validate every item
         for item in &program.items {
             match item {
-                Item::Import(_) | Item::Trait(_) | Item::TraitImpl(_) => {}
+                Item::Import(_) | Item::TypeAlias(_) | Item::Trait(_) | Item::TraitImpl(_) => {}
                 Item::Model(m) => self.check_model(m),
                 Item::Enum(e) => self.check_enum(e),
                 Item::Service(s) => self.check_service(s),
@@ -1349,6 +1353,21 @@ impl<'a> Checker<'a> {
                 ));
             }
         }
+        if let Some(en) = self.enums.get(&ty.name) {
+            if en.type_params.len() != ty.args.len() {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0101",
+                    "type",
+                    format!(
+                        "Enum '{}' expects {} type arguments, got {}",
+                        ty.name,
+                        en.type_params.len(),
+                        ty.args.len()
+                    ),
+                    ty.span,
+                ));
+            }
+        }
         let valid = BUILTIN_TYPES.contains(&ty.name.as_str())
             || self.models.contains_key(&ty.name)
             || self.enums.contains_key(&ty.name);
@@ -1373,6 +1392,12 @@ impl<'a> Checker<'a> {
     }
 
     fn check_enum(&mut self, en: &EnumDecl) {
+        let payload_tys: Vec<&TypeExpr> = en
+            .variants
+            .iter()
+            .filter_map(|v| v.payload.as_ref())
+            .collect();
+        let outer_types = self.enter_generics(&en.name, &en.type_params, &payload_tys);
         let mut seen = HashSet::new();
         for variant in &en.variants {
             self.check_not_reserved(&variant.name, variant.name_span);
@@ -1388,6 +1413,7 @@ impl<'a> Checker<'a> {
                 self.check_type(payload);
             }
         }
+        self.type_params = outer_types;
     }
 
     fn enter_generics(
@@ -3236,6 +3262,11 @@ impl<'a> Checker<'a> {
         }
 
         let mut used_effects: BTreeMap<String, Span> = BTreeMap::new();
+        for p in &f.params {
+            if let Some(def) = &p.default {
+                self.check_expr(def, outer_scope, ctx, &HashSet::new(), &mut used_effects);
+            }
+        }
         for req in &f.requires {
             self.check_expr(req, &scope, ctx, &HashSet::new(), &mut used_effects);
         }
@@ -4898,42 +4929,22 @@ impl<'a> Checker<'a> {
                         .and_then(|v| v.methods.iter().find(|m| m.name == *name))
                         .cloned()
                     {
-                        if args.len() != method.params.len() {
-                            self.diagnostics.push(Diagnostic::error(
-                                "E0102",
-                                "type",
-                                format!(
-                                    "View method '{}' expects {} argument(s), got {}",
-                                    name,
-                                    method.params.len(),
-                                    args.len()
-                                ),
-                                call_span,
-                            ));
-                        }
-                        self.check_named_args(
+                        self.check_call_arity_and_names(
                             &format!("View method '{}'", name),
                             &method.params,
                             args,
+                            call_span,
                         );
                     }
                 } else
                 // Top-level function call
                 if let Some(func) = self.functions.get(name).cloned() {
-                    self.check_named_args(&format!("Function '{}'", name), &func.params, args);
-                    if args.len() != func.params.len() {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0102",
-                            "type",
-                            format!(
-                                "Function '{}' expects {} argument(s), got {}",
-                                name,
-                                func.params.len(),
-                                args.len()
-                            ),
-                            call_span,
-                        ));
-                    }
+                    self.check_call_arity_and_names(
+                        &format!("Function '{}'", name),
+                        &func.params,
+                        args,
+                        call_span,
+                    );
                     for eff in &func.uses {
                         effects.entry(eff.name.clone()).or_insert(call_span);
                     }
@@ -4973,20 +4984,12 @@ impl<'a> Checker<'a> {
                             &func.params[..]
                         };
                         let label = func.display_name();
-                        self.check_named_args(&format!("Method '{label}'"), expected_params, args);
-                        if args.len() != expected_params.len() {
-                            self.diagnostics.push(Diagnostic::error(
-                                "E0102",
-                                "type",
-                                format!(
-                                    "Method '{}' expects {} argument(s), got {}",
-                                    label,
-                                    expected_params.len(),
-                                    args.len()
-                                ),
-                                call_span,
-                            ));
-                        }
+                        self.check_call_arity_and_names(
+                            &format!("Method '{label}'"),
+                            expected_params,
+                            args,
+                            call_span,
+                        );
                         for eff in &func.uses {
                             effects.entry(eff.name.clone()).or_insert(call_span);
                         }
@@ -5177,6 +5180,8 @@ impl<'a> Checker<'a> {
                             "set_ctx",
                             "set_response_header",
                             "set_cookie",
+                            "mock_header",
+                            "mock_clear",
                             "set_header",
                             "clear",
                         ];
@@ -5195,17 +5200,27 @@ impl<'a> Checker<'a> {
                             );
                             return;
                         }
-                        if matches!(field.as_str(), "set_header" | "clear")
-                            && ctx != ContextKind::Test
+                        if matches!(
+                            field.as_str(),
+                            "set_header" | "clear" | "mock_header" | "mock_clear"
+                        ) && ctx != ContextKind::Test
                         {
+                            let hint = if field == "set_header" {
+                                "To set an outgoing HTTP response header in middleware or services, use 'http.set_response_header(name, value)'. Use 'http.mock_header' / 'http.set_header' inside inline tests to mock incoming request headers."
+                            } else {
+                                "Use 'http.mock_header' / 'http.mock_clear' inside inline tests to mock incoming request headers."
+                            };
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0114",
                                     "semantic",
-                                    format!("'http.{}' is only allowed inside 'test' blocks", field),
+                                    format!(
+                                        "'http.{}' is only allowed inside 'test' blocks",
+                                        field
+                                    ),
                                     call_span,
                                 )
-                                .with_hint("Use 'http.set_header' / 'http.clear' inside inline tests to mock request headers."),
+                                .with_hint(hint),
                             );
                         }
                         return;
@@ -5399,25 +5414,12 @@ impl<'a> Checker<'a> {
                             );
                         }
                         if let Some(method) = service.methods.iter().find(|m| m.name == *field) {
-                            self.check_named_args(
+                            self.check_call_arity_and_names(
                                 &format!("Service method '{}.{}'", service.name, method.name),
                                 &method.params,
                                 args,
+                                call_span,
                             );
-                            if args.len() != method.params.len() {
-                                self.diagnostics.push(Diagnostic::error(
-                                    "E0102",
-                                    "type",
-                                    format!(
-                                        "Service method '{}.{}' expects {} argument(s), got {}",
-                                        service.name,
-                                        method.name,
-                                        method.params.len(),
-                                        args.len()
-                                    ),
-                                    call_span,
-                                ));
-                            }
                             // Calling a backend service from a view crosses the network boundary => requires 'net'
                             if ctx == ContextKind::View {
                                 effects.entry("net".to_string()).or_insert(call_span);
@@ -5539,17 +5541,111 @@ impl<'a> Checker<'a> {
     }
 
     /// Named arguments must name declared parameters exactly once (`E0102`).
-    fn check_named_args(&mut self, label: &str, params: &[Param], args: &[CallArg]) {
+    fn check_call_arity_and_names(
+        &mut self,
+        label: &str,
+        params: &[Param],
+        args: &[CallArg],
+        call_span: Span,
+    ) {
+        let named_ok = self.check_named_args(label, params, args);
+        let min_arity = params.iter().filter(|p| p.default.is_none()).count();
+        let max_arity = params.len();
+        let has_named = args.iter().any(|a| a.name.is_some());
+        if has_named {
+            if !named_ok {
+                return;
+            }
+            if args.len() > max_arity {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0102",
+                    "type",
+                    if min_arity == max_arity {
+                        format!(
+                            "{} expects {} argument(s), got {}",
+                            label,
+                            max_arity,
+                            args.len()
+                        )
+                    } else {
+                        format!(
+                            "{} expects {}..={} argument(s), got {}",
+                            label,
+                            min_arity,
+                            max_arity,
+                            args.len()
+                        )
+                    },
+                    call_span,
+                ));
+                return;
+            }
+            let mut provided = HashSet::new();
+            for (idx, arg) in args.iter().enumerate() {
+                if let Some(n) = &arg.name {
+                    provided.insert(n.as_str());
+                } else if let Some(p) = params.get(idx) {
+                    provided.insert(p.name.as_str());
+                }
+            }
+            let missing_req: Vec<&str> = params
+                .iter()
+                .filter(|p| p.default.is_none() && !provided.contains(p.name.as_str()))
+                .map(|p| p.name.as_str())
+                .collect();
+            if !missing_req.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0102",
+                        "type",
+                        format!(
+                            "{} is missing required argument(s): {}",
+                            label,
+                            missing_req.join(", ")
+                        ),
+                        call_span,
+                    )
+                    .with_hint(format!("Provide {}.", missing_req.join(", "))),
+                );
+            }
+        } else if args.len() < min_arity || args.len() > max_arity {
+            self.diagnostics.push(Diagnostic::error(
+                "E0102",
+                "type",
+                if min_arity == max_arity {
+                    format!(
+                        "{} expects {} argument(s), got {}",
+                        label,
+                        max_arity,
+                        args.len()
+                    )
+                } else {
+                    format!(
+                        "{} expects {}..={} argument(s), got {}",
+                        label,
+                        min_arity,
+                        max_arity,
+                        args.len()
+                    )
+                },
+                call_span,
+            ));
+        }
+    }
+
+    fn check_named_args(&mut self, label: &str, params: &[Param], args: &[CallArg]) -> bool {
         let pnames: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
         let mut filled: HashSet<String> = HashSet::new();
         let has_named = args.iter().any(|a| a.name.is_some());
         if !has_named {
-            return;
+            return true;
         }
+        let mut ok = true;
         for (idx, arg) in args.iter().enumerate() {
             let target = match &arg.name {
                 Some(n) => {
                     if !pnames.contains(n) {
+                        ok = false;
                         let nspan = arg.name_span.unwrap_or(arg.span);
                         let mut diag = Diagnostic::error(
                             "E0102",
@@ -5575,6 +5671,7 @@ impl<'a> Checker<'a> {
                 },
             };
             if !filled.insert(target.clone()) {
+                ok = false;
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0102",
@@ -5586,6 +5683,7 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        ok
     }
 
     /// Reports awaited calls in places that must stay synchronous:
@@ -5797,6 +5895,49 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// Validates the literal projection/model argument of `db.sql` (`E0119`) without
+    /// requiring a primary-key `id: String` field, so read-only analytics/aggregate DTOs work cleanly.
+    fn check_db_sql_model(&mut self, api: &str, args: &[CallArg]) -> Option<ModelDecl> {
+        let arg0 = args.first()?;
+        let ExprKind::Str(table) = &arg0.value.kind else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0119",
+                    "type",
+                    format!("'{}' requires a string literal model name as its first argument", api),
+                    arg0.value.span,
+                )
+                .with_hint("Write the model name inline, e.g. db.sql(\"Summary\", \"SELECT ...\"); projections are checked at compile time."),
+            );
+            return None;
+        };
+        if let Some(model) = self.models.get(table).cloned() {
+            return Some(model);
+        }
+        let candidates: Vec<String> = self.models.keys().cloned().collect();
+        let mut diag = Diagnostic::error(
+            "E0116",
+            "type",
+            format!("Unknown model '{}' passed to '{}'", table, api),
+            arg0.value.span,
+        );
+        if let Some(best) = closest_match(table, &candidates) {
+            diag = diag
+                .with_hint(format!("Did you mean '{}'?", best))
+                .with_fix(
+                    format!("Replace with '{}'", best),
+                    arg0.value.span,
+                    format!("\"{}\"", best),
+                );
+        } else {
+            diag = diag.with_hint(format!(
+                "Declare `model {table} {{ ... }}` for this projection."
+            ));
+        }
+        self.diagnostics.push(diag);
+        None
+    }
+
     /// Validates the literal table/model argument of `db.*` (`E0119`) and that the model is
     /// database-backed (`E0116`). Returns the model when it is known.
     fn check_db_table(&mut self, api: &str, args: &[CallArg]) -> Option<ModelDecl> {
@@ -5910,7 +6051,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                self.check_db_table(&api, args);
+                self.check_db_sql_model(&api, args);
                 if let ExprKind::Str(raw_sql) = &args[1].value.kind {
                     let first_kw = raw_sql
                         .split_whitespace()

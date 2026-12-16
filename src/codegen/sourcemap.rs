@@ -327,6 +327,7 @@ fn item_span(item: &Item) -> crate::span::Span {
         Item::Import(d) => d.span,
         Item::Model(d) => d.span,
         Item::Enum(d) => d.span,
+        Item::TypeAlias(d) => d.span,
         Item::Trait(d) => d.span,
         Item::TraitImpl(d) => d.span,
         Item::Service(d) => d.span,

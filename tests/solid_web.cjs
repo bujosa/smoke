@@ -33,7 +33,7 @@ test("generated web app supports keyboard rotation, pause, reduced motion and cl
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"onza-solid-"));
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
   const compiler=process.env.ORKALIO_BIN || path.resolve("target/release/orkalio");
-  execFileSync(compiler,["build","examples/orbita.oki","--target","web","--minify","--strict","--out",cwd]);
+  execFileSync(compiler,["build","examples/orbita.oz","--target","web","--minify","--strict","--out",cwd]);
   const read = file=>fs.readFileSync(path.join(cwd,"web",file),"utf8");
   const {window}=new JSDOM(read("index.html"),{runScripts:"outside-only",url:"http://localhost/",pretendToBeVisual:true});
   t.after(()=>window.close());

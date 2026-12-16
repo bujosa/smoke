@@ -1,4 +1,4 @@
-import "./conectores.oki"
+import "./conectores.oz"
 
 fn saludo(nombre: String) -> Result<String, String> uses [server.postgres, server.redis] {
   let filas = pg_rows("SELECT $1::text AS saludo", [nombre])?

@@ -27,7 +27,7 @@ function build(t, src, css = "") {
 }
 
 test("Orilla switches themes live and preserves nested motion overrides and state", async t => {
-  const win = build(t, fs.readFileSync("examples/aurora.oki", "utf8"));
+  const win = build(t, fs.readFileSync("examples/aurora.oz", "utf8"));
   const { document: doc } = win;
   const [toggle, pause] = doc.querySelectorAll("button");
   const check = (name, title, primary, bg, entrance, duration, playState) => {

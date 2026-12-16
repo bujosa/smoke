@@ -130,7 +130,11 @@ pub fn build_context_markdown_for(
             Item::Route(r) => routes.push(r),
             Item::Fn(f) => fns.push(f),
             Item::Test(_) => test_count += 1,
-            Item::Import(_) | Item::Const(_) | Item::Trait(_) | Item::TraitImpl(_) => {}
+            Item::Import(_)
+            | Item::Const(_)
+            | Item::TypeAlias(_)
+            | Item::Trait(_)
+            | Item::TraitImpl(_) => {}
         }
     }
 

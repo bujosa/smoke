@@ -14,6 +14,7 @@ pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.e
 "#;
 
 pub mod c_backend;
+pub(crate) mod c_generics;
 pub mod console;
 pub mod direct_native;
 pub mod edge;

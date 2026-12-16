@@ -288,6 +288,13 @@ const http = {
       store.req.setCookies.push(`${String(name)}=${encodeURIComponent(String(val ?? ""))}; Path=/; HttpOnly; SameSite=Lax`);
     }
   },
+  mock_header(name, val) {
+    __aeTestHttpHeaders.set(String(name || "").toLowerCase(), String(val ?? ""));
+  },
+  mock_clear() {
+    __aeTestHttpHeaders.clear();
+    __aeTestHttpCtx.clear();
+  },
   set_header(name, val) {
     __aeTestHttpHeaders.set(String(name || "").toLowerCase(), String(val ?? ""));
   },
@@ -1017,6 +1024,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
       schema[name] = {
         name,
         sqlName: def.table || name,
+        projection: Boolean(def.projection),
         timestamps: Boolean(def.timestamps),
         softDelete: Boolean(def.softDelete),
         validate: def.validate,
@@ -1031,6 +1039,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
       // A backfill may reference a new parent declared later in the source.
       const existingTables = [];
       for (const t of Object.values(schema)) {
+        if (t.projection) continue;
         const info = conn.prepare(`PRAGMA table_info(${q(t.sqlName)})`).all();
         if (info.length === 0) createTable(t);
         else existingTables.push([t, info]);
@@ -1079,6 +1088,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
     stmtCache.clear();
     seq = 0;
     for (const t of Object.values(schema)) {
+      if (t.projection) continue;
       const row = conn.prepare(`SELECT COALESCE(MAX(_seq), 0) AS m FROM ${q(t.sqlName)}`).get();
       seq = Math.max(seq, row ? Number(row.m) : 0);
     }
@@ -1204,7 +1214,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
   return {
     driver: "sqlite",
     ping() { prep("SELECT 1").get(); return true; },
-    stores() { return { default: { driver: "sqlite", path: dbPath, models: Object.keys(schema) } }; },
+    stores() { return { default: { driver: "sqlite", path: dbPath, models: Object.values(schema).filter((t) => !t.projection).map((t) => t.name) } }; },
     __queueStore(create = true) {
       if (jobStore) return jobStore;
       if (!create && !tableExists("onza:jobs")) return null;
@@ -1455,7 +1465,10 @@ function createSqliteDb(SqliteCtor, dbPath) {
       txDirty.length = 0;
       try { conn.exec("PRAGMA foreign_keys = OFF;"); } catch (_) {}
       try {
-        for (const t of Object.values(schema)) conn.exec(`DELETE FROM ${q(t.sqlName)}`);
+        for (const t of Object.values(schema)) {
+          if (t.projection) continue;
+          conn.exec(`DELETE FROM ${q(t.sqlName)}`);
+        }
       } finally {
         try { conn.exec("PRAGMA foreign_keys = ON;"); } catch (_) {}
       }
@@ -1891,10 +1904,16 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = String::from("const __aetherSchema = {\n");
     for item in &program.items {
         let Item::Model(m) = item else { continue };
-        if !model_has_db_id(m) {
+        if !m.type_params.is_empty() {
             continue;
         }
-        let validate = if m.fields.iter().any(|f| f.constraint.is_some()) {
+        let is_projection = !model_has_db_id(m);
+        let proj_meta = if is_projection {
+            "projection: true, "
+        } else {
+            ""
+        };
+        let validate = if !is_projection && m.fields.iter().any(|f| f.constraint.is_some()) {
             format!("validate: __ae_validate_{}, ", m.name)
         } else {
             String::new()
@@ -1918,7 +1937,7 @@ pub fn emit_db_schema_js(program: &Program, ctx: &EmitCtx) -> String {
             ""
         };
         out.push_str(&format!(
-            "  {}: {{ {validate}{table_meta}{db_meta}{ts_meta}{sd_meta}fields: [\n",
+            "  {}: {{ {proj_meta}{validate}{table_meta}{db_meta}{ts_meta}{sd_meta}fields: [\n",
             escape_str(&m.name)
         ));
         for f in &m.fields {
@@ -2273,7 +2292,12 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 } else if has_body_method {
                     let dec = decoder_expr(&p.ty, ctx);
                     let k = escape_str(&p.name);
-                    if p.ty.name == "Option" {
+                    if let Some(def) = &p.default {
+                        let def_js = emit_expr(def, ctx);
+                        arg_exprs.push(format!(
+                            "((() => {{ const __v = (parsedJson && typeof parsedJson === \"object\" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, {k})) ? parsedJson[{k}] : url.searchParams.get({k}); return __v == null ? ({def_js}) : {dec}(__v, {k}); }})())"
+                        ));
+                    } else if p.ty.name == "Option" {
                         arg_exprs.push(format!(
                             "((() => {{ const __v = (parsedJson && typeof parsedJson === \"object\" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, {k})) ? parsedJson[{k}] : url.searchParams.get({k}); return __v == null ? None : {dec}(__v, {k}); }})())"
                         ));
@@ -2284,7 +2308,36 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                     }
                 } else {
                     let k = escape_str(&p.name);
-                    if p.ty.name == "Option" {
+                    if let Some(def) = &p.default {
+                        let def_js = emit_expr(def, ctx);
+                        if p.ty.name == "Option" {
+                            let inner_name =
+                                p.ty.args
+                                    .first()
+                                    .map(|t| t.name.as_str())
+                                    .unwrap_or("String");
+                            if ctx.enums.contains_key(inner_name) {
+                                arg_exprs.push(format!(
+                                    "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? ({def_js}) : some(__ae_decode_{inner_name}(__q, {k})); }})())"
+                                ));
+                            } else {
+                                arg_exprs.push(format!(
+                                    "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? ({def_js}) : some(__ae_parseScalar(__q, {}, {k})); }})())",
+                                    escape_str(inner_name)
+                                ));
+                            }
+                        } else if ctx.enums.contains_key(&p.ty.name) {
+                            arg_exprs.push(format!(
+                                "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? ({def_js}) : __ae_decode_{}(__q, {k}); }})())",
+                                p.ty.name
+                            ));
+                        } else {
+                            arg_exprs.push(format!(
+                                "((() => {{ const __q = url.searchParams.get({k}); return __q === null ? ({def_js}) : __ae_parseScalar(__q, {}, {k}); }})())",
+                                escape_str(&p.ty.name)
+                            ));
+                        }
+                    } else if p.ty.name == "Option" {
                         let inner_name =
                             p.ty.args
                                 .first()

@@ -127,7 +127,11 @@ fn every_path_literal_in_the_examples_is_valid() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 sources(&path, found);
-            } else if path.extension().is_some_and(|e| e == "oki") {
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "oz" | "oki" | "ae"))
+            {
                 found.push(path);
             }
         }

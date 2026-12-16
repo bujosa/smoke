@@ -236,6 +236,7 @@ fn item_name(item: &Item) -> Option<&str> {
     match item {
         Item::Model(m) => Some(&m.name),
         Item::Enum(e) => Some(&e.name),
+        Item::TypeAlias(ta) => Some(&ta.name),
         Item::Trait(t) => Some(&t.name),
         Item::TraitImpl(_) => None,
         Item::Service(s) => Some(&s.name),
@@ -252,6 +253,7 @@ fn item_span(item: &Item) -> Span {
         Item::Import(i) => i.span,
         Item::Model(m) => m.span,
         Item::Enum(e) => e.span,
+        Item::TypeAlias(ta) => ta.span,
         Item::Trait(t) => t.span,
         Item::TraitImpl(ti) => ti.span,
         Item::Service(s) => s.span,
@@ -345,11 +347,20 @@ impl<'a> Rewriter<'a> {
                 }
             }
             Item::Enum(e) => {
+                for p in &e.type_params {
+                    self.binding(&p.name, p.span);
+                }
                 for v in &mut e.variants {
                     if let Some(p) = &mut v.payload {
                         self.ty(p);
                     }
                 }
+            }
+            Item::TypeAlias(ta) => {
+                for p in &ta.type_params {
+                    self.binding(&p.name, p.span);
+                }
+                self.ty(&mut ta.target);
             }
             Item::Trait(tr) => {
                 for m in &mut tr.methods {
@@ -453,6 +464,9 @@ impl<'a> Rewriter<'a> {
         for p in &mut f.params {
             self.binding(&p.name, p.name_span);
             self.ty(&mut p.ty);
+            if let Some(d) = &mut p.default {
+                self.expr(d);
+            }
         }
         if let Some(r) = &mut f.return_type {
             self.ty(r);

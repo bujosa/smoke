@@ -89,6 +89,7 @@ pub enum Item {
     Import(ImportDecl),
     Model(ModelDecl),
     Enum(EnumDecl),
+    TypeAlias(TypeAliasDecl),
     Trait(TraitDecl),
     TraitImpl(TraitImplDecl),
     Service(ServiceDecl),
@@ -98,6 +99,15 @@ pub enum Item {
     Test(TestDecl),
     /// A top-level `let` with a fixed value, visible in every function and file.
     Const(ConstDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeAliasDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<TypeParam>,
+    pub target: TypeExpr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +190,7 @@ pub struct ExternSource {
 
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
+    pub type_params: Vec<TypeParam>,
     pub name: String,
     pub name_span: Span,
     pub variants: Vec<EnumVariant>,
@@ -278,6 +289,8 @@ pub struct ModelField {
 pub struct ServiceDecl {
     pub name: String,
     pub name_span: Span,
+    /// Optional route prefix attached via `@prefix "/api/..."` on this service.
+    pub prefix: Option<(String, Span)>,
     /// Optional reusable middlewares attached via `@use(fn_a, fn_b)` on this service.
     pub middlewares: Vec<(String, Span)>,
     pub methods: Vec<FnDecl>,
@@ -463,6 +476,7 @@ pub struct Param {
     pub name: String,
     pub name_span: Span,
     pub ty: TypeExpr,
+    pub default: Option<Expr>,
     pub span: Span,
 }
 

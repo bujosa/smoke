@@ -11,7 +11,7 @@ import { compilerPath, root } from "../scripts/local-compiler.mjs";
 test("concurrent batches preserve order, validate inputs and isolate cancellation", async t => {
   const cwd = mkdtempSync(join(tmpdir(), "orkalio-batches-"));
   t.after(() => rmSync(cwd, {recursive:true, force:true}));
-  execFileSync(compilerPath(), ["build", join(root, "examples/lotes.oki"),
+  execFileSync(compilerPath(), ["build", join(root, "examples/lotes.oz"),
     "--target", "server", "--strict", "--minify", "--out", cwd]);
   await withLocalServer(cwd, async request => {
     const path = "/api/lotes";

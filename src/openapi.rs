@@ -114,7 +114,10 @@ pub fn build_openapi_value(program: &Program) -> Json {
                         params_json.push(Json::obj(vec![
                             ("name", Json::s(&p.name)),
                             ("in", Json::s("query")),
-                            ("required", Json::Bool(p.ty.name != "Option")),
+                            (
+                                "required",
+                                Json::Bool(p.ty.name != "Option" && p.default.is_none()),
+                            ),
                             ("schema", type_to_schema(&p.ty, &known_schemas)),
                         ]));
                     }
@@ -177,7 +180,7 @@ pub fn build_openapi_value(program: &Program) -> Json {
                         let mut breq = Vec::new();
                         for p in &non_path {
                             bprops.push((p.name.clone(), type_to_schema(&p.ty, &known_schemas)));
-                            if p.ty.name != "Option" {
+                            if p.ty.name != "Option" && p.default.is_none() {
                                 breq.push(Json::s(&p.name));
                             }
                         }

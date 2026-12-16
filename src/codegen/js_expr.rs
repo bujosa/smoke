@@ -1199,6 +1199,7 @@ pub fn program_uses_ident(program: &Program, target: &str) -> bool {
         Item::Const(c) => expr_uses_ident(&c.value, target),
         Item::Test(_)
         | Item::Enum(_)
+        | Item::TypeAlias(_)
         | Item::Trait(_)
         | Item::TraitImpl(_)
         | Item::Route(_)
@@ -1252,6 +1253,7 @@ pub fn program_uses_ident_in_exprs(
         Item::Service(_)
         | Item::Test(_)
         | Item::Enum(_)
+        | Item::TypeAlias(_)
         | Item::Trait(_)
         | Item::TraitImpl(_)
         | Item::Route(_)
@@ -1903,6 +1905,11 @@ pub fn emit_enums_js_opt(program: &Program, include_decoders: bool) -> String {
                 entries.join(",\n")
             ));
             if include_decoders {
+                let params = if e.type_params.is_empty() {
+                    ""
+                } else {
+                    ", __types = []"
+                };
                 let payload_decs: Vec<String> = e
                     .variants
                     .iter()
@@ -1911,15 +1918,18 @@ pub fn emit_enums_js_opt(program: &Program, include_decoders: bool) -> String {
                             format!(
                                 "{}: {}",
                                 v.name,
-                                decoder_expr_with(ty, &|n| names.models.contains(n), &|n| names
-                                    .enums
-                                    .contains(n))
+                                scoped_decoder(
+                                    ty,
+                                    &|n| names.models.contains(n),
+                                    &|n| names.enums.contains(n),
+                                    &e.type_params
+                                )
                             )
                         })
                     })
                     .collect();
                 out.push_str(&format!(
-                    "function __ae_decode_{}(v, p = {}) {{\n  return __ae_dec_enum(v, p, {}, [{}], {{ {} }});\n}}\n\n",
+                    "function __ae_decode_{}(v, p = {}{params}) {{\n  return __ae_dec_enum(v, p, {}, [{}], {{ {} }});\n}}\n\n",
                     e.name,
                     escape_str(&e.name),
                     escape_str(&e.name),
@@ -1999,7 +2009,7 @@ fn scoped_decoder(
             "((v, p) => __ae_dec_map(v, p, {}))",
             arg(ty.args.len().saturating_sub(1))
         ),
-        name if is_model(name) && !ty.args.is_empty() => format!(
+        name if (is_model(name) || is_enum(name)) && !ty.args.is_empty() => format!(
             "((v,p)=>__ae_decode_{name}(v,p,[{}]))",
             (0..ty.args.len()).map(arg).collect::<Vec<_>>().join(", ")
         ),
@@ -2751,7 +2761,14 @@ pub fn emit_fn_body(f: &FnDecl, ctx: &EmitCtx, indent: &str, owner: Option<&str>
 
 pub fn emit_fn_js(f: &FnDecl, ctx: &EmitCtx, is_async: bool) -> String {
     let mut out = String::new();
-    let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| match &p.default {
+            Some(def) => format!("{} = {}", p.name, emit_expr(def, ctx)),
+            None => p.name.clone(),
+        })
+        .collect();
     let kw = if is_async {
         "async function"
     } else {
@@ -3599,13 +3616,79 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         "to_string" if args.is_empty() => {
                             return format!("__ae_to_string({})", obj_js);
                         }
-                        "replace" if args.len() == 2 => {
+                        "replace" | "replace_all" if args.len() == 2 => {
                             return format!(
                                 "String({}).replaceAll({}, {})",
                                 obj_js,
                                 emit_expr(&args[0].value, ctx),
                                 emit_expr(&args[1].value, ctx)
                             );
+                        }
+                        "pad_start" if args.len() == 1 || args.len() == 2 => {
+                            let fill = args
+                                .get(1)
+                                .map(|a| format!(", {}", emit_expr(&a.value, ctx)))
+                                .unwrap_or_default();
+                            return format!(
+                                "String({}).padStart({}{})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx),
+                                fill
+                            );
+                        }
+                        "pad_end" if args.len() == 1 || args.len() == 2 => {
+                            let fill = args
+                                .get(1)
+                                .map(|a| format!(", {}", emit_expr(&a.value, ctx)))
+                                .unwrap_or_default();
+                            return format!(
+                                "String({}).padEnd({}{})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx),
+                                fill
+                            );
+                        }
+                        "index_of" if args.len() == 1 => {
+                            return format!(
+                                "({}).indexOf({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "char_at" if args.len() == 1 => {
+                            return format!(
+                                "String({}).charAt({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "find_index" if args.len() == 1 => {
+                            return format!(
+                                "({}).findIndex({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "for_each" if args.len() == 1 => {
+                            return format!(
+                                "({}).forEach({})",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "appended" if args.len() == 1 => {
+                            return format!(
+                                "[...({}), {}]",
+                                obj_js,
+                                emit_expr(&args[0].value, ctx)
+                            );
+                        }
+                        "to_fixed" if args.len() <= 1 => {
+                            let digits = args
+                                .first()
+                                .map(|a| emit_expr(&a.value, ctx))
+                                .unwrap_or_default();
+                            return format!("Number({}).toFixed({})", obj_js, digits);
                         }
                         "any" if args.len() == 1 => {
                             return format!(

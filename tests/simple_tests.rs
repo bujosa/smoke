@@ -6,7 +6,7 @@ use aether::{
     scaffold::{localized_example, ProjectTemplate},
 };
 
-const TASKS: &str = include_str!("../examples/tareas.oki");
+const TASKS: &str = include_str!("../examples/tareas.oz");
 
 #[test]
 fn spanish_starter_compiles_the_original_example_and_keeps_its_source() {

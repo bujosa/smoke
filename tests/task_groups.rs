@@ -52,11 +52,11 @@ impl Drop for Workspace {
 fn strict_examples_build_and_execute_after_minification() {
     let w = Workspace::new();
     for (source, target) in [
-        (include_str!("../examples/canales.oki"), "console"),
-        (include_str!("../examples/guion.oki"), "console"),
-        (include_str!("../examples/rutinas.oki"), "console"),
-        (include_str!("../examples/lotes.oki"), "server"),
-        (include_str!("../examples/paralelo.oki"), "console"),
+        (include_str!("../examples/canales.oz"), "console"),
+        (include_str!("../examples/guion.oz"), "console"),
+        (include_str!("../examples/rutinas.oz"), "console"),
+        (include_str!("../examples/lotes.oz"), "server"),
+        (include_str!("../examples/paralelo.oz"), "console"),
     ] {
         w.source(source);
         w.run(&["verify", "--target", target, "--strict", "--minify"]);

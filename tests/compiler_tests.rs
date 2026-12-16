@@ -6,8 +6,8 @@ use aether::{analyze, analyze_file};
 
 #[test]
 fn tasks_example_passes_all_checks_and_tests() {
-    let src = include_str!("../examples/tasks.ae");
-    let res = analyze("examples/tasks.ae", src);
+    let src = include_str!("../examples/tasks.oz");
+    let res = analyze("examples/tasks.oz", src);
     assert!(
         !res.has_errors(),
         "Expected no errors, got: {:?}",
@@ -26,8 +26,8 @@ fn tasks_example_passes_all_checks_and_tests() {
 
 #[test]
 fn broken_boundary_emits_structured_ai_diagnostics_and_fixes() {
-    let src = include_str!("../examples/broken_boundary.ae");
-    let res = analyze("examples/broken_boundary.ae", src);
+    let src = include_str!("../examples/broken_boundary.oz");
+    let res = analyze("examples/broken_boundary.oz", src);
     assert!(res.has_errors());
 
     let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
@@ -61,8 +61,8 @@ fn broken_boundary_emits_structured_ai_diagnostics_and_fixes() {
 
 #[test]
 fn builds_all_three_targets_cleanly() {
-    let src = include_str!("../examples/tasks.ae");
-    let res = analyze("examples/tasks.ae", src);
+    let src = include_str!("../examples/tasks.oz");
+    let res = analyze("examples/tasks.oz", src);
     assert!(!res.has_errors());
 
     let out = std::env::temp_dir().join(format!("aether_build_test_{}", std::process::id()));
@@ -769,7 +769,7 @@ fn bad_filter(items: List<Product>) -> List<Product> {
 
 #[test]
 fn typeck_is_silent_on_showcases() {
-    for path in ["examples/tasks.ae", "apps/todo.ae", "apps/shop.ae"] {
+    for path in ["examples/tasks.oz", "apps/todo.ae", "apps/shop.ae"] {
         let res = analyze_file(path).unwrap_or_else(|e| panic!("Failed to load {}: {}", path, e));
         assert!(
             res.diagnostics.is_empty(),

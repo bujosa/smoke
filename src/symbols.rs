@@ -208,6 +208,34 @@ impl SymbolIndex {
                         );
                     }
                 }
+                Item::TypeAlias(ta) => {
+                    let tparams = if ta.type_params.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "<{}>",
+                            ta.type_params
+                                .iter()
+                                .map(|p| p.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    idx.top_level.insert(
+                        ta.name.clone(),
+                        SymbolInfo {
+                            name: ta.name.clone(),
+                            kind: "type",
+                            hover_md: format!(
+                                "```onza\ntype {}{} = {}\n```",
+                                ta.name,
+                                tparams,
+                                ta.target.display()
+                            ),
+                            location: loc_for(files, ta.name_span),
+                        },
+                    );
+                }
                 Item::TraitImpl(_) => {}
                 Item::Service(s) => {
                     let endpoints: Vec<String> = s
@@ -485,6 +513,8 @@ impl SymbolIndex {
                     ("patch", "method", "db.patch(\"Model\", id, field: val, ...) -> Option<Model>"),
                     ("delete", "method", "db.delete(\"Model\", id) -> Bool"),
                     ("delete_where", "method", "db.delete_where(\"Model\", field: val, ...) -> Int"),
+                    ("sql", "method", "db.sql(\"Model\", sql: String, params?: List) -> List<Model>"),
+                    ("exec", "method", "db.exec(sql: String, params?: List) -> Int"),
                     ("transaction", "method", "db.transaction(() => { ... }) -> Result<T, E>"),
                     ("reset", "method", "db.reset() (test-only)"),
                 ],
@@ -530,11 +560,18 @@ impl SymbolIndex {
                 ],
                 "http" => &[
                     ("header", "method", "http.header(name: String) -> Option<String>"),
+                    ("cookie", "method", "http.cookie(name: String) -> Option<String>"),
                     ("method", "method", "http.method() -> String"),
                     ("path", "method", "http.path() -> String"),
                     ("ip", "method", "http.ip() -> String"),
-                    ("set_header", "method", "http.set_header(name: String, val: String) (test-only)"),
-                    ("clear", "method", "http.clear() (test-only)"),
+                    ("ctx", "method", "http.ctx(key: String) -> Option<String>"),
+                    ("set_ctx", "method", "http.set_ctx(key: String, val: String)"),
+                    ("set_response_header", "method", "http.set_response_header(name: String, val: String)"),
+                    ("set_cookie", "method", "http.set_cookie(name: String, val: String)"),
+                    ("mock_header", "method", "http.mock_header(name: String, val: String) (test-only)"),
+                    ("mock_clear", "method", "http.mock_clear() (test-only)"),
+                    ("set_header", "method", "http.set_header(name: String, val: String) (test-only alias for mock_header)"),
+                    ("clear", "method", "http.clear() (test-only alias for mock_clear)"),
                 ],
                 "rand" => &[
                     ("int", "method", "rand.int(min: Int, max: Int) -> Int"),

@@ -3,8 +3,9 @@ pub mod bench;
 pub mod brand;
 pub mod checker;
 pub mod codegen;
-mod constants;
+pub mod constants;
 pub mod context;
+pub mod defaults;
 pub mod deploy;
 pub mod dev;
 pub mod diagnostic;
@@ -35,6 +36,7 @@ pub mod symbols;
 mod tasks;
 pub mod theme;
 pub mod traits;
+pub mod type_alias;
 pub mod typeck;
 
 use std::collections::HashMap;
@@ -64,6 +66,7 @@ pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOut
     let files = FileMap::single(file.clone());
     let (mut program, mut diagnostics) = parser::parse(&file.source);
     diagnostics.extend(resolve::resolve(&mut program));
+    diagnostics.extend(type_alias::expand(&mut program));
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     check_program(&mut program, &file, &mut diagnostics);
     CompileOutput {
@@ -109,6 +112,7 @@ fn check_program(program: &mut Program, file: &SourceFile, diagnostics: &mut Vec
         diagnostics.extend(checked);
         diagnostics.extend(types);
     }
+    defaults::fill_call_sites(program);
     // One mistake, one message: a finding that two passes make is reported once.
     let mut seen = std::collections::HashSet::new();
     diagnostics.retain(|d| seen.insert((d.code.clone(), d.span, d.message.clone())));
@@ -145,6 +149,7 @@ fn analyze_project(
 ) -> Result<CompileOutput, String> {
     let (mut program, files, mut diagnostics) = loader::load_project_with_overlay(path, overlay)?;
     diagnostics.extend(resolve::resolve(&mut program));
+    diagnostics.extend(type_alias::expand(&mut program));
     // After name resolution, so that 'config.LIMIT' already reads the constant 'LIMIT'.
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     let primary = files.primary().clone();

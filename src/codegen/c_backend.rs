@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, db.sql/db.exec, @worker/@every/@cron/queue.*, WebSockets (on_channel/realtime.*), net.get/net.post, ai.*, file uploads, and full-stack Web+API apps with Int, Float, Bool, String, List, Option, Result, model, enum, trait, impl, match, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
+const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, db.sql/db.exec, @worker/@every/@cron/queue.*, WebSockets (on_channel/realtime.*), net.get/net.post, ai.*, file uploads, and full-stack Web+API apps with Int, Float, Bool, String, List (including nested List<List<T>>), Map<V>, Option, Result<T, E>, generic model<T>, generic enum<T>, type aliases, trait, impl, match, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CTy {
@@ -40,13 +40,47 @@ enum CTy {
     ListStr,
     ListModel(String),
     ListEnum(String),
+    ListAny(Box<CTy>),
+    Map(Box<CTy>),
     Model(String),
     Enum(String),
     Option(Box<CTy>),
-    Result(Box<CTy>),
+    Result(Box<CTy>, Box<CTy>),
 }
 
 impl CTy {
+    fn result_str(ok: Self) -> Self {
+        Self::Result(Box::new(ok), Box::new(Self::Str))
+    }
+
+    fn list_of(elem: Self) -> Self {
+        match elem {
+            Self::Int => Self::ListInt,
+            Self::Float => Self::ListFloat,
+            Self::Str => Self::ListStr,
+            Self::Model(m) => Self::ListModel(m),
+            Self::Enum(e) => Self::ListEnum(e),
+            other => Self::ListAny(Box::new(other)),
+        }
+    }
+
+    fn is_predeclared_inner(&self) -> bool {
+        matches!(
+            self,
+            Self::Int
+                | Self::Float
+                | Self::Bool
+                | Self::Str
+                | Self::ListInt
+                | Self::ListFloat
+                | Self::ListStr
+                | Self::Model(_)
+                | Self::Enum(_)
+                | Self::ListModel(_)
+                | Self::ListEnum(_)
+        )
+    }
+
     fn element(&self) -> Result<Self, &'static str> {
         match self {
             Self::ListInt => Ok(Self::Int),
@@ -54,6 +88,7 @@ impl CTy {
             Self::ListStr => Ok(Self::Str),
             Self::ListEnum(n) => Ok(Self::Enum(n.clone())),
             Self::ListModel(n) => Ok(Self::Model(n.clone())),
+            Self::ListAny(inner) => Ok(*inner.clone()),
             _ => Err(C_LIMIT),
         }
     }
@@ -69,9 +104,19 @@ impl CTy {
             CTy::ListStr => Ok("ListStr".into()),
             CTy::ListEnum(n) => Ok(format!("ListE_{n}")),
             CTy::ListModel(m) => Ok(format!("ListM_{m}")),
+            CTy::ListAny(inner) => Ok(format!("List_{}", inner.tag_suffix()?)),
+            CTy::Map(val) => Ok(format!("Map_{}", val.tag_suffix()?)),
             CTy::Model(m) => Ok(format!("M_{m}")),
             CTy::Enum(m) => Ok(format!("E_{m}")),
-            _ => Err(C_LIMIT),
+            CTy::Option(inner) => Ok(format!("Opt_{}", inner.tag_suffix()?)),
+            CTy::Result(ok, err) => {
+                if **err == CTy::Str {
+                    Ok(format!("Res_{}", ok.tag_suffix()?))
+                } else {
+                    Ok(format!("Res_{}__E_{}", ok.tag_suffix()?, err.tag_suffix()?))
+                }
+            }
+            CTy::Void => Err(C_LIMIT),
         }
     }
 
@@ -87,11 +132,263 @@ impl CTy {
             CTy::ListStr => "AeListStr".into(),
             CTy::ListEnum(n) => format!("AeListE_{n}"),
             CTy::ListModel(m) => format!("AeListM_{m}"),
+            CTy::ListAny(inner) => format!("AeList_{}", inner.tag_suffix().unwrap_or_default()),
+            CTy::Map(val) => format!("AeMap_{}", val.tag_suffix().unwrap_or_default()),
             CTy::Model(n) => format!("M_{n}"),
             CTy::Enum(n) => format!("E_{n}"),
             CTy::Option(inner) => format!("AeOpt_{}", inner.tag_suffix().unwrap_or_default()),
-            CTy::Result(inner) => format!("AeRes_{}", inner.tag_suffix().unwrap_or_default()),
+            CTy::Result(ok, err) => {
+                if **err == CTy::Str {
+                    format!("AeRes_{}", ok.tag_suffix().unwrap_or_default())
+                } else {
+                    format!(
+                        "AeRes_{}__E_{}",
+                        ok.tag_suffix().unwrap_or_default(),
+                        err.tag_suffix().unwrap_or_default()
+                    )
+                }
+            }
         }
+    }
+}
+
+#[derive(Default)]
+struct CTypeRegistry {
+    seen: HashSet<String>,
+    typedefs: String,
+    helpers: String,
+}
+
+impl CTypeRegistry {
+    fn register(&mut self, ty: &CTy) {
+        match ty {
+            CTy::Int
+            | CTy::Float
+            | CTy::Bool
+            | CTy::Str
+            | CTy::Void
+            | CTy::ListInt
+            | CTy::ListFloat
+            | CTy::ListStr
+            | CTy::ListModel(_)
+            | CTy::ListEnum(_)
+            | CTy::Model(_)
+            | CTy::Enum(_) => {}
+            CTy::ListAny(inner) => {
+                self.register(inner);
+                let Ok(sfx) = inner.tag_suffix() else { return };
+                let key = format!("AeList_{sfx}");
+                if !self.seen.insert(key.clone()) {
+                    return;
+                }
+                let ict = inner.c_type();
+                self.typedefs.push_str(&format!(
+                    "typedef struct {{ {ict} *data; size_t len; size_t cap; }} {key};\n\
+                     static void ae_json_list_{sfx}(AeStrBuf *, {key});\n\
+                     static bool ae_parse_list_{sfx}(AeArena *, const char *, {key} *);\n"
+                ));
+                let write_el = emit_c_json_write("b", "xs.data[i]", inner);
+                let dec_el = emit_c_decode_into("&item", "el", inner, "return false;");
+                self.helpers.push_str(&format!(
+                    "static void ae_json_list_{sfx}(AeStrBuf *b, {key} xs) {{\n\
+                     \x20 ae_sb_putc(b, '[');\n\
+                     \x20 for (size_t i = 0; i < xs.len; ++i) {{ if (i) ae_sb_putc(b, ',');\n{write_el}  }}\n\
+                     \x20 ae_sb_putc(b, ']');\n\
+                     }}\n\
+                     static bool ae_parse_list_{sfx}(AeArena *a, const char *json, {key} *out) {{\n\
+                     \x20 *out = ({key}){{0}};\n\
+                     \x20 if (!json || *ae_json_ws(json) != '[') return false;\n\
+                     \x20 for (;;) {{\n\
+                     \x20   bool found = false;\n\
+                     \x20   const char *el = ae_json_array_elem(a, json, out->len, &found);\n\
+                     \x20   if (!found) return true;\n\
+                     \x20   {ict} item; memset(&item, 0, sizeof(item));\n\
+                     \x20   {dec_el}\n\
+                     \x20   AE_PUSH(a, *out, item);\n\
+                     \x20 }}\n\
+                     }}\n"
+                ));
+            }
+            CTy::Map(val) => {
+                let opt_v = CTy::Option(val.clone());
+                let list_v = CTy::list_of(*val.clone());
+                self.register(val);
+                self.register(&opt_v);
+                self.register(&list_v);
+                let Ok(sfx) = val.tag_suffix() else { return };
+                let key = format!("AeMap_{sfx}");
+                if !self.seen.insert(key.clone()) {
+                    return;
+                }
+                let vct = val.c_type();
+                let oct = opt_v.c_type();
+                let lct = list_v.c_type();
+                let zero_ret = if **val == CTy::Str {
+                    "return \"\";".to_string()
+                } else {
+                    format!("{vct} z; memset(&z, 0, sizeof(z)); return z;")
+                };
+                self.typedefs.push_str(&format!(
+                    "typedef struct {{ const char *key; {vct} val; }} AeMapEntry_{sfx};\n\
+                     typedef struct {{ AeMapEntry_{sfx} *data; size_t len; size_t cap; }} {key};\n\
+                     static void ae_json_map_{sfx}(AeStrBuf *, {key});\n\
+                     static bool ae_parse_map_{sfx}(AeArena *, const char *, {key} *);\n"
+                ));
+                let write_v = emit_c_json_write("b", "m.data[i].val", val);
+                let dec_v = emit_c_decode_into("&val", "raw", val, "return false;");
+                self.helpers.push_str(&format!(
+                    "static inline void ae_map_{sfx}_set(AeArena *a, {key} *m, const char *k, {vct} v) {{\n\
+                     \x20 if (!k) k = \"\";\n\
+                     \x20 for (size_t i = 0; i < m->len; ++i) {{\n\
+                     \x20   if (strcmp(m->data[i].key, k) == 0) {{ m->data[i].val = v; return; }}\n\
+                     \x20 }}\n\
+                     \x20 AeMapEntry_{sfx} e; e.key = ae_arena_strdup(a, k); e.val = v;\n\
+                     \x20 AE_PUSH(a, *m, e);\n\
+                     }}\n\
+                     static inline {oct} ae_map_{sfx}_get({key} m, const char *k) {{\n\
+                     \x20 {oct} r; memset(&r, 0, sizeof(r));\n\
+                     \x20 if (!k) return r;\n\
+                     \x20 for (size_t i = 0; i < m.len; ++i) {{\n\
+                     \x20   if (strcmp(m.data[i].key, k) == 0) {{ r.some = true; r.val = m.data[i].val; return r; }}\n\
+                     \x20 }}\n\
+                     \x20 return r;\n\
+                     }}\n\
+                     static inline {vct} ae_map_{sfx}_at({key} m, const char *k) {{\n\
+                     \x20 if (k) for (size_t i = 0; i < m.len; ++i) {{\n\
+                     \x20   if (strcmp(m.data[i].key, k) == 0) return m.data[i].val;\n\
+                     \x20 }}\n\
+                     \x20 {zero_ret}\n\
+                     }}\n\
+                     static inline bool ae_map_{sfx}_has({key} m, const char *k) {{\n\
+                     \x20 if (!k) return false;\n\
+                     \x20 for (size_t i = 0; i < m.len; ++i) if (strcmp(m.data[i].key, k) == 0) return true;\n\
+                     \x20 return false;\n\
+                     }}\n\
+                     static inline bool ae_map_{sfx}_remove({key} *m, const char *k) {{\n\
+                     \x20 if (!k) return false;\n\
+                     \x20 for (size_t i = 0; i < m->len; ++i) {{\n\
+                     \x20   if (strcmp(m->data[i].key, k) == 0) {{\n\
+                     \x20     for (size_t j = i + 1; j < m->len; ++j) m->data[j - 1] = m->data[j];\n\
+                     \x20     m->len--;\n\
+                     \x20     return true;\n\
+                     \x20   }}\n\
+                     \x20 }}\n\
+                     \x20 return false;\n\
+                     }}\n\
+                     static inline AeListStr ae_map_{sfx}_keys(AeArena *a, {key} m) {{\n\
+                     \x20 AeListStr out = {{0}};\n\
+                     \x20 for (size_t i = 0; i < m.len; ++i) AE_PUSH(a, out, m.data[i].key);\n\
+                     \x20 return out;\n\
+                     }}\n\
+                     static inline {lct} ae_map_{sfx}_values(AeArena *a, {key} m) {{\n\
+                     \x20 {lct} out = {{0}};\n\
+                     \x20 for (size_t i = 0; i < m.len; ++i) AE_PUSH(a, out, m.data[i].val);\n\
+                     \x20 return out;\n\
+                     }}\n\
+                     static void ae_json_map_{sfx}(AeStrBuf *b, {key} m) {{\n\
+                     \x20 ae_sb_putc(b, '{{');\n\
+                     \x20 for (size_t i = 0; i < m.len; ++i) {{\n\
+                     \x20   if (i) ae_sb_putc(b, ',');\n\
+                     \x20   ae_sb_json_str(b, m.data[i].key);\n\
+                     \x20   ae_sb_putc(b, ':');\n\
+                     {write_v}  }}\n\
+                     \x20 ae_sb_putc(b, '}}');\n\
+                     }}\n\
+                     static bool ae_parse_map_{sfx}(AeArena *a, const char *json, {key} *out) {{\n\
+                     \x20 *out = ({key}){{0}};\n\
+                     \x20 if (!json || *ae_json_ws(json) != '{{') return false;\n\
+                     \x20 for (size_t idx = 0; ; ++idx) {{\n\
+                     \x20   const char *k = NULL, *raw = NULL;\n\
+                     \x20   if (!ae_json_obj_entry(a, json, idx, &k, &raw)) return true;\n\
+                     \x20   {vct} val; memset(&val, 0, sizeof(val));\n\
+                     \x20   {dec_v}\n\
+                     \x20   ae_map_{sfx}_set(a, out, k, val);\n\
+                     \x20 }}\n\
+                     }}\n"
+                ));
+            }
+            CTy::Option(inner) => {
+                self.register(inner);
+                if inner.is_predeclared_inner() {
+                    return;
+                }
+                let ct = ty.c_type();
+                if !self.seen.insert(ct.clone()) {
+                    return;
+                }
+                self.typedefs.push_str(&format!(
+                    "typedef struct {{ bool some; {} val; }} {ct};\n",
+                    inner.c_type()
+                ));
+            }
+            CTy::Result(ok, err) => {
+                self.register(ok);
+                self.register(err);
+                if **err == CTy::Str && ok.is_predeclared_inner() {
+                    return;
+                }
+                let ct = ty.c_type();
+                if !self.seen.insert(ct.clone()) {
+                    return;
+                }
+                self.typedefs.push_str(&format!(
+                    "typedef struct {{ bool ok; {} val; {} err; }} {ct};\n",
+                    ok.c_type(),
+                    err.c_type()
+                ));
+            }
+        }
+    }
+
+    fn take_typedefs(&mut self) -> String {
+        std::mem::take(&mut self.typedefs)
+    }
+}
+
+fn emit_c_decode_into(ptr_expr: &str, raw_expr: &str, ty: &CTy, fail: &str) -> String {
+    match ty {
+        CTy::Str => format!("*({ptr_expr}) = ({raw_expr}) ? ({raw_expr}) : \"\";"),
+        CTy::Bool => format!(
+            "*({ptr_expr}) = ({raw_expr}) && (!strcmp({raw_expr}, \"true\") || !strcmp({raw_expr}, \"1\"));"
+        ),
+        CTy::Int => format!("*({ptr_expr}) = ({raw_expr}) ? strtoll({raw_expr}, NULL, 10) : 0;"),
+        CTy::Float => format!("*({ptr_expr}) = ({raw_expr}) ? strtod({raw_expr}, NULL) : 0.0;"),
+        CTy::Model(m) => {
+            format!("if (!({raw_expr}) || !ae_parse_M_{m}(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::Enum(n) => format!(
+            "{{ AeOpt_E_{n} __ev = ae_parse_E_{n}(a, {raw_expr}); if (!__ev.some) {{ {fail} }} *({ptr_expr}) = __ev.val; }}"
+        ),
+        CTy::ListInt => {
+            format!("if (!({raw_expr}) || !ae_parse_list_i64(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::ListFloat => {
+            format!("if (!({raw_expr}) || !ae_parse_list_f64(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::ListStr => {
+            format!("if (!({raw_expr}) || !ae_parse_list_str(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::ListModel(m) => {
+            format!("if (!({raw_expr}) || !ae_parse_list_M_{m}(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::ListEnum(n) => {
+            format!("if (!({raw_expr}) || !ae_parse_list_E_{n}(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::ListAny(inner) => {
+            let sfx = inner.tag_suffix().unwrap_or_default();
+            format!("if (!({raw_expr}) || !ae_parse_list_{sfx}(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::Map(val) => {
+            let sfx = val.tag_suffix().unwrap_or_default();
+            format!("if (!({raw_expr}) || !ae_parse_map_{sfx}(a, {raw_expr}, {ptr_expr})) {{ {fail} }}")
+        }
+        CTy::Option(inner) => {
+            let sub = emit_c_decode_into(&format!("&({ptr_expr})->val"), "__oraw", inner, fail);
+            format!(
+                "{{ const char *__oraw = ae_option_raw(a, {raw_expr}); if (__oraw) {{ {sub} ({ptr_expr})->some = true; }} else {{ ({ptr_expr})->some = false; }} }}"
+            )
+        }
+        _ => format!("(void)({raw_expr}); (void)({ptr_expr});"),
     }
 }
 
@@ -99,6 +396,8 @@ impl CTy {
 struct CTypes<'a> {
     records: HashMap<&'a str, &'a ModelDecl>,
     enums: HashMap<&'a str, &'a crate::ast::EnumDecl>,
+    gen_models: HashMap<String, ModelDecl>,
+    gen_enums: HashMap<String, crate::ast::EnumDecl>,
 }
 
 fn has_payload(e: &crate::ast::EnumDecl) -> bool {
@@ -121,14 +420,16 @@ fn map_c_ty(t: &TypeExpr, models: &CTypes<'_>) -> Result<CTy, &'static str> {
         "Bool" => Ok(CTy::Bool),
         "String" | "Id" => Ok(CTy::Str),
         "Void" => Ok(CTy::Void),
-        "List" => match t.args.first().map(|e| e.name.as_str()) {
-            Some("Int") => Ok(CTy::ListInt),
-            Some("Float") => Ok(CTy::ListFloat),
-            Some("String" | "Id") => Ok(CTy::ListStr),
-            Some(name) if models.enums.contains_key(name) => Ok(CTy::ListEnum(name.into())),
-            Some(name) if models.records.contains_key(name) => Ok(CTy::ListModel(name.to_string())),
-            _ => Err(C_LIMIT),
-        },
+        "List" => {
+            let elem = map_c_ty(t.args.first().ok_or(C_LIMIT)?, models)?;
+            let _ = elem.tag_suffix()?;
+            Ok(CTy::list_of(elem))
+        }
+        "Map" => {
+            let val = map_c_ty(t.args.last().ok_or(C_LIMIT)?, models)?;
+            let _ = val.tag_suffix()?;
+            Ok(CTy::Map(Box::new(val)))
+        }
         "Option" => {
             let inner = map_c_ty(t.args.first().ok_or(C_LIMIT)?, models)?;
             let _ = inner.tag_suffix()?;
@@ -137,12 +438,67 @@ fn map_c_ty(t: &TypeExpr, models: &CTypes<'_>) -> Result<CTy, &'static str> {
         "Result" => {
             let ok_ty = map_c_ty(t.args.first().ok_or(C_LIMIT)?, models)?;
             let _ = ok_ty.tag_suffix()?;
-            Ok(CTy::Result(Box::new(ok_ty)))
+            let err_ty = match t.args.get(1) {
+                Some(e) => {
+                    let et = map_c_ty(e, models)?;
+                    let _ = et.tag_suffix()?;
+                    et
+                }
+                None => CTy::Str,
+            };
+            Ok(CTy::Result(Box::new(ok_ty), Box::new(err_ty)))
         }
         name if models.enums.contains_key(name) => Ok(CTy::Enum(name.to_string())),
         name if models.records.contains_key(name) => Ok(CTy::Model(name.to_string())),
         _ => Err(C_LIMIT),
     }
+}
+
+fn collect_type_deps(ty: &TypeExpr, out: &mut Vec<String>) {
+    out.push(ty.name.clone());
+    for a in &ty.args {
+        collect_type_deps(a, out);
+    }
+}
+
+fn sort_model_order<'a>(models: &[&'a ModelDecl]) -> Vec<&'a ModelDecl> {
+    let by_name: HashMap<&str, &'a ModelDecl> =
+        models.iter().map(|m| (m.name.as_str(), *m)).collect();
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    let mut visiting: HashSet<&'a str> = HashSet::new();
+    let mut ordered: Vec<&'a ModelDecl> = Vec::with_capacity(models.len());
+
+    fn dfs<'a>(
+        m: &'a ModelDecl,
+        by_name: &HashMap<&str, &'a ModelDecl>,
+        visited: &mut HashSet<&'a str>,
+        visiting: &mut HashSet<&'a str>,
+        ordered: &mut Vec<&'a ModelDecl>,
+    ) {
+        if visited.contains(m.name.as_str()) || !visiting.insert(m.name.as_str()) {
+            return;
+        }
+        let mut deps = Vec::new();
+        for f in &m.fields {
+            collect_type_deps(&f.ty, &mut deps);
+        }
+        for d in deps {
+            if let Some(&dep) = by_name.get(d.as_str()) {
+                if dep.name != m.name {
+                    dfs(dep, by_name, visited, visiting, ordered);
+                }
+            }
+        }
+        visiting.remove(m.name.as_str());
+        if visited.insert(m.name.as_str()) {
+            ordered.push(m);
+        }
+    }
+
+    for &m in models {
+        dfs(m, &by_name, &mut visited, &mut visiting, &mut ordered);
+    }
+    ordered
 }
 
 fn c_escape(s: &str) -> String {
@@ -295,9 +651,17 @@ pub fn can_compile(program: &Program) -> bool {
     emit_c(program).is_ok()
 }
 
-pub fn emit_c(program: &Program) -> Result<String, &'static str> {
-    let mut models = CTypes::default();
+pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
+    let (spec_program, gen_models, gen_enums) = super::c_generics::specialize(orig_program);
+    let program = &spec_program;
+    let mut models = CTypes {
+        records: HashMap::new(),
+        enums: HashMap::new(),
+        gen_models,
+        gen_enums,
+    };
     let mut model_order: Vec<&ModelDecl> = Vec::new();
+    let mut type_reg = CTypeRegistry::default();
     let mut services: Vec<&ServiceDecl> = Vec::new();
     let mut all_fns: HashMap<&str, &FnDecl> = HashMap::new();
     let mut has_http = false;
@@ -363,6 +727,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             Item::Test(_)
             | Item::Import(_)
             | Item::Const(_)
+            | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_) => {}
         }
@@ -532,18 +897,25 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         })
         .collect();
 
+    let model_order = sort_model_order(&model_order);
+
     let mut out = String::new();
     out.push_str(C_PRELUDE);
 
     let mut codecs = String::new();
     for item in &program.items {
         if let Item::Enum(e) = item {
-            emit_enum(e, &models, &mut out, &mut codecs)?;
+            emit_enum(e, &models, &mut type_reg, &mut out, &mut codecs)?;
         }
     }
 
     // Emit model structs, typed containers (List/Option/Result), & compiled arena JSON writers
     for m in &model_order {
+        for f in &m.fields {
+            let ft = map_c_ty(&f.ty, &models)?;
+            type_reg.register(&ft);
+        }
+        out.push_str(&type_reg.take_typedefs());
         out.push_str("typedef struct {\n");
         for f in &m.fields {
             let ft = map_c_ty(&f.ty, &models)?;
@@ -589,7 +961,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         ));
     }
 
-    // Emit JSON object/list parsers (supporting nested models and List<T> in POST/RPC bodies!)
+    // Emit JSON object/list parsers (supporting nested models, List<T>, and Map<V> in POST/RPC bodies!)
     out.push_str(C_JSON_PARSERS);
     for m in &model_order {
         out.push_str(&emit_c_model_json_parser(m, &models)?);
@@ -649,22 +1021,36 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str(C_CRON_RUNTIME);
     }
 
-    // Forward declarations so functions can call each other in any order
-    for (cname, f, _) in &fn_list {
-        out.push_str(&emit_c_sig(f, cname, &models)?);
-        out.push_str(";\n");
+    let mut fn_params: HashMap<String, Vec<CTy>> = HashMap::new();
+    for (_, f, ret) in &fn_list {
+        type_reg.register(ret);
+        let mut pts = Vec::with_capacity(f.params.len());
+        for p in &f.params {
+            let pt = map_c_ty(&p.ty, &models)?;
+            type_reg.register(&pt);
+            pts.push(pt);
+        }
+        fn_params.insert(f.name.clone(), pts);
     }
-    for (_, m, cname, _) in &svc_methods {
-        out.push_str(&emit_c_sig(m, cname, &models)?);
-        out.push_str(";\n");
+    for (s, m, _, ret) in &svc_methods {
+        type_reg.register(ret);
+        let mut pts = Vec::with_capacity(m.params.len());
+        for p in &m.params {
+            let pt = map_c_ty(&p.ty, &models)?;
+            type_reg.register(&pt);
+            pts.push(pt);
+        }
+        fn_params.insert(format!("{}.{}", s.name, m.name), pts);
     }
 
-    // Emit function bodies.
+    // Emit function bodies first so any local Map/ListAny/Option/Result types are registered.
     let mut fn_bodies = String::new();
     for (cname, f, ret) in &fn_list {
         let mut sc = CScope {
             functions: &functions,
+            fn_params: &fn_params,
             models: &models,
+            reg: &mut type_reg,
             impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
@@ -677,7 +1063,9 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     for (_, m, cname, ret) in &svc_methods {
         let mut sc = CScope {
             functions: &functions,
+            fn_params: &fn_params,
             models: &models,
+            reg: &mut type_reg,
             impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
@@ -686,6 +1074,20 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             pending: String::new(),
         };
         fn_bodies.push_str(&sc.emit_fn(m, cname, &consts)?);
+    }
+
+    // Emit all demand-driven container typedefs + helpers (Map, nested List, custom Result/Option).
+    out.push_str(&type_reg.take_typedefs());
+    out.push_str(&type_reg.helpers);
+
+    // Forward declarations so functions can call each other in any order
+    for (cname, f, _) in &fn_list {
+        out.push_str(&emit_c_sig(f, cname, &models)?);
+        out.push_str(";\n");
+    }
+    for (_, m, cname, _) in &svc_methods {
+        out.push_str(&emit_c_sig(m, cname, &models)?);
+        out.push_str(";\n");
     }
     out.push_str(&fn_bodies);
 
@@ -707,11 +1109,18 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                     c_escape(topic)
                 ));
                 match ret {
-                    CTy::Result(_) => {
-                        out.push_str(&format!(
-                            "    {} __wr = {call};\n    if (!__wr.ok) {{ *err_out = __wr.err ? __wr.err : \"worker failed\"; return false; }}\n    return true;\n  }}\n",
-                            ret.c_type()
-                        ));
+                    CTy::Result(_, err_t) => {
+                        if **err_t == CTy::Str {
+                            out.push_str(&format!(
+                                "    {} __wr = {call};\n    if (!__wr.ok) {{ *err_out = __wr.err ? __wr.err : \"worker failed\"; return false; }}\n    return true;\n  }}\n",
+                                ret.c_type()
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "    {} __wr = {call};\n    if (!__wr.ok) {{ *err_out = \"worker failed\"; return false; }}\n    return true;\n  }}\n",
+                                ret.c_type()
+                            ));
+                        }
                     }
                     CTy::Void => {
                         out.push_str(&format!("    {call};\n    return true;\n  }}\n"));
@@ -873,25 +1282,50 @@ fn emit_c_json_write(buf: &str, val: &str, ty: &CTy) -> String {
         CTy::ListFloat => format!("  ae_sb_list_f64({buf}, {val});\n"),
         CTy::ListStr => format!("  ae_sb_list_str({buf}, {val});\n"),
         CTy::ListModel(m) => format!("  ae_json_list_M_{m}({buf}, {val});\n"),
+        CTy::ListAny(inner) => format!(
+            "  ae_json_list_{}({buf}, {val});\n",
+            inner.tag_suffix().unwrap_or_default()
+        ),
+        CTy::Map(v) => format!(
+            "  ae_json_map_{}({buf}, {val});\n",
+            v.tag_suffix().unwrap_or_default()
+        ),
         CTy::Model(m) => format!("  ae_json_M_{m}({buf}, {val});\n"),
         CTy::Option(inner) => format!(
             "  if (({val}).some) {{\n{}  }} else {{ ae_sb_puts({buf}, \"null\", 4); }}\n",
             emit_c_json_write(buf, &format!("({val}).val"), inner)
         ),
-        CTy::Result(inner) => format!(
-            "  if (({val}).ok) {{\n{}  }} else {{ ae_sb_puts({buf}, \"{{\\\"error\\\":\", 9); ae_sb_json_str({buf}, ({val}).err ? ({val}).err : \"Error\"); ae_sb_putc({buf}, '}}'); }}\n",
-            emit_c_json_write(buf, &format!("({val}).val"), inner)
-        ),
+        CTy::Result(inner, err_t) => {
+            if **err_t == CTy::Str {
+                format!(
+                    "  if (({val}).ok) {{\n{}  }} else {{ ae_sb_puts({buf}, \"{{\\\"error\\\":\", 9); ae_sb_json_str({buf}, ({val}).err ? ({val}).err : \"Error\"); ae_sb_putc({buf}, '}}'); }}\n",
+                    emit_c_json_write(buf, &format!("({val}).val"), inner)
+                )
+            } else {
+                format!(
+                    "  if (({val}).ok) {{\n{}  }} else {{ ae_sb_puts({buf}, \"{{\\\"error\\\":\", 9);\n{}  ae_sb_putc({buf}, '}}'); }}\n",
+                    emit_c_json_write(buf, &format!("({val}).val"), inner),
+                    emit_c_json_write(buf, &format!("({val}).err"), err_t)
+                )
+            }
+        }
         CTy::Void => format!("  ae_sb_puts({buf}, \"null\", 4);\n"),
     }
 }
 
 fn emit_c_rpc_json_write(buf: &str, val: &str, ty: &CTy) -> String {
     match ty {
-        CTy::Result(inner) => format!(
-            "    ae_sb_puts({buf}, \"{{\\\"result\\\":\", 10);\n    if (({val}).ok) {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Ok\\\",\\\"value\\\":\", 21);\n{}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }} else {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Err\\\",\\\"error\\\":\", 22);\n      ae_sb_json_str({buf}, ({val}).err ? ({val}).err : \"Request failed\");\n      ae_sb_puts({buf}, \"}}}}\", 2);\n    }}\n",
-            emit_c_json_write(buf, &format!("({val}).val"), inner)
-        ),
+        CTy::Result(inner, err_t) => {
+            let err_write = if **err_t == CTy::Str {
+                format!("      ae_sb_json_str({buf}, ({val}).err ? ({val}).err : \"Request failed\");\n")
+            } else {
+                emit_c_json_write(buf, &format!("({val}).err"), err_t)
+            };
+            format!(
+                "    ae_sb_puts({buf}, \"{{\\\"result\\\":\", 10);\n    if (({val}).ok) {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Ok\\\",\\\"value\\\":\", 21);\n{}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }} else {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Err\\\",\\\"error\\\":\", 22);\n{err_write}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }}\n",
+                emit_c_json_write(buf, &format!("({val}).val"), inner)
+            )
+        }
         CTy::Option(inner) => format!(
             "    ae_sb_puts({buf}, \"{{\\\"result\\\":\", 10);\n    if (({val}).some) {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"Some\\\",\\\"value\\\":\", 23);\n{}      ae_sb_puts({buf}, \"}}}}\", 2);\n    }} else {{\n      ae_sb_puts({buf}, \"{{\\\"_tag\\\":\\\"None\\\"}}}}\", 16);\n    }}\n",
             emit_c_json_write(buf, &format!("({val}).val"), inner)
@@ -908,6 +1342,7 @@ fn emit_c_rpc_json_write(buf: &str, val: &str, ty: &CTy) -> String {
 fn emit_enum(
     e: &crate::ast::EnumDecl,
     types: &CTypes<'_>,
+    reg: &mut CTypeRegistry,
     out: &mut String,
     codecs: &mut String,
 ) -> Result<(), &'static str> {
@@ -948,20 +1383,10 @@ static inline const char *ae_str_E_{n}(E_{n} v) {{
         out.push_str(&format!("    case E_{n}_{key}: return {lit};\n"));
         if let Some(payload) = &variant.payload {
             let ty = map_c_ty(payload, types)?;
+            reg.register(&ty);
             let ct = ty.c_type();
-            let decode = match &ty {
-                CTy::Str => "*p = raw;".to_string(),
-                CTy::Bool => "*p = !strcmp(raw, \"true\") || !strcmp(raw, \"1\");".into(),
-                CTy::Int => "*p = strtoll(raw, NULL, 10);".into(),
-                CTy::Float => "*p = strtod(raw, NULL);".into(),
-                CTy::Model(m) => format!(
-                    "if (!ae_parse_M_{m}(a, raw, p)) return (AeOpt_E_{n}){{0}};"
-                ),
-                CTy::Enum(m) => format!(
-                    "AeOpt_E_{m} inner = ae_parse_E_{m}(a, raw); if (!inner.some) return (AeOpt_E_{n}){{0}}; *p = inner.val;"
-                ),
-                _ => return Err(C_LIMIT),
-            };
+            let decode =
+                emit_c_decode_into("p", "raw", &ty, &format!("return (AeOpt_E_{n}){{0}};"));
             parse.push_str(&format!(
                 r#"  if (kind && !strcmp(kind, {lit})) {{
     const char *raw = ae_json_field(a, s, "value");
@@ -1131,6 +1556,18 @@ fn emit_c_model_json_parser(m: &ModelDecl, models: &CTypes<'_>) -> Result<String
                     "    if (raw && !ae_parse_list_M_{sub}(a, raw, &out->f_{fname})) return false;\n  }}\n"
                 ));
             }
+            CTy::ListAny(inner) => {
+                let sfx = inner.tag_suffix()?;
+                out.push_str(&format!(
+                    "    if (raw && !ae_parse_list_{sfx}(a, raw, &out->f_{fname})) return false;\n  }}\n"
+                ));
+            }
+            CTy::Map(val) => {
+                let sfx = val.tag_suffix()?;
+                out.push_str(&format!(
+                    "    if (raw && !ae_parse_map_{sfx}(a, raw, &out->f_{fname})) return false;\n  }}\n"
+                ));
+            }
             _ => {
                 out.push_str("    (void)raw;\n  }\n");
             }
@@ -1183,20 +1620,26 @@ fn emit_c_sqlite_models(
     let mut ddl_stmts: Vec<String> = Vec::new();
     let mut seq_selects: Vec<String> = Vec::new();
     for m in model_order {
-        if !m.has_db_id()
-            && !m
-                .fields
+        let is_table = m.has_db_id()
+            || m.fields
                 .iter()
-                .any(|f| f.name == "id" && f.ty.name == "Int")
-        {
-            continue;
-        }
+                .any(|f| f.name == "id" && f.ty.name == "Int");
         let mut ddl = vec!["\"_seq\" BIGINT NOT NULL".to_string()];
         let mut read = String::new();
         let mut read_by_name = String::new();
         let n = &m.name;
+        let mut all_sql_fields = true;
         for (i, f) in m.fields.iter().enumerate() {
-            let ty = map_c_ty(&f.ty, models)?;
+            let ty = match map_c_ty(&f.ty, models) {
+                Ok(t) => t,
+                Err(e) => {
+                    if is_table {
+                        return Err(e);
+                    }
+                    all_sql_fields = false;
+                    break;
+                }
+            };
             let base = if let CTy::Option(t) = &ty {
                 t.as_ref()
             } else {
@@ -1228,7 +1671,10 @@ fn emit_c_sqlite_models(
                     format!("ae_parse_E_{name}(a, ae_db_text(q, {i})).val"),
                     format!("ae_parse_E_{name}(a, ae_db_text(q, ci)).val"),
                 ),
-                _ => break,
+                _ => {
+                    all_sql_fields = false;
+                    break;
+                }
             };
             let col = sql_name(&f.name);
             let constraint = if f.name == "id" {
@@ -1267,24 +1713,26 @@ fn emit_c_sqlite_models(
                 }
             }
         }
-        if ddl.len() != m.fields.len() + 1 {
+        if !all_sql_fields || ddl.len() != m.fields.len() + 1 {
             continue;
         }
-        let table = sql_name(m.table_name());
-        let create_sql = format!("CREATE TABLE IF NOT EXISTS {table} ({})", ddl.join(", "));
-        let seq_sql = format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}");
-        pg_init.push_str(&format!(
-            "  ae_db_init_table({}, {});\n",
-            c_escape(&create_sql),
-            c_escape(&seq_sql)
-        ));
-        ddl_stmts.push(create_sql);
-        seq_selects.push(format!(
-            "SELECT COALESCE(MAX(\"_seq\"),0) AS s FROM {table}"
-        ));
-        out.push_str(&format!(
-            "static inline M_{n} ae_db_read_M_{n}(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n{read}  return r;\n}}\n"
-        ));
+        if is_table {
+            let table = sql_name(m.table_name());
+            let create_sql = format!("CREATE TABLE IF NOT EXISTS {table} ({})", ddl.join(", "));
+            let seq_sql = format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}");
+            pg_init.push_str(&format!(
+                "  ae_db_init_table({}, {});\n",
+                c_escape(&create_sql),
+                c_escape(&seq_sql)
+            ));
+            ddl_stmts.push(create_sql);
+            seq_selects.push(format!(
+                "SELECT COALESCE(MAX(\"_seq\"),0) AS s FROM {table}"
+            ));
+            out.push_str(&format!(
+                "static inline M_{n} ae_db_read_M_{n}(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n{read}  return r;\n}}\n"
+            ));
+        }
         out.push_str(&format!(
             "static inline M_{n} ae_db_read_M_{n}_by_name(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n  (void)a; (void)q;\n{read_by_name}  return r;\n}}\n"
         ));
@@ -1422,7 +1870,7 @@ fn emit_c_http_server(
                 _ => None,
             };
             let body = match ret {
-                CTy::Result(_) => format!(
+                CTy::Result(_, _) => format!(
                     "{} __hr = {cname}(arena); if (!__hr.ok) {{ int __hs = 400; ae_parse_hook_err(__hr.err, &__hs, err_out); return __hs; }}",
                     ret.c_type()
                 ),
@@ -1510,7 +1958,7 @@ fn emit_c_http_server(
                     return Err(C_LIMIT);
                 };
                 match mw_ret {
-                    CTy::Result(_) => {
+                    CTy::Result(_, _) => {
                         dispatch.push_str(&format!(
                             "    {{ {} __mr = {mw_cname}(arena); if (!__mr.ok) {{ int __hs = 400; const char *__hm = NULL; ae_parse_hook_err(__mr.err, &__hs, &__hm); return ae_finish_err(arena, path, __hs, __hm, out); }} }}\n",
                             mw_ret.c_type()
@@ -1556,19 +2004,33 @@ fn emit_c_http_server(
                     has_hooks,
                 )?);
             } else if has_body {
-                dispatch.push_str(&emit_c_parse_value(
-                    &var,
-                    &format!("ae_json_field(arena, body, {})", c_escape(&p.name)),
-                    &pty,
-                    has_hooks,
-                )?);
+                let raw_src = format!("ae_json_field(arena, body, {})", c_escape(&p.name));
+                if let Some(def) = &p.default {
+                    let def_c = emit_c_const_expr(def, &pty, models)?;
+                    let parsed_var = format!("{var}_p");
+                    let parse_body =
+                        emit_c_parse_value(&parsed_var, &format!("{var}_raw"), &pty, has_hooks)?;
+                    dispatch.push_str(&format!(
+                        "    {} {var} = {def_c};\n    const char *{var}_raw = {raw_src};\n    if ({var}_raw && strcmp({var}_raw, \"null\") != 0) {{\n{parse_body}      {var} = {parsed_var};\n    }}\n",
+                        pty.c_type()
+                    ));
+                } else {
+                    dispatch.push_str(&emit_c_parse_value(&var, &raw_src, &pty, has_hooks)?);
+                }
             } else {
-                dispatch.push_str(&emit_c_parse_value(
-                    &var,
-                    &format!("ae_query_param(arena, query, {})", c_escape(&p.name)),
-                    &pty,
-                    has_hooks,
-                )?);
+                let raw_src = format!("ae_query_param(arena, query, {})", c_escape(&p.name));
+                if let Some(def) = &p.default {
+                    let def_c = emit_c_const_expr(def, &pty, models)?;
+                    let parsed_var = format!("{var}_p");
+                    let parse_body =
+                        emit_c_parse_value(&parsed_var, &format!("{var}_raw"), &pty, has_hooks)?;
+                    dispatch.push_str(&format!(
+                        "    {} {var} = {def_c};\n    const char *{var}_raw = {raw_src};\n    if ({var}_raw) {{\n{parse_body}      {var} = {parsed_var};\n    }}\n",
+                        pty.c_type()
+                    ));
+                } else {
+                    dispatch.push_str(&emit_c_parse_value(&var, &raw_src, &pty, has_hooks)?);
+                }
             }
             call_args.push(var);
         }
@@ -1606,11 +2068,18 @@ fn emit_c_http_server(
                     emit_c_json_write("out", "__r.val", inner)
                 ));
             }
-            CTy::Result(inner) => {
-                let on_err = if has_hooks {
-                    "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    return ae_finish_err(arena, path, __es, __em, out);\n"
+            CTy::Result(inner, err_t) => {
+                let on_err = if **err_t == CTy::Str {
+                    if has_hooks {
+                        "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    return ae_finish_err(arena, path, __es, __em, out);\n".to_string()
+                    } else {
+                        "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    ae_sb_puts(out, \"{\\\"error\\\":\", 9);\n    ae_sb_json_str(out, __em);\n    ae_sb_putc(out, '}');\n    return __es;\n".to_string()
+                    }
                 } else {
-                    "    int __es = 400; const char *__em = NULL;\n    ae_parse_hook_err(__r.err, &__es, &__em);\n    ae_sb_puts(out, \"{\\\"error\\\":\", 9);\n    ae_sb_json_str(out, __em);\n    ae_sb_putc(out, '}');\n    return __es;\n"
+                    format!(
+                        "    ae_sb_puts(out, \"{{\\\"error\\\":\", 9);\n{}    ae_sb_putc(out, '}}');\n    return 400;\n",
+                        emit_c_json_write("out", "__r.err", err_t)
+                    )
                 };
                 dispatch.push_str(&format!(
                     "    {} __r = {cname}({});\n    if (__r.ok) {{\n{}{cache_store}{after_ok}      return 200;\n    }}\n{on_err}  }}\n",
@@ -1677,7 +2146,7 @@ fn emit_c_http_server(
                         return Err(C_LIMIT);
                     };
                     match mw_ret {
-                        CTy::Result(_) => {
+                        CTy::Result(_, _) => {
                             dispatch.push_str(&format!(
                                 "      {{ {} __mr = {mw_cname}(arena); if (!__mr.ok) {{ int __hs = 400; const char *__hm = NULL; ae_parse_hook_err(__mr.err, &__hs, &__hm); return ae_finish_err(arena, path, __hs, __hm, out); }} }}\n",
                                 mw_ret.c_type()
@@ -1886,6 +2355,62 @@ fn emit_c_http_server(
         .replace("__C_HAS_HTTP_CTX__", has_http_ctx_flag))
 }
 
+fn emit_c_const_expr(expr: &Expr, ty: &CTy, models: &CTypes<'_>) -> Result<String, &'static str> {
+    match &expr.kind {
+        ExprKind::Int(v) => Ok(if *ty == CTy::Float {
+            format!("{v}.0")
+        } else {
+            format!("{v}LL")
+        }),
+        ExprKind::Float(v) => Ok(format!("{v:?}")),
+        ExprKind::Bool(v) => Ok(if *v { "true".into() } else { "false".into() }),
+        ExprKind::Str(s) => Ok(c_escape(s)),
+        ExprKind::Ident(s) if matches!(s.as_str(), "none" | "None") => {
+            Ok(format!("(({}){{0}})", ty.c_type()))
+        }
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => match &inner.kind {
+            ExprKind::Int(v) => Ok(if *ty == CTy::Float {
+                format!("-{v}.0")
+            } else {
+                format!("(-{v}LL)")
+            }),
+            ExprKind::Float(v) => Ok(format!("(-{v:?})")),
+            _ => Err(C_LIMIT),
+        },
+        ExprKind::Field { object, field } => {
+            if let ExprKind::Ident(ename) = &object.kind {
+                if let Some(e) = models.enums.get(ename.as_str()) {
+                    if let Some(pos) = e.variants.iter().position(|v| v.name == *field) {
+                        if e.variants[pos].payload.is_none() {
+                            return Ok(if has_payload(e) {
+                                format!("((E_{ename}){{.tag={pos}}})")
+                            } else {
+                                format!("((E_{ename}){pos})")
+                            });
+                        }
+                    }
+                }
+            }
+            Err(C_LIMIT)
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(n) = &callee.kind {
+                if matches!(n.as_str(), "some" | "Some") && args.len() == 1 {
+                    if let CTy::Option(inner) = ty {
+                        let iv = emit_c_const_expr(&args[0].value, inner, models)?;
+                        return Ok(format!("(({}){{.some=true, .val={iv}}})", ty.c_type()));
+                    }
+                }
+            }
+            Err(C_LIMIT)
+        }
+        _ => Err(C_LIMIT),
+    }
+}
+
 fn emit_c_parse_value(
     var: &str,
     expr: &str,
@@ -1953,13 +2478,29 @@ fn emit_c_parse_value(
             "    const char *{var}_s = {expr};\n    AeListM_{m} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_M_{m}(arena, {var}_s, &{var})) {{ {} }}\n",
             fail("invalid List")
         )),
+        CTy::ListAny(inner) => {
+            let sfx = inner.tag_suffix()?;
+            Ok(format!(
+                "    const char *{var}_s = {expr};\n    AeList_{sfx} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_list_{sfx}(arena, {var}_s, &{var})) {{ {} }}\n",
+                fail("invalid List")
+            ))
+        }
+        CTy::Map(val) => {
+            let sfx = val.tag_suffix()?;
+            Ok(format!(
+                "    const char *{var}_s = {expr};\n    AeMap_{sfx} {var} = {{NULL, 0, 0}};\n    if (!{var}_s || !ae_parse_map_{sfx}(arena, {var}_s, &{var})) {{ {} }}\n",
+                fail("invalid Map")
+            ))
+        }
         _ => Err(C_LIMIT),
     }
 }
 
 struct CScope<'a> {
     functions: &'a HashMap<String, (String, CTy)>,
+    fn_params: &'a HashMap<String, Vec<CTy>>,
     models: &'a CTypes<'a>,
+    reg: &'a mut CTypeRegistry,
     impl_calls: &'a HashMap<crate::span::Span, (String, bool)>,
     locals: HashMap<String, (String, CTy)>,
     next_id: usize,
@@ -1972,6 +2513,7 @@ struct CScope<'a> {
 
 impl<'a> CScope<'a> {
     fn alloc(&mut self, name: &str, ty: CTy) -> String {
+        self.reg.register(&ty);
         let cname = format!("v{}", self.next_id);
         self.next_id += 1;
         self.locals.insert(name.to_string(), (cname.clone(), ty));
@@ -2016,6 +2558,7 @@ impl<'a> CScope<'a> {
     }
 
     fn typed_expr(&mut self, e: &Expr, hint: CTy) -> Result<String, &'static str> {
+        self.reg.register(&hint);
         let prev = self.expected_ret.replace(hint);
         let res = self.expr(e);
         self.expected_ret = prev;
@@ -2100,16 +2643,16 @@ impl<'a> CScope<'a> {
                 {
                     format!("!{name}.some")
                 }
-                (CTy::Result(t), Pattern::Variant { tag, binding, .. })
+                (CTy::Result(t, _), Pattern::Variant { tag, binding, .. })
                     if tag.eq_ignore_ascii_case("ok") =>
                 {
                     bind(binding, *t.clone(), format!("{name}.val"));
                     format!("{name}.ok")
                 }
-                (CTy::Result(_), Pattern::Variant { tag, binding, .. })
+                (CTy::Result(_, err_t), Pattern::Variant { tag, binding, .. })
                     if tag.eq_ignore_ascii_case("err") =>
                 {
-                    bind(binding, CTy::Str, format!("{name}.err"));
+                    bind(binding, *err_t.clone(), format!("{name}.err"));
                     format!("!{name}.ok")
                 }
                 (CTy::Bool, Pattern::Bool(b, _)) => format!("{name} == {b}"),
@@ -2556,7 +3099,10 @@ impl<'a> CScope<'a> {
                         let ty = map_c_ty(t, self.models)?;
                         (self.typed_expr(value, ty.clone())?, ty)
                     } else {
-                        self.expr(value)?
+                        let prev = self.expected_ret.take();
+                        let res = self.expr(value);
+                        self.expected_ret = prev;
+                        res?
                     };
                     if ty == CTy::Void {
                         self.pending.push_str(&format!("  {val};\n"));
@@ -2776,14 +3322,8 @@ impl<'a> CScope<'a> {
                 let (list, item) = if field == "filter" {
                     (ty, format!("if ({val}) {dest}.data[{dest}.len++] = {el};"))
                 } else {
-                    let list = match vt {
-                        CTy::Model(n) => CTy::ListModel(n),
-                        CTy::Enum(n) => CTy::ListEnum(n),
-                        CTy::Int => CTy::ListInt,
-                        CTy::Float => CTy::ListFloat,
-                        CTy::Str => CTy::ListStr,
-                        _ => return Err(C_LIMIT),
-                    };
+                    let list = CTy::list_of(vt);
+                    self.reg.register(&list);
                     (list, format!("{dest}.data[{dest}.len++] = {val};"))
                 };
                 let init = format!(
@@ -2801,11 +3341,15 @@ impl<'a> CScope<'a> {
                 "true".into(),
                 format!("if (!({val})) {{ {dest}=false; break; }}"),
             ),
-            "find" => (
-                CTy::Option(Box::new(elem.clone())),
-                "{0}".into(),
-                format!("if ({val}) {{ {dest}.some=true; {dest}.val={el}; break; }}"),
-            ),
+            "find" => {
+                let opt = CTy::Option(Box::new(elem.clone()));
+                self.reg.register(&opt);
+                (
+                    opt,
+                    "{0}".into(),
+                    format!("if ({val}) {{ {dest}.some=true; {dest}.val={el}; break; }}"),
+                )
+            }
             _ => return Err(C_LIMIT),
         };
         self.pending.push_str(&format!("  {} {dest} = {init};\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    {} {el} = {xs}.data[{i}];\n{setup}    {step}\n  }}\n",ret.c_type(),elem.c_type()));
@@ -2836,6 +3380,47 @@ impl<'a> CScope<'a> {
                 }
                 self.locals.get(n.as_str()).cloned().ok_or(C_LIMIT)
             }
+            ExprKind::Map(entries) => {
+                let val_hint = match &self.expected_ret {
+                    Some(CTy::Map(v)) => Some(*v.clone()),
+                    _ => None,
+                };
+                if entries.is_empty() {
+                    let vty = val_hint.unwrap_or(CTy::Str);
+                    let mty = CTy::Map(Box::new(vty));
+                    self.reg.register(&mty);
+                    return Ok((format!("(({}){{0}})", mty.c_type()), mty));
+                }
+                let mut pairs: Vec<(String, String)> = Vec::with_capacity(entries.len());
+                let mut inferred_vty: Option<CTy> = val_hint.clone();
+                for (k_expr, v_expr) in entries {
+                    let (k, _) = self.expr(k_expr)?;
+                    let (v, vt) = if let Some(ref vh) = inferred_vty {
+                        let prev = self.expected_ret.replace(vh.clone());
+                        let res = self.expr(v_expr);
+                        self.expected_ret = prev;
+                        res?
+                    } else {
+                        self.expr(v_expr)?
+                    };
+                    if inferred_vty.is_none() {
+                        inferred_vty = Some(vt);
+                    }
+                    pairs.push((k, v));
+                }
+                let vty = inferred_vty.unwrap_or(CTy::Str);
+                let sfx = vty.tag_suffix()?;
+                let mty = CTy::Map(Box::new(vty));
+                self.reg.register(&mty);
+                let dest = self.fresh("map");
+                self.pending
+                    .push_str(&format!("  {} {dest} = {{0}};\n", mty.c_type()));
+                for (k, v) in pairs {
+                    self.pending
+                        .push_str(&format!("  ae_map_{sfx}_set(__a, &{dest}, {k}, {v});\n"));
+                }
+                Ok((dest, mty))
+            }
             ExprKind::List(items) => {
                 if items.is_empty() {
                     let ty = self
@@ -2843,13 +3428,23 @@ impl<'a> CScope<'a> {
                         .clone()
                         .filter(|t| t.element().is_ok())
                         .unwrap_or(CTy::ListInt);
+                    self.reg.register(&ty);
                     return Ok((format!("({}){{0}}", ty.c_type()), ty));
                 }
+                let elem_hint = self.expected_ret.as_ref().and_then(|t| t.element().ok());
                 let mut vals = Vec::with_capacity(items.len());
                 let mut first_ty: Option<CTy> = None;
                 let mut is_float = false;
                 for item in items {
-                    let (v, t) = self.expr(item)?;
+                    let hint = first_ty.as_ref().or(elem_hint.as_ref()).cloned();
+                    let (v, t) = if let Some(eh) = hint {
+                        let prev = self.expected_ret.replace(eh);
+                        let res = self.expr(item);
+                        self.expected_ret = prev;
+                        res?
+                    } else {
+                        self.expr(item)?
+                    };
                     if t == CTy::Float {
                         is_float = true;
                     }
@@ -2858,47 +3453,73 @@ impl<'a> CScope<'a> {
                     }
                     vals.push(v);
                 }
-                if let Some(CTy::Enum(m)) = first_ty {
-                    let n = vals.len();
-                    return Ok((format!("((AeListE_{m}){{ae_arena_copy(__a, (E_{m}[]){{{}}}, {n} * sizeof(E_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListEnum(m)));
-                }
-                if let Some(CTy::Model(m)) = first_ty {
-                    let n = vals.len();
-                    return Ok((format!("((AeListM_{m}){{ae_arena_copy(__a, (M_{m}[]){{{}}}, {n} * sizeof(M_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListModel(m)));
-                }
-                if is_float {
-                    Ok((
+                let elem_ty = if is_float && matches!(first_ty, Some(CTy::Int | CTy::Float)) {
+                    CTy::Float
+                } else {
+                    first_ty.unwrap_or(CTy::Int)
+                };
+                match elem_ty {
+                    CTy::Enum(m) => {
+                        let n = vals.len();
+                        Ok((format!("((AeListE_{m}){{ae_arena_copy(__a, (E_{m}[]){{{}}}, {n} * sizeof(E_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListEnum(m)))
+                    }
+                    CTy::Model(m) => {
+                        let n = vals.len();
+                        Ok((format!("((AeListM_{m}){{ae_arena_copy(__a, (M_{m}[]){{{}}}, {n} * sizeof(M_{m})), {n}, {n}}})",vals.join(", ")),CTy::ListModel(m)))
+                    }
+                    CTy::Float => Ok((
                         format!(
                             "ae_list_f64_from(__a, (const double[]){{{}}}, {})",
                             vals.join(", "),
                             vals.len()
                         ),
                         CTy::ListFloat,
-                    ))
-                } else if matches!(first_ty, Some(CTy::Str)) {
-                    Ok((
+                    )),
+                    CTy::Str => Ok((
                         format!(
                             "ae_list_str_from(__a, (const char*[]){{{}}}, {})",
                             vals.join(", "),
                             vals.len()
                         ),
                         CTy::ListStr,
-                    ))
-                } else {
-                    Ok((
+                    )),
+                    CTy::Int => Ok((
                         format!(
                             "ae_list_i64_from(__a, (const int64_t[]){{{}}}, {})",
                             vals.join(", "),
                             vals.len()
                         ),
                         CTy::ListInt,
-                    ))
+                    )),
+                    other => {
+                        let n = vals.len();
+                        let ect = other.c_type();
+                        let lty = CTy::list_of(other);
+                        self.reg.register(&lty);
+                        let lct = lty.c_type();
+                        Ok((
+                            format!(
+                                "(({lct}){{ae_arena_copy(__a, ({ect}[]){{{}}}, {n} * sizeof({ect})), {n}, {n}}})",
+                                vals.join(", ")
+                            ),
+                            lty,
+                        ))
+                    }
                 }
             }
             ExprKind::Field { object, field } => {
                 if let ExprKind::Ident(root) = &object.kind {
                     if let Some(e) = self.models.enums.get(root.as_str()) {
                         return Ok((enum_unit(e, field), CTy::Enum(root.clone())));
+                    }
+                    if self.models.gen_enums.contains_key(root.as_str()) {
+                        if let Some(CTy::Enum(spec)) = &self.expected_ret {
+                            if spec.starts_with(&format!("{root}__G__")) {
+                                if let Some(&e) = self.models.enums.get(spec.as_str()) {
+                                    return Ok((enum_unit(e, field), CTy::Enum(spec.clone())));
+                                }
+                            }
+                        }
                     }
                     if root == "auth" && field == "admin" {
                         return Ok((
@@ -2949,6 +3570,11 @@ impl<'a> CScope<'a> {
                     CTy::ListStr => Ok((format!("({obj}).data[{idx}]"), CTy::Str)),
                     CTy::ListEnum(n) => Ok((format!("({obj}).data[{idx}]"), CTy::Enum(n))),
                     CTy::ListModel(m) => Ok((format!("({obj}).data[{idx}]"), CTy::Model(m))),
+                    CTy::ListAny(inner) => Ok((format!("({obj}).data[{idx}]"), *inner)),
+                    CTy::Map(val) => {
+                        let sfx = val.tag_suffix()?;
+                        Ok((format!("ae_map_{sfx}_at({obj}, {idx})"), *val))
+                    }
                     _ => Err(C_LIMIT),
                 }
             }
@@ -3033,7 +3659,7 @@ impl<'a> CScope<'a> {
                 let name = self.materialize(&v, &t);
                 let ret = self.function_ret.c_type();
                 let inner = match (t, &self.function_ret) {
-                    (CTy::Result(inner), CTy::Result(_)) => {
+                    (CTy::Result(inner, _), CTy::Result(_, _)) => {
                         self.pending.push_str(&format!(
                             "  if (!{name}.ok) return ({ret}){{.err={name}.err}};\n"
                         ));
@@ -3105,12 +3731,25 @@ impl<'a> CScope<'a> {
                 }
                 if let ExprKind::Field { object, field } = &callee.kind {
                     if let ExprKind::Ident(m) = &object.kind {
-                        if let Some(&e) = self.models.enums.get(m.as_str()) {
+                        let resolved_enum =
+                            self.models.enums.get(m.as_str()).copied().or_else(|| {
+                                if !self.models.gen_enums.contains_key(m.as_str()) {
+                                    return None;
+                                }
+                                if let Some(CTy::Enum(spec)) = &self.expected_ret {
+                                    if spec.starts_with(&format!("{m}__G__")) {
+                                        return self.models.enums.get(spec.as_str()).copied();
+                                    }
+                                }
+                                None
+                            });
+                        if let Some(e) = resolved_enum {
+                            let em = e.name.clone();
                             if field == "parse" && args.len() == 1 {
                                 let (v, _) = self.expr(&args[0].value)?;
                                 return Ok((
-                                    format!("ae_parse_E_{m}(__a, {v})"),
-                                    CTy::Option(Box::new(CTy::Enum(m.clone()))),
+                                    format!("ae_parse_E_{em}(__a, {v})"),
+                                    CTy::Option(Box::new(CTy::Enum(em))),
                                 ));
                             }
                             if field == "values" && args.is_empty() {
@@ -3121,7 +3760,7 @@ impl<'a> CScope<'a> {
                                     .map(|v| enum_unit(e, &v.name))
                                     .collect::<Vec<_>>();
                                 let n = values.len();
-                                return Ok((format!("((AeListE_{m}){{ae_arena_copy(__a,(E_{m}[]){{{}}},{n}*sizeof(E_{m})),{n},{n}}})",values.join(", ")),CTy::ListEnum(m.clone())));
+                                return Ok((format!("((AeListE_{em}){{ae_arena_copy(__a,(E_{em}[]){{{}}},{n}*sizeof(E_{em})),{n},{n}}})",values.join(", ")),CTy::ListEnum(em)));
                             }
                             let variant = e
                                 .variants
@@ -3133,7 +3772,7 @@ impl<'a> CScope<'a> {
                             let value = self
                                 .typed_expr(&args.first().ok_or(C_LIMIT)?.value, payload.clone())?;
                             let tmp = self.materialize(&value, &payload);
-                            return Ok((format!("((E_{m}){{E_{m}_{field},ae_arena_copy(__a,&{tmp},sizeof({tmp}))}})"),CTy::Enum(m.clone())));
+                            return Ok((format!("((E_{em}){{E_{em}_{field},ae_arena_copy(__a,&{tmp},sizeof({tmp}))}})"),CTy::Enum(em)));
                         }
                         if m == "db" {
                             if field == "exec" {
@@ -3248,7 +3887,7 @@ impl<'a> CScope<'a> {
                             let (host, _) = self.expr(&args[0].value)?;
                             return Ok((
                                 format!("ae_net_dns(__a, {host})"),
-                                CTy::Result(Box::new(CTy::ListStr)),
+                                CTy::result_str(CTy::ListStr),
                             ));
                         }
                         if m == "net" && (field == "get" || field == "post") {
@@ -3284,7 +3923,7 @@ impl<'a> CScope<'a> {
                                 format!(
                                     "ae_net_http(__a, {http_method}, {url}, {body_expr}, {timeout_ms}, {auth_hdr}, {content_type})"
                                 ),
-                                CTy::Result(Box::new(CTy::Str)),
+                                CTy::result_str(CTy::Str),
                             ));
                         }
                         if m == "realtime" {
@@ -3334,7 +3973,7 @@ impl<'a> CScope<'a> {
                                     let p = prompt.ok_or(C_LIMIT)?;
                                     Ok((
                                         format!("ae_ai_complete(__a, {p}, {sys_opt}, {model_opt}, (double)({temp}), (int64_t)({max_toks}))"),
-                                        CTy::Result(Box::new(CTy::Str)),
+                                        CTy::result_str(CTy::Str),
                                     ))
                                 }
                                 "stream" => {
@@ -3359,7 +3998,7 @@ impl<'a> CScope<'a> {
                                     let p = prompt.ok_or(C_LIMIT)?;
                                     Ok((
                                         format!("ae_ai_stream(__a, {p}, {ch_opt}, {sys_opt}, {model_opt})"),
-                                        CTy::Result(Box::new(CTy::Str)),
+                                        CTy::result_str(CTy::Str),
                                     ))
                                 }
                                 "extract" => {
@@ -3397,7 +4036,7 @@ impl<'a> CScope<'a> {
                                     let p = prompt.ok_or(C_LIMIT)?;
                                     Ok((
                                         format!("ae_ai_extract_M_{mn}(__a, {p}, {sys_opt}, {llm_opt}, (double)({temp}))"),
-                                        CTy::Result(Box::new(CTy::Model(mn))),
+                                        CTy::result_str(CTy::Model(mn)),
                                     ))
                                 }
                                 "cosine" if args.len() == 2 => {
@@ -3520,12 +4159,17 @@ impl<'a> CScope<'a> {
                             };
                         }
                         let svc_key = format!("{m}.{field}");
-                        if let Some((cname, ret)) = self.functions.get(&svc_key) {
+                        if let Some((cname, ret)) = self.functions.get(&svc_key).cloned() {
+                            let param_tys = self.fn_params.get(&svc_key);
                             let mut cargs = vec!["__a".to_string()];
-                            for a in args {
-                                cargs.push(self.expr(&a.value)?.0);
+                            for (idx, a) in args.iter().enumerate() {
+                                if let Some(pt) = param_tys.and_then(|v| v.get(idx)) {
+                                    cargs.push(self.typed_expr(&a.value, pt.clone())?);
+                                } else {
+                                    cargs.push(self.expr(&a.value)?.0);
+                                }
                             }
-                            return Ok((format!("{cname}({})", cargs.join(", ")), ret.clone()));
+                            return Ok((format!("{cname}({})", cargs.join(", ")), ret));
                         }
                     }
                     let (obj, ty) = self.expr(object)?;
@@ -3571,13 +4215,57 @@ impl<'a> CScope<'a> {
                     {
                         return self.list_method(&obj, ty, field, args);
                     }
+                    if let CTy::Map(val) = &ty {
+                        let sfx = val.tag_suffix()?;
+                        self.reg.register(&ty);
+                        return match field.as_str() {
+                            "len" if args.is_empty() => {
+                                Ok((format!("((int64_t)({obj}).len)"), CTy::Int))
+                            }
+                            "is_empty" if args.is_empty() => {
+                                Ok((format!("(({obj}).len == 0)"), CTy::Bool))
+                            }
+                            "get" if args.len() == 1 => {
+                                let (k, _) = self.expr(&args[0].value)?;
+                                let ot = CTy::Option(val.clone());
+                                self.reg.register(&ot);
+                                Ok((format!("ae_map_{sfx}_get({obj}, {k})"), ot))
+                            }
+                            "has" if args.len() == 1 => {
+                                let (k, _) = self.expr(&args[0].value)?;
+                                Ok((format!("ae_map_{sfx}_has({obj}, {k})"), CTy::Bool))
+                            }
+                            "set" if args.len() == 2 => {
+                                let (k, _) = self.expr(&args[0].value)?;
+                                let v = self.typed_expr(&args[1].value, *val.clone())?;
+                                self.pending.push_str(&format!(
+                                    "  ae_map_{sfx}_set(__a, &({obj}), {k}, {v});\n"
+                                ));
+                                Ok(("0".into(), CTy::Void))
+                            }
+                            "remove" if args.len() == 1 => {
+                                let (k, _) = self.expr(&args[0].value)?;
+                                Ok((format!("ae_map_{sfx}_remove(&({obj}), {k})"), CTy::Bool))
+                            }
+                            "keys" if args.is_empty() => {
+                                Ok((format!("ae_map_{sfx}_keys(__a, {obj})"), CTy::ListStr))
+                            }
+                            "values" if args.is_empty() => {
+                                let lt = CTy::list_of(*val.clone());
+                                self.reg.register(&lt);
+                                Ok((format!("ae_map_{sfx}_values(__a, {obj})"), lt))
+                            }
+                            _ => Err(C_LIMIT),
+                        };
+                    }
                     return match (ty, field.as_str()) {
                         (
                             CTy::ListInt
                             | CTy::ListFloat
                             | CTy::ListStr
                             | CTy::ListEnum(_)
-                            | CTy::ListModel(_),
+                            | CTy::ListModel(_)
+                            | CTy::ListAny(_),
                             "len",
                         ) if args.is_empty() => Ok((format!("((int64_t)({obj}).len)"), CTy::Int)),
                         (
@@ -3585,7 +4273,8 @@ impl<'a> CScope<'a> {
                             | CTy::ListFloat
                             | CTy::ListStr
                             | CTy::ListEnum(_)
-                            | CTy::ListModel(_),
+                            | CTy::ListModel(_)
+                            | CTy::ListAny(_),
                             "is_empty",
                         ) if args.is_empty() => Ok((format!("(({obj}).len == 0)"), CTy::Bool)),
                         (CTy::ListInt, "sum") if args.is_empty() => {
@@ -3597,7 +4286,7 @@ impl<'a> CScope<'a> {
                         (CTy::Str, "len") if args.is_empty() => {
                             Ok((format!("((int64_t)strlen({obj}))"), CTy::Int))
                         }
-                        (CTy::Str, "replace" | "replaceAll") if args.len() == 2 => {
+                        (CTy::Str, "replace" | "replace_all" | "replaceAll") if args.len() == 2 => {
                             let (from, _) = self.expr(&args[0].value)?;
                             let (to, _) = self.expr(&args[1].value)?;
                             Ok((
@@ -3618,6 +4307,78 @@ impl<'a> CScope<'a> {
                             let (needle, _) = self.expr(&args[0].value)?;
                             Ok((format!("(strstr({obj}, {needle}) != NULL)"), CTy::Bool))
                         }
+                        (CTy::Str, "starts_with" | "startsWith") if args.len() == 1 => {
+                            let (pfx, _) = self.expr(&args[0].value)?;
+                            Ok((format!("ae_str_starts_with({obj}, {pfx})"), CTy::Bool))
+                        }
+                        (CTy::Str, "ends_with" | "endsWith") if args.len() == 1 => {
+                            let (sfx, _) = self.expr(&args[0].value)?;
+                            Ok((format!("ae_str_ends_with({obj}, {sfx})"), CTy::Bool))
+                        }
+                        (CTy::Str, "index_of" | "indexOf") if args.len() == 1 => {
+                            let (needle, _) = self.expr(&args[0].value)?;
+                            Ok((format!("ae_str_index_of({obj}, {needle})"), CTy::Int))
+                        }
+                        (CTy::Str, "char_at" | "charAt") if args.len() == 1 => {
+                            let (idx, _) = self.expr(&args[0].value)?;
+                            Ok((format!("ae_str_char_at(__a, {obj}, {idx})"), CTy::Str))
+                        }
+                        (CTy::Str, "pad_start" | "padStart")
+                            if args.len() == 1 || args.len() == 2 =>
+                        {
+                            let (w, _) = self.expr(&args[0].value)?;
+                            let fill = if let Some(a) = args.get(1) {
+                                self.expr(&a.value)?.0
+                            } else {
+                                "\" \"".to_string()
+                            };
+                            Ok((
+                                format!("ae_str_pad(__a, {obj}, {w}, {fill}, true)"),
+                                CTy::Str,
+                            ))
+                        }
+                        (CTy::Str, "pad_end" | "padEnd") if args.len() == 1 || args.len() == 2 => {
+                            let (w, _) = self.expr(&args[0].value)?;
+                            let fill = if let Some(a) = args.get(1) {
+                                self.expr(&a.value)?.0
+                            } else {
+                                "\" \"".to_string()
+                            };
+                            Ok((
+                                format!("ae_str_pad(__a, {obj}, {w}, {fill}, false)"),
+                                CTy::Str,
+                            ))
+                        }
+                        (CTy::Int | CTy::Float, "to_fixed" | "toFixed") if args.len() <= 1 => {
+                            let digits = if let Some(a) = args.first() {
+                                self.expr(&a.value)?.0
+                            } else {
+                                "0LL".to_string()
+                            };
+                            Ok((
+                                format!("ae_num_to_fixed(__a, (double)({obj}), {digits})"),
+                                CTy::Str,
+                            ))
+                        }
+                        (
+                            t @ (CTy::ListInt
+                            | CTy::ListFloat
+                            | CTy::ListStr
+                            | CTy::ListEnum(_)
+                            | CTy::ListModel(_)
+                            | CTy::ListAny(_)),
+                            "appended",
+                        ) if args.len() == 1 => {
+                            let elem_ty = t.element()?;
+                            let val = self.typed_expr(&args[0].value, elem_ty)?;
+                            let src = self.materialize(&obj, &t);
+                            let dst = self.fresh("app");
+                            self.pending.push_str(&format!(
+                                "  {} {dst} = {{0}};\n  if ({src}.len > 0) {{ {dst}.data = ae_arena_alloc(__a, ({src}.len + 1) * sizeof(*{src}.data)); memcpy({dst}.data, {src}.data, {src}.len * sizeof(*{src}.data)); {dst}.len = {src}.len; {dst}.cap = {src}.len + 1; }}\n  AE_PUSH(__a, {dst}, {val});\n",
+                                t.c_type()
+                            ));
+                            Ok((dst, t))
+                        }
                         (CTy::Str, "is_empty") if args.is_empty() => {
                             Ok((format!("(({obj})[0] == '\\0')"), CTy::Bool))
                         }
@@ -3627,23 +4388,30 @@ impl<'a> CScope<'a> {
                         (CTy::Option(_), "is_none") if args.is_empty() => {
                             Ok((format!("(!({obj}).some)"), CTy::Bool))
                         }
-                        (CTy::Result(_), "is_ok") if args.is_empty() => {
+                        (CTy::Result(_, _), "is_ok") if args.is_empty() => {
                             Ok((format!("({obj}).ok"), CTy::Bool))
                         }
-                        (CTy::Result(_), "is_err") if args.is_empty() => {
+                        (CTy::Result(_, _), "is_err") if args.is_empty() => {
                             Ok((format!("!({obj}).ok"), CTy::Bool))
                         }
                         (CTy::Option(inner), "ok_or") if args.len() == 1 => {
                             let opt = self.materialize(&obj, &CTy::Option(inner.clone()));
-                            let (msg, _) = self.expr(&args[0].value)?;
-                            let ret = CTy::Result(inner);
-                            Ok((format!("(({}){{.ok={opt}.some, .val={opt}.val, .err={opt}.some ? NULL : ({msg})}})",ret.c_type()),ret))
+                            let (msg, err_ty) = self.expr(&args[0].value)?;
+                            let ret = CTy::Result(inner, Box::new(err_ty));
+                            self.reg.register(&ret);
+                            Ok((
+                                format!(
+                                    "(({}){{.ok={opt}.some, .val={opt}.val, .err=({msg})}})",
+                                    ret.c_type()
+                                ),
+                                ret,
+                            ))
                         }
-                        (t @ (CTy::Option(_) | CTy::Result(_)), "unwrap_or" | "unwrap") => {
+                        (t @ (CTy::Option(_) | CTy::Result(_, _)), "unwrap_or" | "unwrap") => {
                             let tmp = self.materialize(&obj, &t);
                             let (flag, inner) = match t {
                                 CTy::Option(inner) => ("some", inner),
-                                CTy::Result(inner) => ("ok", inner),
+                                CTy::Result(inner, _) => ("ok", inner),
                                 _ => unreachable!(),
                             };
                             if let Some(arg) = args.first() {
@@ -3680,7 +4448,18 @@ impl<'a> CScope<'a> {
                     return Ok(("ae_now_ms()".into(), CTy::Int));
                 }
 
-                if let Some(m) = self.models.records.get(n.as_str()) {
+                let resolved_model = self.models.records.get(n.as_str()).copied().or_else(|| {
+                    if !self.models.gen_models.contains_key(n.as_str()) {
+                        return None;
+                    }
+                    if let Some(CTy::Model(spec)) = &self.expected_ret {
+                        if spec.starts_with(&format!("{n}__G__")) {
+                            return self.models.records.get(spec.as_str()).copied();
+                        }
+                    }
+                    None
+                });
+                if let Some(m) = resolved_model {
                     let mut by_name: HashMap<String, String> = HashMap::new();
                     for (pos, a) in args.iter().enumerate() {
                         let fname = a
@@ -3725,39 +4504,78 @@ impl<'a> CScope<'a> {
                     ));
                 }
 
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    vals.push(self.expr(&a.value)?);
-                }
-
-                if (n == "ok" || n == "Ok") && vals.len() == 1 {
-                    let (v, ty) = vals.into_iter().next().unwrap();
-                    let rt = CTy::Result(Box::new(ty));
+                if (n == "ok" || n == "Ok") && args.len() == 1 {
+                    let (ok_hint, err_ty) = match &self.expected_ret {
+                        Some(CTy::Result(ok_t, err_t)) => (Some(*ok_t.clone()), *err_t.clone()),
+                        _ => (None, CTy::Str),
+                    };
+                    let (v, ty) = if let Some(oh) = ok_hint {
+                        let prev = self.expected_ret.replace(oh.clone());
+                        let res = self.expr(&args[0].value);
+                        self.expected_ret = prev;
+                        let (val, _) = res?;
+                        (val, oh)
+                    } else {
+                        self.expr(&args[0].value)?
+                    };
+                    let rt = CTy::Result(Box::new(ty), Box::new(err_ty));
+                    self.reg.register(&rt);
                     return Ok((
-                        format!(
-                            "(({}){{ .ok = true, .val = ({v}), .err = NULL }})",
-                            rt.c_type()
-                        ),
+                        format!("(({}){{ .ok = true, .val = ({v}) }})", rt.c_type()),
                         rt,
                     ));
                 }
-                if (n == "err" || n == "Err") && vals.len() == 1 {
-                    let (msg, _) = vals.into_iter().next().unwrap();
-                    if let Some(rt @ CTy::Result(_)) = &self.expected_ret {
-                        return Ok((
-                            format!("(({}){{ .ok = false, .err = ({msg}) }})", rt.c_type()),
-                            rt.clone(),
-                        ));
+                if (n == "err" || n == "Err") && args.len() == 1 {
+                    if let Some(rt) = self.expected_ret.clone() {
+                        if let CTy::Result(_, err_t) = &rt {
+                            let msg = self.typed_expr(&args[0].value, (**err_t).clone())?;
+                            self.reg.register(&rt);
+                            return Ok((
+                                format!("(({}){{ .ok = false, .err = ({msg}) }})", rt.c_type()),
+                                rt,
+                            ));
+                        }
                     }
                     return Err(C_LIMIT);
                 }
-                if (n == "some" || n == "Some") && vals.len() == 1 {
-                    let (v, ty) = vals.into_iter().next().unwrap();
+                if (n == "some" || n == "Some") && args.len() == 1 {
+                    let inner_hint = match &self.expected_ret {
+                        Some(CTy::Option(inner)) => Some(*inner.clone()),
+                        _ => None,
+                    };
+                    let (v, ty) = if let Some(ih) = inner_hint {
+                        let prev = self.expected_ret.replace(ih.clone());
+                        let res = self.expr(&args[0].value);
+                        self.expected_ret = prev;
+                        let (val, _) = res?;
+                        (val, ih)
+                    } else {
+                        self.expr(&args[0].value)?
+                    };
                     let ot = CTy::Option(Box::new(ty));
+                    self.reg.register(&ot);
                     return Ok((
                         format!("(({}){{ .some = true, .val = ({v}) }})", ot.c_type()),
                         ot,
                     ));
+                }
+
+                if let Some((cname, ret)) = self.functions.get(n.as_str()).cloned() {
+                    let param_tys = self.fn_params.get(n.as_str());
+                    let mut cargs = vec!["__a".to_string()];
+                    for (idx, a) in args.iter().enumerate() {
+                        if let Some(pt) = param_tys.and_then(|v| v.get(idx)) {
+                            cargs.push(self.typed_expr(&a.value, pt.clone())?);
+                        } else {
+                            cargs.push(self.expr(&a.value)?.0);
+                        }
+                    }
+                    return Ok((format!("{cname}({})", cargs.join(", ")), ret));
+                }
+
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.expr(&a.value)?);
                 }
 
                 if n == "print" && vals.len() == 1 {
@@ -3780,17 +4598,14 @@ impl<'a> CScope<'a> {
                         | CTy::ListFloat
                         | CTy::ListStr
                         | CTy::ListEnum(_)
-                        | CTy::ListModel(_) => {
-                            Ok((format!("((int64_t)({}).len)", vals[0].0), CTy::Int))
-                        }
+                        | CTy::ListModel(_)
+                        | CTy::ListAny(_)
+                        | CTy::Map(_) => Ok((format!("((int64_t)({}).len)", vals[0].0), CTy::Int)),
                         _ => Err(C_LIMIT),
                     };
                 }
 
-                let (cname, ret) = self.functions.get(n.as_str()).ok_or(C_LIMIT)?;
-                let mut cargs = vec!["__a".to_string()];
-                cargs.extend(vals.into_iter().map(|(v, _)| v));
-                Ok((format!("{cname}({})", cargs.join(", ")), ret.clone()))
+                Err(C_LIMIT)
             }
             _ => Err(C_LIMIT),
         }
@@ -4393,6 +5208,56 @@ static inline const char *ae_str_replace(AeArena *a, const char *s, const char *
   strcpy(dst, s);
   return out;
 }
+static inline bool ae_str_starts_with(const char *s, const char *pfx) {
+  size_t lp = strlen(pfx);
+  return strncmp(s, pfx, lp) == 0;
+}
+static inline bool ae_str_ends_with(const char *s, const char *sfx) {
+  size_t ls = strlen(s), lf = strlen(sfx);
+  return ls >= lf && memcmp(s + ls - lf, sfx, lf) == 0;
+}
+static inline int64_t ae_str_index_of(const char *s, const char *needle) {
+  const char *p = strstr(s, needle);
+  return p ? (int64_t)(p - s) : -1;
+}
+static inline const char *ae_str_char_at(AeArena *a, const char *s, int64_t idx) {
+  size_t n = strlen(s);
+  if (idx < 0 || (size_t)idx >= n) return "";
+  char *out = (char*)ae_arena_alloc(a, 2);
+  out[0] = s[idx];
+  out[1] = '\0';
+  return out;
+}
+static inline const char *ae_str_pad(AeArena *a, const char *s, int64_t width, const char *fill, bool start) {
+  size_t n = strlen(s);
+  if (width <= 0 || (size_t)width <= n) return s;
+  size_t target = (size_t)width;
+  size_t pad = target - n;
+  size_t flen = (fill && fill[0]) ? strlen(fill) : 1;
+  const char *fsrc = (fill && fill[0]) ? fill : " ";
+  char *out = (char*)ae_arena_alloc(a, target + 1);
+  if (start) {
+    for (size_t i = 0; i < pad; ++i) out[i] = fsrc[i % flen];
+    memcpy(out + pad, s, n);
+  } else {
+    memcpy(out, s, n);
+    for (size_t i = 0; i < pad; ++i) out[n + i] = fsrc[i % flen];
+  }
+  out[target] = '\0';
+  return out;
+}
+static inline const char *ae_num_to_fixed(AeArena *a, double v, int64_t digits) {
+  if (digits < 0) digits = 0;
+  if (digits > 20) digits = 20;
+  char buf[128];
+  int n = snprintf(buf, sizeof(buf), "%.*f", (int)digits, v);
+  if (n < 0) return "0";
+  size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+  char *out = (char*)ae_arena_alloc(a, len + 1);
+  memcpy(out, buf, len);
+  out[len] = '\0';
+  return out;
+}
 
 static inline AeListI64 ae_list_i64_from(AeArena *a, const int64_t *src, size_t n) {
   int64_t *p = (int64_t*)ae_arena_alloc(a, n * sizeof(int64_t));
@@ -4792,6 +5657,31 @@ static const char *ae_json_array_elem(AeArena *a, const char *arr, size_t target
     p = ae_json_skip_val(p);
     p = ae_json_ws(p);
     if (*p == ',') ++p;
+    ++idx;
+  }
+}
+
+static bool ae_json_obj_entry(AeArena *a, const char *obj, size_t target_idx, const char **key_out, const char **val_out) {
+  if (!obj) return false;
+  const char *p = ae_json_ws(obj);
+  if (*p != '{') return false;
+  ++p;
+  size_t idx = 0;
+  for (;;) {
+    p = ae_json_ws(p);
+    if (!*p || *p == '}') return false;
+    if (*p == ',') { ++p; continue; }
+    if (*p != '"') return false;
+    const char *key_str = ae_json_extract_val(a, p, &p);
+    p = ae_json_ws(p);
+    if (*p != ':') return false;
+    ++p;
+    if (idx == target_idx) {
+      if (key_out) *key_out = key_str ? key_str : "";
+      if (val_out) *val_out = ae_json_extract_val(a, p, NULL);
+      return true;
+    }
+    p = ae_json_skip_val(p);
     ++idx;
   }
 }

@@ -30,13 +30,14 @@ fn install_snippet(name: String, version: String) -> String {
   "onza add {name} --registry https://registry.onza.dev --version {version}"
 }
 
+@prefix "/api/packages"
 service RegistryApi {
-  @get "/api/packages"
+  @get "/"
   fn list_packages() -> List<RegistryPackage> uses [db.read] {
     db.all("RegistryPackage")
   }
 
-  @get "/api/packages/:name"
+  @get "/:name"
   fn get_package(name: String) -> Result<RegistryPackage, String> uses [db.read] {
     let items = db.where("RegistryPackage", name: name)
     if items.len() == 0 {
@@ -45,14 +46,14 @@ service RegistryApi {
     ok(items[0])
   }
 
-  @post "/api/packages/publish"
+  @post "/publish"
   fn publish_package(
     name: String,
     version: String,
     description: String,
-    license: String,
-    permissions: String,
-    integrity: String
+    license: String = "MIT",
+    permissions: String = "[]",
+    integrity: String = ""
   ) -> Result<RegistryPackage, String> uses [db.read, db.write] {
     let clean = name.trim().to_lower()
     if clean.len() < 2 {
@@ -79,7 +80,7 @@ service RegistryApi {
     ok(pkg)
   }
 
-  @post "/api/packages/seed"
+  @post "/seed"
   fn seed_official() -> Int uses [db.read, db.write] {
     if db.count("RegistryPackage") > 0 {
       return db.count("RegistryPackage")

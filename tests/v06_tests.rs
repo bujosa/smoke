@@ -587,7 +587,7 @@ fn v06_formatter_is_idempotent_and_preserves_real_projects() {
         "apps/shop/components.ae",
         "apps/shop.ae",
         "apps/todo.ae",
-        "examples/tasks.ae",
+        "examples/tasks.oz",
     ] {
         let raw = fs::read_to_string(path).unwrap();
         let once = format_source(&raw);
@@ -671,9 +671,9 @@ fn v06_mcp_server_lifecycle_and_all_tools() {
         sym_resp
     );
 
-    // tools/call: aether_test on examples/tasks.ae
+    // tools/call: aether_test on examples/tasks.oz
     let tst_call = parse_json(
-        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aether_test","arguments":{"file":"examples/tasks.ae"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aether_test","arguments":{"file":"examples/tasks.oz"}}}"#,
     )
     .unwrap();
     let tst_resp = mcp.handle_message(&tst_call).unwrap();

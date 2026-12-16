@@ -49,13 +49,13 @@ jobs:
           node scripts/check-hello.mjs 250 8 bun
       - name: Check & test example Aether apps
         run: |
-          ./target/release/aether check examples/tasks.ae
-          ./target/release/aether test examples/tasks.ae
+          ./target/release/aether check examples/tasks.oz
+          ./target/release/aether test examples/tasks.oz
           ./target/release/aether check apps/todo.ae
           ./target/release/aether test apps/todo.ae
           ./target/release/aether check apps/shop.ae --json
           ./target/release/aether test apps/shop.ae
-          ./target/release/aether fmt examples/tasks.ae >/dev/null
+          ./target/release/aether fmt examples/tasks.oz >/dev/null
           ./target/release/aether openapi apps/shop.ae | grep -q '"3.1.0"'
           ./target/release/aether migrate apps/shop.ae | grep -q 'ON DELETE CASCADE'
           ./target/release/aether context apps/shop.ae --json | grep -q '"ok": true'

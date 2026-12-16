@@ -489,7 +489,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
     let dir = std::env::temp_dir().join(format!("aether_treeshake_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
 
-    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.oki");
+    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.oz");
     let res = analyze_file(&hello).unwrap();
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 

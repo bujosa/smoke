@@ -2,6 +2,23 @@
 
 All notable changes to **Onza (`.oz`)** are documented in this file.
 
+## [1.9.0] - 2026-12-16
+
+### Language Cleanliness & Complex Type System
+- **First-Class `type` Aliases (Simple & Generic)**: Contextual `type UserId = String`, `type ApiResult<T> = Result<T, String>`, and `type UserPage = Page<User>` with cross-module imports, cycle detection (`E0156`), arity validation (`E0157`), and zero-cost expansion across JS, WASM, C11, Rust, Zig, and OpenAPI.
+- **Generic Enums (`enum Remote<T>`, `enum Either<L, R>`)**: Parameterized algebraic enums with variant type inference, exhaustive `match` checking (`E0120`), `if` branch type joining, OpenAPI 3.1 schema specialization, JS runtime decoders, and native C11 monomorphization.
+- **Service Route Prefixes (`@prefix "/api/..."`)**: Group related endpoints under a shared service prefix (`@prefix "/api/v1/tasks"` + `@get "/"`, `@get "/:id"`), composing cleanly with `@use(...)`, OpenAPI, Node/Bun, Edge, and C11.
+- **Default Parameter Values (`fn list(limit: Int = 20, offset: Int = 0)`)**: Supported on top-level `fn`, `impl` methods, `service` methods, `view` methods, named-argument skipping (`greet("Ada", punct: "?")`), HTTP query/JSON body fallbacks (Node, Edge, and C11), and OpenAPI (`required: false`), with ordering diagnostics (`E0023`).
+- **Read-Only `db.sql` Projection Models**: Analytics/aggregate DTO models passed to `db.sql("Summary", ...)` no longer require a fake `id: String` primary key and no longer emit dummy database tables across SQLite, PostgreSQL, MySQL, and Native C11.
+- **Unified `snake_case` Stdlib & UI Consistency**: Added `replace_all`, `pad_start`, `pad_end`, `index_of`, `char_at`, `find_index`, `for_each`, `to_fixed`, and immutable `list.appended(x)` across JS, Rust, and C11; added `Column(align, justify)` on Web & Mobile; accepted both `bind state` and `bind(state)`; added `http.mock_header` / `http.mock_clear` with clearer `E0114` hints.
+- **Examples Standardized to `.oz`**: Migrated all 35 legacy `.oki`/`.ae` example files in `examples/` to `.oz` while preserving full compiler backwards compatibility.
+
+### Native C11 Complex-Type Parity (`--target c`)
+- **Native C11 `Map<V>`**: Arena-allocated insertion-ordered maps (`{ "k": v }`, `{:}`, `m["k"]`, `.get`, `.has`, `.set`, `.remove`, `.len`, `.is_empty`, `.keys`, `.values`) with full JSON serialization and HTTP JSON body decoding.
+- **Native C11 Recursive `List<List<T>>` & `List<Option<T>>`**: Demand-driven typed container codegen supporting arbitrary nesting depth (`List<List<Int>>`, `List<Option<Int>>`, `List<Map<V>>`, `Map<List<T>>`).
+- **Native C11 Generic `Model<T>` & Generic `Enum<T>` Monomorphization**: Automatic compile-time specialization (`Page<User>` -> `M_Page__G__User`, `Remote<User>` -> `E_Remote__G__User`) with full JSON/HTTP parity.
+- **Native C11 Custom `Result<T, E>` Errors**: Structured error models/enums in `Result<T, ApiError>` with `ok`, `err`, `?` propagation, `match`, and HTTP 400 JSON error serialization.
+
 ## [1.8.0] - 2026-12-16
 
 ### Language & Type System

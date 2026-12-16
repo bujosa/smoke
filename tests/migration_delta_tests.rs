@@ -10,8 +10,8 @@ use aether::json_parse::parse_json;
 use aether::mcp::McpServer;
 use aether::migrate::{build_delta, build_migration_with_dialect, SqlDialect::*};
 
-const BEFORE: &str = include_str!("../examples/migrations/before.ae");
-const AFTER: &str = include_str!("../examples/migrations/after.ae");
+const BEFORE: &str = include_str!("../examples/migrations/before.oz");
+const AFTER: &str = include_str!("../examples/migrations/after.oz");
 
 fn program(src: &str) -> Program {
     let res = aether::analyze("model.ae", src);

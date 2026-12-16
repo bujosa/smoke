@@ -1,19 +1,22 @@
-// Onza v1.8 Example — Production Multi-Tenant SaaS Starter
-// Demonstrates: Middleware (@before, @middleware, @use, @on_error), @rate_limit, @cache,
-// @worker + @retries, @every, @cron, raw db.sql analytics, @timestamps, and @soft_delete.
+// Onza v1.9 Example — Production Multi-Tenant SaaS Starter
+// Demonstrates: @prefix, type aliases, default params, read-only db.sql DTOs (no fake id),
+// Middleware (@before, @middleware, @use, @on_error), @rate_limit, @cache, @worker, @cron.
+
+type TenantId = String
+type ApiResult<T> = Result<T, String>
 
 @timestamps
 @soft_delete
 model Project {
   id: String
-  @index tenant_id: String
+  @index tenant_id: TenantId
   name: String
   status: String
   monthly_budget_cents: Int
 }
 
 model TenantSummary {
-  id: String
+  tenant_id: TenantId
   total_projects: Int
 }
 
@@ -44,19 +47,20 @@ fn format_api_error(status: Int, message: String, path: String) -> ApiError {
   ApiError(status: status, message: "SaaS Error: {message}", path: path)
 }
 
+@prefix "/api"
 @use(require_tenant)
 service ProjectsApi {
-  @get "/api/projects"
+  @get "/projects"
   @cache 15
   @rate_limit 120
-  fn list() -> List<Project> uses [db.read, net] {
+  fn list(limit: Int = 50) -> List<Project> uses [db.read, net] {
     let tid = http.ctx("tenant_id").unwrap_or("default")
-    db.where("Project", tenant_id: tid)
+    db.where("Project", tenant_id: tid, limit: limit)
   }
 
-  @post "/api/projects"
+  @post "/projects"
   @rate_limit 30
-  fn create(name: String, monthly_budget_cents: Int) -> Result<Project, String> uses [db.write, net] {
+  fn create(name: String, monthly_budget_cents: Int = 0) -> ApiResult<Project> uses [db.write, net] {
     let tid = http.ctx("tenant_id").unwrap_or("default")
     let clean = name.trim()
     if clean.len() < 2 {
@@ -74,11 +78,11 @@ service ProjectsApi {
     ok(proj)
   }
 
-  @get "/api/analytics/tenants"
+  @get "/analytics/tenants"
   fn tenant_totals() -> List<TenantSummary> uses [db.read] {
     db.sql(
       "TenantSummary",
-      "SELECT tenant_id AS id, COUNT(*) AS total_projects FROM Project WHERE deleted_at IS NULL GROUP BY tenant_id",
+      "SELECT tenant_id, COUNT(*) AS total_projects FROM Project WHERE deleted_at IS NULL GROUP BY tenant_id",
       []
     )
   }

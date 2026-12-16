@@ -190,6 +190,7 @@ const db = (() => {
       await __mongoClient.connect();
       __mdb = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined);
       for (const [name, model] of Object.entries(schema)) {
+        if (model.projection) continue;
         const fields = new Map(model.fields.map(f => [f.name, f]));
         const collName = model.table || name;
         const coll = __mdb.collection(collName);

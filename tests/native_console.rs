@@ -51,8 +51,8 @@ impl Drop for Project {
 #[test]
 fn hello_and_string_functions_are_standalone_executables() {
     let app = Project::new();
-    app.expect(include_str!("../examples/hola.oki"), "Hello, world!\n");
-    app.expect(include_str!("../examples/nativo.oki"), "¡Hola, David!\n");
+    app.expect(include_str!("../examples/hola.oz"), "Hello, world!\n");
+    app.expect(include_str!("../examples/nativo.oz"), "¡Hola, David!\n");
 }
 #[test]
 fn braces_quotes_unicode_and_reused_values_are_data() {
@@ -71,7 +71,7 @@ fn main() {
 #[test]
 fn unsupported_programs_do_not_fall_back_or_replace_a_previous_binary() {
     let app = Project::new();
-    app.expect(include_str!("../examples/hola.oki"), "Hello, world!\n");
+    app.expect(include_str!("../examples/hola.oz"), "Hello, world!\n");
     let before = fs::read(app.executable()).unwrap();
     for src in [
         "view Home() uses [ui] {\n  render {\n    Page(title: \"Hi\") { Heading(\"Hi\") }\n  }\n}\nroute \"/\" -> Home\n",
@@ -99,9 +99,9 @@ fn main() {
         "10 5\n",
     );
 
-    // Compile examples/hello.oki (HTTP service) straight to native Rust executable
+    // Compile examples/hello.oz (HTTP service) straight to native Rust executable
     let app = Project::new();
-    let build = app.build(include_str!("../examples/hello.oki"));
+    let build = app.build(include_str!("../examples/hello.oz"));
     assert!(build.status.success(), "{build:?}");
     assert!(app.executable().is_file());
 }

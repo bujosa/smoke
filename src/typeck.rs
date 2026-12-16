@@ -26,7 +26,7 @@ pub enum Ty {
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     Model(String, Vec<Ty>),
-    Enum(String),
+    Enum(String, Vec<Ty>),
     Action(Vec<Ty>),
     Channel(Box<Ty>),
     Routine(Box<Ty>),
@@ -57,12 +57,12 @@ impl Ty {
             Ty::Map(t) => format!("Map<{}>", t.display()),
             Ty::Option(t) => format!("Option<{}>", t.display()),
             Ty::Result(ok, err) => format!("Result<{}, {}>", ok.display(), err.display()),
-            Ty::Model(n, args) if !args.is_empty() => format!(
+            Ty::Model(n, args) | Ty::Enum(n, args) if !args.is_empty() => format!(
                 "{}<{}>",
                 n,
                 args.iter().map(Ty::display).collect::<Vec<_>>().join(", ")
             ),
-            Ty::Param(n, _) | Ty::Model(n, _) | Ty::Enum(n) => n.clone(),
+            Ty::Param(n, _) | Ty::Model(n, _) | Ty::Enum(n, _) => n.clone(),
             Ty::Channel(t) => format!("Channel<{}>", t.display()),
             Ty::Routine(t) => format!("Routine<{}>", t.display()),
             Ty::Action(args) if args.is_empty() => "Action".to_string(),
@@ -89,7 +89,7 @@ impl Ty {
                 t.bind(v, types);
                 e.bind(err, types);
             }
-            (Ty::Model(n, ts), Ty::Model(m, vs)) if n == m => {
+            (Ty::Model(n, ts), Ty::Model(m, vs)) | (Ty::Enum(n, ts), Ty::Enum(m, vs)) if n == m => {
                 for (t, v) in ts.iter().zip(vs) {
                     t.bind(v, types);
                 }
@@ -108,6 +108,9 @@ impl Ty {
         match self {
             Ty::Model(n, ts) => {
                 Ty::Model(n.clone(), ts.iter().map(|t| t.substitute(types)).collect())
+            }
+            Ty::Enum(n, ts) => {
+                Ty::Enum(n.clone(), ts.iter().map(|t| t.substitute(types)).collect())
             }
             Ty::Param(n, _) => types.get(n).cloned().unwrap_or(Ty::Unknown),
             Ty::List(t) => Ty::List(inner(t)),
@@ -131,7 +134,7 @@ fn is_compatible(expected: &Ty, actual: &Ty, exact: bool) -> bool {
         return true;
     }
     match (expected, actual) {
-        (Ty::Model(n, ts), Ty::Model(m, vs)) => {
+        (Ty::Model(n, ts), Ty::Model(m, vs)) | (Ty::Enum(n, ts), Ty::Enum(m, vs)) => {
             n == m
                 && ts.len() == vs.len()
                 && ts.iter().zip(vs).all(|(t, v)| is_compatible(t, v, exact))
@@ -335,10 +338,15 @@ const STR_METHODS: &[&str] = &[
     "slice",
     "split",
     "replace",
+    "replace_all",
     "replaceAll",
+    "pad_start",
+    "pad_end",
     "padStart",
     "padEnd",
+    "index_of",
     "indexOf",
+    "char_at",
     "charAt",
     "chars",
     "repeat",
@@ -352,9 +360,11 @@ const LIST_METHODS: &[&str] = &[
     "first",
     "last",
     "push",
+    "appended",
     "filter",
     "map",
     "find",
+    "find_index",
     "findIndex",
     "any",
     "all",
@@ -369,7 +379,9 @@ const LIST_METHODS: &[&str] = &[
     "skip",
     "concat",
     "reverse",
+    "index_of",
     "indexOf",
+    "for_each",
     "forEach",
     "reduce",
     "flat",
@@ -382,7 +394,7 @@ const LIST_METHODS: &[&str] = &[
 const MAP_METHODS: &[&str] = &[
     "len", "is_empty", "get", "has", "set", "remove", "keys", "values",
 ];
-const NUM_METHODS: &[&str] = &["toFixed", "toString", "to_string"];
+const NUM_METHODS: &[&str] = &["to_fixed", "toFixed", "toString", "to_string"];
 const BOOL_METHODS: &[&str] = &["toString", "to_string"];
 const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or"];
 const OPTION_METHODS: &[&str] = &["is_some", "is_none", "unwrap", "unwrap_or", "ok_or"];
@@ -615,7 +627,7 @@ impl TypeChecker {
             let target_ty = if is_model {
                 Ty::Model(ti.target_name.clone(), vec![])
             } else {
-                Ty::Enum(ti.target_name.clone())
+                Ty::Enum(ti.target_name.clone(), vec![])
             };
             let mut self_map = HashMap::new();
             self_map.insert("Self".to_string(), target_ty);
@@ -774,6 +786,7 @@ impl TypeChecker {
                 }
                 Item::Import(_)
                 | Item::Enum(_)
+                | Item::TypeAlias(_)
                 | Item::TraitImpl(_)
                 | Item::Route(_)
                 | Item::Const(_) => {}
@@ -905,7 +918,13 @@ impl TypeChecker {
                             .collect(),
                     )
                 } else if self.enums.contains_key(name) {
-                    Ty::Enum(name.to_string())
+                    Ty::Enum(
+                        name.to_string(),
+                        te.args
+                            .iter()
+                            .map(|a| self.resolve_scoped(a, params))
+                            .collect(),
+                    )
                 } else {
                     Ty::Unknown
                 }
@@ -1054,6 +1073,15 @@ impl TypeChecker {
 
         for p in &view.params {
             let pty = self.resolve_type(&p.ty);
+            if let Some(def) = &p.default {
+                let dty = self.infer_expr(def, &self.consts.clone());
+                self.expect_type(
+                    &pty,
+                    &dty,
+                    def.span,
+                    &format!("default value of view parameter '{}'", p.name),
+                );
+            }
             env.insert(p.name.clone(), Binding::immutable(pty));
         }
         for s in &view.states {
@@ -1282,6 +1310,15 @@ impl TypeChecker {
         let mut env = outer_env.clone();
         for p in &f.params {
             let pty = self.resolve_type(&p.ty);
+            if let Some(def) = &p.default {
+                let dty = self.infer_expr(def, outer_env);
+                self.expect_type(
+                    &pty,
+                    &dty,
+                    def.span,
+                    &format!("default value of parameter '{}'", p.name),
+                );
+            }
             env.insert(p.name.clone(), Binding::immutable(pty));
         }
 
@@ -1529,7 +1566,7 @@ impl TypeChecker {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
             ("Select", "value") => {
-                if !matches!(actual, Ty::Str | Ty::Enum(_)) {
+                if !matches!(actual, Ty::Str | Ty::Enum(_, _)) {
                     self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
                 }
             }
@@ -1972,7 +2009,7 @@ impl TypeChecker {
                                 | Ty::Option(_)
                                 | Ty::Result(..)
                                 | Ty::Model(..)
-                                | Ty::Enum(_)
+                                | Ty::Enum(_, _)
                                 | Ty::Param(..)
                         ) {
                             self.shown_parts.insert(e.span);
@@ -2139,7 +2176,10 @@ impl TypeChecker {
                 if let ExprKind::Ident(root) = &object.kind {
                     if let Some(ed) = self.enums.get(root) {
                         if ed.variants.iter().any(|v| v.name == *field) {
-                            return Ty::Enum(ed.name.clone());
+                            return Ty::Enum(
+                                ed.name.clone(),
+                                vec![Ty::Unknown; ed.type_params.len()],
+                            );
                         }
                         return Ty::Unknown;
                     }
@@ -2683,6 +2723,8 @@ impl TypeChecker {
                             "set_ctx"
                             | "set_response_header"
                             | "set_cookie"
+                            | "mock_header"
+                            | "mock_clear"
                             | "set_header"
                             | "clear" => Ty::Void,
                             _ => Ty::Unknown,
@@ -2901,7 +2943,10 @@ impl TypeChecker {
                     // Enum constructor, Enum.values(), Enum.parse(text), or static `impl` method
                     if let Some(ed) = self.enums.get(root).cloned() {
                         if field == "values" {
-                            return Ty::List(Box::new(Ty::Enum(ed.name)));
+                            return Ty::List(Box::new(Ty::Enum(
+                                ed.name,
+                                vec![Ty::Unknown; ed.type_params.len()],
+                            )));
                         }
                         if field == "parse" {
                             if let Some(arg0) = args.first() {
@@ -2916,20 +2961,45 @@ impl TypeChecker {
                             for a in args.iter().skip(1) {
                                 self.infer_expr(&a.value, env);
                             }
-                            return Ty::Option(Box::new(Ty::Enum(ed.name)));
+                            return Ty::Option(Box::new(Ty::Enum(
+                                ed.name,
+                                vec![Ty::Unknown; ed.type_params.len()],
+                            )));
                         }
                         if let Some(ev) = ed.variants.iter().find(|v| v.name == *field) {
+                            let mut inferred_args = vec![Ty::Unknown; ed.type_params.len()];
                             if let (Some(payload_te), Some(arg0)) = (&ev.payload, args.first()) {
-                                let expected = self.resolve_type(payload_te);
-                                let actual = self.infer_expr(&arg0.value, env);
-                                self.expect_type(
-                                    &expected,
-                                    &actual,
-                                    arg0.value.span,
-                                    &format!("payload of '{}.{}'", ed.name, ev.name),
-                                );
+                                if ed.type_params.is_empty() {
+                                    let expected = self.resolve_type(payload_te);
+                                    let actual = self.infer_expr(&arg0.value, env);
+                                    self.expect_type(
+                                        &expected,
+                                        &actual,
+                                        arg0.value.span,
+                                        &format!("payload of '{}.{}'", ed.name, ev.name),
+                                    );
+                                } else {
+                                    let template = self.resolve_scoped(payload_te, &ed.type_params);
+                                    let actual = self.infer_expr(&arg0.value, env);
+                                    let mut bindings = HashMap::new();
+                                    template.bind(&actual, &mut bindings);
+                                    let concrete = template.substitute(&bindings);
+                                    self.expect_type(
+                                        &concrete,
+                                        &actual,
+                                        arg0.value.span,
+                                        &format!("payload of '{}.{}'", ed.name, ev.name),
+                                    );
+                                    inferred_args = ed
+                                        .type_params
+                                        .iter()
+                                        .map(|tp| {
+                                            bindings.get(&tp.name).cloned().unwrap_or(Ty::Unknown)
+                                        })
+                                        .collect();
+                                }
                             }
-                            return Ty::Enum(ed.name);
+                            return Ty::Enum(ed.name, inferred_args);
                         }
                         if let Some((mangled, has_self, sig)) = self
                             .impl_methods
@@ -3120,7 +3190,7 @@ impl TypeChecker {
                 .unwrap_or_default();
             for (tparam, req_traits) in &sig.trait_bounds {
                 match bindings.get(tparam) {
-                    Some(Ty::Model(mname, _)) | Some(Ty::Enum(mname)) => {
+                    Some(Ty::Model(mname, _)) | Some(Ty::Enum(mname, _)) => {
                         for tr_name in req_traits {
                             if !self
                                 .trait_impls
@@ -3879,7 +3949,7 @@ impl TypeChecker {
                     return Ty::Unknown;
                 }
                 match method {
-                    "len" | "indexOf" => Ty::Int,
+                    "len" | "index_of" | "indexOf" => Ty::Int,
                     "is_empty" | "contains" | "includes" | "starts_with" | "ends_with"
                     | "startsWith" | "endsWith" => Ty::Bool,
                     "split" | "chars" => Ty::List(Box::new(Ty::Str)),
@@ -3949,19 +4019,33 @@ impl TypeChecker {
                 let arity = match method {
                     "sorted" | "flat" => (0, 1),
                     "reduce" => (2, 2),
-                    "filter" | "map" | "find" | "findIndex" | "some" | "any" | "all" | "every"
-                    | "forEach" | "flat_map" | "flatMap" | "contains" | "includes" | "indexOf"
-                    | "take" | "skip" | "push" => (1, 1),
+                    "filter" | "map" | "find" | "find_index" | "findIndex" | "some" | "any"
+                    | "all" | "every" | "for_each" | "forEach" | "flat_map" | "flatMap"
+                    | "contains" | "includes" | "index_of" | "indexOf" | "take" | "skip"
+                    | "push" | "appended" => (1, 1),
                     "len" | "is_empty" | "first" | "last" | "sum" | "unique" => (0, 0),
                     _ => (0, usize::MAX),
                 };
                 self.method_arity(method, method_span, args.len(), arity.0, arity.1);
                 match method {
-                    "len" | "indexOf" => {
+                    "len" | "index_of" | "indexOf" => {
                         for a in args {
                             self.infer_expr(&a.value, env);
                         }
                         Ty::Int
+                    }
+                    "appended" => {
+                        if let Some(arg) = args.first() {
+                            let val_ty = self.infer_expr(&arg.value, env);
+                            let next = self.collection_element(
+                                elem.as_ref().clone(),
+                                val_ty,
+                                arg.value.span,
+                                "argument of 'appended'",
+                            );
+                            return Ty::List(Box::new(next));
+                        }
+                        Ty::List(elem.clone())
                     }
                     "push" => {
                         if let Some((name, _)) = root_ident_of_target(receiver) {
@@ -4082,7 +4166,7 @@ impl TypeChecker {
                         }
                         Ty::List(elem.clone())
                     }
-                    "findIndex" | "some" | "every" | "any" | "all" => {
+                    "find_index" | "findIndex" | "some" | "every" | "any" | "all" => {
                         if let Some(arg) = args.first() {
                             let ty = self.infer_list_callback(
                                 &arg.value,
@@ -4091,7 +4175,7 @@ impl TypeChecker {
                             );
                             self.check_bool_cond(&ty, arg.value.span);
                         }
-                        if method == "findIndex" {
+                        if matches!(method, "find_index" | "findIndex") {
                             Ty::Int
                         } else {
                             Ty::Bool
@@ -4127,7 +4211,7 @@ impl TypeChecker {
                         }
                         Ty::List(elem.clone())
                     }
-                    "forEach" => {
+                    "for_each" | "forEach" => {
                         if let Some(arg0) = args.first() {
                             self.infer_list_callback(&arg0.value, &[elem.as_ref().clone()], env);
                         }
@@ -4201,7 +4285,7 @@ impl TypeChecker {
             }
             Ty::Int | Ty::Float => {
                 let range = match method {
-                    "toFixed" => Some((0, 100, "decimal places")),
+                    "to_fixed" | "toFixed" => Some((0, 100, "decimal places")),
                     "toString" => Some((2, 36, "radix")),
                     "to_string" => None,
                     _ => {
@@ -4247,7 +4331,7 @@ impl TypeChecker {
                 }
                 Ty::Str
             }
-            Ty::Enum(ename) => {
+            Ty::Enum(ename, _) => {
                 if let Some((mangled, has_self, sig)) = self
                     .impl_methods
                     .get(&(ename.clone(), method.to_string()))
@@ -4880,7 +4964,7 @@ impl TypeChecker {
                     span,
                     ..
                 } => {
-                    if *subj_ty != Ty::Enum(enum_name.clone()) {
+                    if !matches!(subj_ty, Ty::Enum(n, _) if n == enum_name) {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0111",
@@ -4932,9 +5016,22 @@ impl TypeChecker {
                 let bty = self
                     .enums
                     .get(enum_name)
-                    .and_then(|ed| ed.variants.iter().find(|v| v.name == *variant))
-                    .and_then(|v| v.payload.as_ref())
-                    .map(|te| self.resolve_type(te))
+                    .and_then(|ed| {
+                        let v = ed.variants.iter().find(|v| v.name == *variant)?;
+                        let te = v.payload.as_ref()?;
+                        if ed.type_params.is_empty() {
+                            Some(self.resolve_type(te))
+                        } else {
+                            let template = self.resolve_scoped(te, &ed.type_params);
+                            let mut subst = HashMap::new();
+                            if let Ty::Enum(_, subj_args) = subj_ty {
+                                for (tp, arg) in ed.type_params.iter().zip(subj_args.iter()) {
+                                    subst.insert(tp.name.clone(), arg.clone());
+                                }
+                            }
+                            Some(template.substitute(&subst))
+                        }
+                    })
                     .unwrap_or(Ty::Unknown);
                 env.insert(b.clone(), Binding::immutable(bty));
             }
@@ -4989,6 +5086,14 @@ fn join_types(a: &Ty, b: &Ty) -> Ty {
             (Ty::Option(t1), Ty::Option(t2)) => Ty::Option(Box::new(join_types(t1, t2))),
             (Ty::List(t1), Ty::List(t2)) => Ty::List(Box::new(join_types(t1, t2))),
             (Ty::Map(t1), Ty::Map(t2)) => Ty::Map(Box::new(join_types(t1, t2))),
+            (Ty::Model(n, ts), Ty::Model(m, vs)) if n == m && ts.len() == vs.len() => Ty::Model(
+                n.clone(),
+                ts.iter().zip(vs).map(|(x, y)| join_types(x, y)).collect(),
+            ),
+            (Ty::Enum(n, ts), Ty::Enum(m, vs)) if n == m && ts.len() == vs.len() => Ty::Enum(
+                n.clone(),
+                ts.iter().zip(vs).map(|(x, y)| join_types(x, y)).collect(),
+            ),
             _ => Ty::Unknown,
         }
     }

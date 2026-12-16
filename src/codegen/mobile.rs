@@ -1060,12 +1060,28 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                 "Column" | "Grid" | "Split" => {
                     let gap = opt_rn(props, "gap", ctx, "__ae_palette.spacing ?? 12");
                     let pad = opt_rn(props, "padding", ctx, "0");
+                    let align_extra = if get_prop(props, "align").is_some() {
+                        let a = style_choice(props, "align", ctx, "\"stretch\"");
+                        format!(
+                            ", alignItems: ({a} === \"start\" ? \"flex-start\" : {a} === \"end\" ? \"flex-end\" : {a} === \"center\" ? \"center\" : {a} === \"baseline\" ? \"baseline\" : \"stretch\")"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let justify_extra = if get_prop(props, "justify").is_some() {
+                        let j = style_choice(props, "justify", ctx, "\"start\"");
+                        format!(
+                            ", justifyContent: ({j} === \"between\" ? \"space-between\" : {j} === \"around\" ? \"space-around\" : {j} === \"evenly\" ? \"space-evenly\" : {j} === \"end\" ? \"flex-end\" : {j} === \"center\" ? \"center\" : \"flex-start\")"
+                        )
+                    } else {
+                        String::new()
+                    };
                     let tok = rn_token_style_expr(props, ctx)
                         .map(|t| format!(", {}", t))
                         .unwrap_or_default();
                     let mut out = format!(
-                        "{}<View{} style={{[__ae_styles.col, {{ gap: {}, padding: {} }}{}]}}>\n",
-                        indent, key_attr, gap, pad, tok
+                        "{}<View{} style={{[__ae_styles.col, {{ gap: {}, padding: {}{}{} }}{}]}}>\n",
+                        indent, key_attr, gap, pad, align_extra, justify_extra, tok
                     );
                     for c in children {
                         out.push_str(&emit_rn_node(c, ctx, &next));

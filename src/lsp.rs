@@ -726,6 +726,14 @@ impl LspServer {
                     ("put".to_string(), "keyword", "@put \"/api/...\" — expose service method as HTTP PUT endpoint".to_string()),
                     ("patch".to_string(), "keyword", "@patch \"/api/...\" — expose service method as HTTP PATCH endpoint".to_string()),
                     ("delete".to_string(), "keyword", "@delete \"/api/...\" — expose service method as HTTP DELETE endpoint".to_string()),
+                    ("prefix".to_string(), "keyword", "@prefix \"/api/...\" — prepend a shared base path to all HTTP routes in a service".to_string()),
+                    ("before".to_string(), "keyword", "@before \"/api/*\" — pre-request HTTP hook returning Result<Bool, String>".to_string()),
+                    ("after".to_string(), "keyword", "@after \"/api/*\" — post-response HTTP hook".to_string()),
+                    ("middleware".to_string(), "keyword", "@middleware — reusable named HTTP guard attached via @use(...)".to_string()),
+                    ("use".to_string(), "keyword", "@use(guard_fn) — attach middleware guard(s) to a service or endpoint".to_string()),
+                    ("on_error".to_string(), "keyword", "@on_error — global HTTP error response formatter".to_string()),
+                    ("worker".to_string(), "keyword", "@worker \"topic\" — durable background queue worker".to_string()),
+                    ("retries".to_string(), "keyword", "@retries 3 — total attempt limit for a @worker handler".to_string()),
                     ("every".to_string(), "keyword", "@every 60 — run zero-arg service method every N seconds".to_string()),
                     ("cron".to_string(), "keyword", "@cron \"*/5 * * * *\" — run zero-arg service method on a 5-field cron schedule".to_string()),
                     ("rate_limit".to_string(), "keyword", "@rate_limit 60 — per-IP sliding-window rate limit (req/min)".to_string()),
@@ -863,6 +871,18 @@ impl LspServer {
                     if let Some(s) =
                         make_sym(&tr.name, "trait", 11, tr.span, tr.name_span, children)
                     {
+                        symbols.push(s);
+                    }
+                }
+                Item::TypeAlias(ta) => {
+                    if let Some(s) = make_sym(
+                        &ta.name,
+                        &format!("= {}", ta.target.display()),
+                        26,
+                        ta.span,
+                        ta.name_span,
+                        Vec::new(),
+                    ) {
                         symbols.push(s);
                     }
                 }

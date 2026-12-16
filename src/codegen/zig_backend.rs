@@ -118,6 +118,7 @@ pub fn emit_zig(program: &Program) -> Result<String, &'static str> {
             Item::Test(_)
             | Item::Import(_)
             | Item::Const(_)
+            | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_) => {}
             _ => return Err(ZIG_LIMIT),

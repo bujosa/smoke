@@ -182,7 +182,9 @@ const db = (() => {
       for (const [name, model] of Object.entries(schema)) {
         const fields = new Map(model.fields.map(f => [f.name, f]));
         const sql = quote(model.table || name);
-        await __pgQuery(`SELECT _seq, ${[...fields.keys()].map(quote).join(", ")} FROM ${sql} LIMIT 0`);
+        if (!model.projection) {
+          await __pgQuery(`SELECT _seq, ${[...fields.keys()].map(quote).join(", ")} FROM ${sql} LIMIT 0`);
+        }
         tables.set(name, {
           fields, sql, validate: model.validate,
           timestamps: Boolean(model.timestamps),

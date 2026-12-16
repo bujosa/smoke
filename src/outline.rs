@@ -94,7 +94,7 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                     ("variants", Json::Arr(variants)),
                 ]));
             }
-            Item::Trait(_) | Item::TraitImpl(_) => {}
+            Item::TypeAlias(_) | Item::Trait(_) | Item::TraitImpl(_) => {}
             Item::Service(s) => {
                 let (fname, start, end) = resolve_loc(files, s.span);
                 let methods = s
@@ -394,6 +394,27 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                     tr.name,
                     methods.join(", "),
                     fmt_loc(tr.span)
+                ));
+            }
+            Item::TypeAlias(ta) => {
+                let tparams = if ta.type_params.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "<{}>",
+                        ta.type_params
+                            .iter()
+                            .map(|p| p.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                out.push_str(&format!(
+                    "  [shared] type {}{} = {}{}\n",
+                    ta.name,
+                    tparams,
+                    ta.target.display(),
+                    fmt_loc(ta.span)
                 ));
             }
             Item::TraitImpl(ti) => {

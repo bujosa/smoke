@@ -1719,9 +1719,12 @@ fn layout_style(props: &[UiProp], ctx: &EmitCtx) -> String {
         match name {
             "gap" | "padding" | "height" => rules.push(format!("{name}:${{{}}}px", emit_expr(&prop.value, ctx))),
             "columns" => rules.push(format!("--ae-cols:${{{}}}", emit_expr(&prop.value, ctx))),
-            "align" => rules.push(format!("align-items:${{{}}}", emit_expr(&prop.value, ctx))),
+            "align" => rules.push(format!(
+                r#"align-items:${{(v => v === "start" ? "flex-start" : v === "end" ? "flex-end" : v)({})}}"#,
+                emit_expr(&prop.value, ctx)
+            )),
             "justify" => rules.push(format!(
-                r#"justify-content:${{(v => v === "between" ? "space-between" : v === "end" ? "flex-end" : v === "center" ? "center" : "flex-start")({})}}"#,
+                r#"justify-content:${{(v => v === "between" ? "space-between" : v === "around" ? "space-around" : v === "evenly" ? "space-evenly" : v === "end" ? "flex-end" : v === "center" ? "center" : "flex-start")({})}}"#,
                 emit_expr(&prop.value, ctx)
             )),
             _ => {}

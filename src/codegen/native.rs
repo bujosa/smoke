@@ -157,6 +157,7 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
             Item::Test(_)
             | Item::Import(_)
             | Item::Const(_)
+            | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_) => {}
             _ => return Err(LIMIT),
@@ -845,13 +846,52 @@ impl<'a> Scope<'a> {
                         (Ty::Str, "trim") if args.is_empty() => {
                             Ok((format!("({obj}).trim().to_string()"), Ty::Str))
                         }
-                        (Ty::Str, "to_uppercase") if args.is_empty() => {
+                        (Ty::Str, "to_uppercase" | "to_upper" | "toUpperCase")
+                            if args.is_empty() =>
+                        {
                             Ok((format!("({obj}).to_uppercase()"), Ty::Str))
                         }
-                        (Ty::Str, "to_lowercase") if args.is_empty() => {
+                        (Ty::Str, "to_lowercase" | "to_lower" | "toLowerCase")
+                            if args.is_empty() =>
+                        {
                             Ok((format!("({obj}).to_lowercase()"), Ty::Str))
                         }
-                        (_, "to_string") if args.is_empty() => {
+                        (Ty::Str, "replace" | "replace_all" | "replaceAll") if args.len() == 2 => {
+                            let (from, _) = self.expr(&args[0].value)?;
+                            let (to, _) = self.expr(&args[1].value)?;
+                            Ok((format!("({obj}).replace(&({from}), &({to}))"), Ty::Str))
+                        }
+                        (Ty::Str, "contains" | "includes") if args.len() == 1 => {
+                            let (needle, _) = self.expr(&args[0].value)?;
+                            Ok((format!("({obj}).contains(&({needle}))"), Ty::Bool))
+                        }
+                        (Ty::Str, "starts_with" | "startsWith") if args.len() == 1 => {
+                            let (pfx, _) = self.expr(&args[0].value)?;
+                            Ok((format!("({obj}).starts_with(&({pfx}))"), Ty::Bool))
+                        }
+                        (Ty::Str, "ends_with" | "endsWith") if args.len() == 1 => {
+                            let (sfx, _) = self.expr(&args[0].value)?;
+                            Ok((format!("({obj}).ends_with(&({sfx}))"), Ty::Bool))
+                        }
+                        (Ty::Int | Ty::Float, "to_fixed" | "toFixed") if args.len() <= 1 => {
+                            let digits = if let Some(a) = args.first() {
+                                format!("(({}) as usize)", self.expr(&a.value)?.0)
+                            } else {
+                                "0usize".to_string()
+                            };
+                            Ok((
+                                format!("format!(\"{{:.*}}\", {digits}, ({obj}) as f64)"),
+                                Ty::Str,
+                            ))
+                        }
+                        (Ty::List(elem), "appended") if args.len() == 1 => {
+                            let (v, _) = self.expr(&args[0].value)?;
+                            Ok((
+                                format!("{{ let mut __v = ({obj}).clone(); __v.push({v}); __v }}"),
+                                Ty::List(elem),
+                            ))
+                        }
+                        (_, "to_string" | "toString") if args.is_empty() => {
                             Ok((format!("format!(\"{{}}\", {obj})"), Ty::Str))
                         }
                         _ => Err(LIMIT),

@@ -1,5 +1,5 @@
 // Example showcasing Aether's AI-Agent Diagnostics & Auto-Fix Protocol.
-// Run: aether check examples/broken_boundary.ae --json
+// Run: aether check examples/broken_boundary.oz --json
 
 model Note {
   id: String

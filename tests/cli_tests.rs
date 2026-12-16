@@ -294,7 +294,7 @@ fn simple_pages_find_imported_themes_once_and_keep_css_classes() {
         r#"theme: "Tide", class: "tasks""#,
         r#"class: "tasks", theme: "Tide""#,
     ] {
-        let source = include_str!("../examples/tareas.oki")
+        let source = include_str!("../examples/tareas.oz")
             .replace("page Home {", &format!("page Home({options}) {{"));
         fs::write(
             root.join("app.oki"),

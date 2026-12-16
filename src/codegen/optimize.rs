@@ -128,6 +128,7 @@ pub fn optimize_program(program: &Program, inline_small_fns: bool) -> Program {
             }
             Item::Const(_)
             | Item::Enum(_)
+            | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_)
             | Item::Route(_)
