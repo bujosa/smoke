@@ -273,10 +273,10 @@ fn rewrite_expr(
                             );
                         }
                     }
-                    *callee = Box::new(Expr {
+                    **callee = Expr {
                         kind: ExprKind::Ident(mangled),
                         span: callee_span,
-                    });
+                    };
                     return;
                 }
             }
@@ -298,10 +298,10 @@ fn rewrite_expr(
                 if all_concrete {
                     let target = mangle_mono(nested_fn, &resolved);
                     worklist.push_back((nested_fn.clone(), resolved));
-                    *callee = Box::new(Expr {
+                    **callee = Expr {
                         kind: ExprKind::Ident(target),
                         span: callee_span,
-                    });
+                    };
                     return;
                 }
             }

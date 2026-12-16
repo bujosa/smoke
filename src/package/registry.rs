@@ -505,7 +505,7 @@ fn list_local_packages(root: &Path) -> Result<Vec<RegistryPackageInfo>, String> 
         if versions.is_empty() {
             continue;
         }
-        versions.sort_by(|a, b| semver_key(&a.0).cmp(&semver_key(&b.0)));
+        versions.sort_by_key(|a| semver_key(&a.0));
         let (latest_ver, latest_dir) = versions.last().unwrap().clone();
         if let Ok(m) = load_manifest(&manifest_path(&latest_dir)) {
             let integrity = fs::read_to_string(latest_dir.join("integrity.sha256"))
