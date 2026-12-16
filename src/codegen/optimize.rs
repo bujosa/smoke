@@ -126,7 +126,12 @@ pub fn optimize_program(program: &Program, inline_small_fns: bool) -> Program {
                 let mut sh = HashSet::new();
                 fold_block(&mut t.body, &consts, &mut sh, &inlinable, 0);
             }
-            Item::Const(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) => {}
+            Item::Const(_)
+            | Item::Enum(_)
+            | Item::Trait(_)
+            | Item::TraitImpl(_)
+            | Item::Route(_)
+            | Item::Import(_) => {}
         }
     }
 

@@ -43,7 +43,7 @@
       "patterns": [
         {
           "name": "keyword.declaration.aether",
-          "match": "\\b(import|from|as|extern|model|impl|api|crud|page|theme|enum|service|view|route|test|fn|const|let|mut|state|derived|on_mount|on_live|on_channel|render|server|client|shared|effect)\\b"
+          "match": "\\b(import|from|as|extern|model|trait|impl|api|crud|page|theme|enum|service|view|route|test|fn|const|let|mut|state|derived|on_mount|on_live|on_channel|render|server|client|shared|effect)\\b"
         },
         {
           "name": "storage.modifier.attribute.aether",

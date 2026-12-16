@@ -99,7 +99,7 @@ fn main() {
         "new" => cmd_new(rest),
         "add" => cmd_add(rest),
         "install" => cmd_install(rest),
-        "pkg audit" | "pkg pack" | "pkg publish" => cmd_pkg(rest),
+        "pkg audit" | "pkg pack" | "pkg publish" | "pkg search" | "pkg info" => cmd_pkg(rest),
         "migrate" => cmd_migrate(rest),
         "bench" => cmd_bench(rest),
         "deploy" => cmd_deploy(rest),
@@ -1101,8 +1101,8 @@ fn cmd_add(args: &Args) -> i32 {
         }
     });
     let source = if let Some(registry) = args.value("--registry") {
-        match aether::package::registry::resolve(
-            std::path::Path::new(registry),
+        match aether::package::registry::resolve_any(
+            registry,
             pkg_name,
             args.value("--version").unwrap(),
         ) {
@@ -1176,6 +1176,122 @@ fn cmd_install(args: &Args) -> i32 {
 fn cmd_pkg(args: &Args) -> i32 {
     let dir = PathBuf::from(&args.input);
     match args.name {
+        "pkg search" => {
+            let registry = args
+                .value("--registry")
+                .map(str::to_string)
+                .unwrap_or_else(aether::package::registry::default_registry_source);
+            let json_mode = args.has("--json");
+            match aether::package::registry::search(&registry, &args.input) {
+                Ok(pkgs) => {
+                    if json_mode {
+                        let arr: Vec<Json> = pkgs
+                            .iter()
+                            .map(aether::package::registry::package_info_to_json)
+                            .collect();
+                        println!(
+                            "{}",
+                            Json::obj(vec![
+                                ("ok", Json::Bool(true)),
+                                ("registry", Json::s(&registry)),
+                                ("query", Json::s(&args.input)),
+                                ("packages", Json::Arr(arr)),
+                            ])
+                            .to_pretty()
+                        );
+                    } else if pkgs.is_empty() {
+                        println!(
+                            "No packages matched '{}' in registry '{}'.",
+                            args.input, registry
+                        );
+                    } else {
+                        println!(
+                            "{} Packages ({} found in {}):",
+                            brand().title(),
+                            pkgs.len(),
+                            registry
+                        );
+                        for p in &pkgs {
+                            let perms = if p.permissions.is_empty() {
+                                "pure []".to_string()
+                            } else {
+                                format!("[{}]", p.permissions.join(", "))
+                            };
+                            println!("  {}@{}  ({})", p.name, p.version, perms);
+                            if !p.description.is_empty() {
+                                println!("    {}", p.description);
+                            }
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::s(e))])
+                                .to_compact()
+                        );
+                    } else {
+                        eprintln!("{e}");
+                    }
+                    1
+                }
+            }
+        }
+        "pkg info" => {
+            let registry = args
+                .value("--registry")
+                .map(str::to_string)
+                .unwrap_or_else(aether::package::registry::default_registry_source);
+            let json_mode = args.has("--json");
+            match aether::package::registry::info(&registry, &args.input) {
+                Ok(p) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            aether::package::registry::package_info_to_json(&p).to_pretty()
+                        );
+                    } else {
+                        let perms = if p.permissions.is_empty() {
+                            "pure [] (zero side effects)".to_string()
+                        } else {
+                            format!("[{}]", p.permissions.join(", "))
+                        };
+                        println!("{} {}@{}", brand().title(), p.name, p.version);
+                        if !p.description.is_empty() {
+                            println!("  Description: {}", p.description);
+                        }
+                        println!("  License:     {}", p.license);
+                        println!("  Permissions: {}", perms);
+                        println!("  Versions:    {}", p.versions.join(", "));
+                        if !p.integrity.is_empty() {
+                            println!("  Integrity:   {}", p.integrity);
+                        }
+                        if !p.dependencies.is_empty() {
+                            println!("  Deps:        {}", p.dependencies.join(", "));
+                        }
+                        println!(
+                            "  Install:     onza add {} --registry {} --version {}",
+                            p.name, registry, p.version
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::s(e))])
+                                .to_compact()
+                        );
+                    } else {
+                        eprintln!("{e}");
+                    }
+                    1
+                }
+            }
+        }
         "pkg audit" => {
             let json_mode = args.has("--json");
             match audit_project_with_lock(&dir, args.has("--locked")) {

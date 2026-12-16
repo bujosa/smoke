@@ -2,9 +2,18 @@
   "name": "onza-lang",
   "displayName": "Onza · Full-stack language",
   "description": "Create, run, test, and verify Onza projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, and syntax highlighting for .oz and .onza.",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "publisher": "onza-lang",
   "license": "MIT",
+  "homepage": "https://github.com/bujosa/onza#readme",
+  "bugs": {
+    "url": "https://github.com/bujosa/onza-vscode/issues"
+  },
+  "qna": "marketplace",
+  "galleryBanner": {
+    "color": "#090b12",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/bujosa/onza-vscode.git"
@@ -113,6 +122,20 @@
         "category": "Onza",
         "title": "Start Dev Server",
         "icon": "$(radio-tower)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "onza.openRepl",
+        "category": "Onza",
+        "title": "Open Interactive REPL",
+        "icon": "$(terminal)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "onza.pkgAudit",
+        "category": "Onza",
+        "title": "Audit Package Dependencies",
+        "icon": "$(shield)",
         "enablement": "isWorkspaceTrusted"
       },
       {

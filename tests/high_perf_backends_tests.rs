@@ -872,7 +872,7 @@ service S {
         let _ = fs::remove_dir_all(&d2);
     }
 
-    // 3. AI-powered service (needs JS server runtime) -> falls back seamlessly to server
+    // 3. AI-powered service -> now compiles natively to C11 (`auto:c`) on Unix!
     let ai_api = analyze(
         "ai_api.oki",
         r#"
@@ -885,10 +885,40 @@ service Brain {
 "#,
     );
     assert!(!ai_api.has_errors(), "{:#?}", ai_api.diagnostics);
+    #[cfg(unix)]
+    {
+        let d3a = temp_dir("auto-ai-c");
+        let a3a = build_program_with_options(
+            &ai_api.program,
+            Some(&ai_api.files),
+            BuildTarget::Auto,
+            &d3a,
+            BuildOptions { minify: true },
+        )
+        .unwrap();
+        assert_eq!(a3a[0].target, "auto:c");
+        let _ = fs::remove_dir_all(&d3a);
+    }
+
+    // 4. Service using JS-only host interop (`node:os`) -> falls back seamlessly to JS server
+    let js_api = analyze(
+        "js_api.oz",
+        r#"
+extern fn platform() -> String from "node:os" uses [env]
+
+service Host {
+  @get "/host"
+  fn info() -> String uses [env] {
+    platform()
+  }
+}
+"#,
+    );
+    assert!(!js_api.has_errors(), "{:#?}", js_api.diagnostics);
     let d3 = temp_dir("auto-srv");
     let a3 = build_program_with_options(
-        &ai_api.program,
-        Some(&ai_api.files),
+        &js_api.program,
+        Some(&js_api.files),
         BuildTarget::Auto,
         &d3,
         BuildOptions { minify: true },

@@ -56,5 +56,76 @@
   "Test": {
     "prefix": "test",
     "body": ["test \"${1:double returns twice the input}\" {","  assert ${2:double(3) == 6}","}"]
+  },
+  "Trait definition": {
+    "prefix": "trait",
+    "description": "Declare a trait with required and optional default methods",
+    "body": [
+      "trait ${1:Printable} {",
+      "  fn ${2:label}(self) -> String",
+      "  fn ${3:banner}(self) -> String {",
+      "    \"[\" + self.${2:label}() + \"]\"",
+      "  }",
+      "}"
+    ]
+  },
+  "Impl Trait for Type": {
+    "prefix": "implfor",
+    "description": "Implement a trait for a model or enum",
+    "body": [
+      "impl ${1:Printable} for ${2:User} {",
+      "  fn ${3:label}(self) -> String {",
+      "    self.${4:name}",
+      "  }",
+      "}"
+    ]
+  },
+  "Inherent impl block": {
+    "prefix": "impl",
+    "description": "Attach static and self methods to a model or enum",
+    "body": [
+      "impl ${1:Money} {",
+      "  fn ${2:format}(self) -> String {",
+      "    \"${3:{self.cents}}\"",
+      "  }",
+      "}"
+    ]
+  },
+  "Background worker": {
+    "prefix": "worker",
+    "description": "Declare a durable @worker handler with automatic retries",
+    "body": [
+      "@worker \"${1:emails}\"",
+      "@retries ${2:3}",
+      "fn ${3:send_email}(payload: String) -> Result<Bool, String> uses [net] {",
+      "  ok(true)",
+      "}"
+    ]
+  },
+  "Cron scheduled job": {
+    "prefix": "cron",
+    "description": "Schedule a 5-field POSIX @cron background job",
+    "body": [
+      "@cron \"${1:*/5 * * * *}\"",
+      "fn ${2:cleanup}() -> Bool uses [db.write] {",
+      "  true",
+      "}"
+    ]
+  },
+  "Realtime WebSocket channel": {
+    "prefix": "channel",
+    "description": "Subscribe a view to a live bidirectional WebSocket channel",
+    "body": [
+      "on_channel \"${1:lobby}\" (${2:msg}: String) {",
+      "  ${3:messages} = ${3:messages}.concat([${2:msg}])",
+      "}"
+    ]
+  },
+  "Typed AI extraction": {
+    "prefix": "aiextract",
+    "description": "Extract a validated Onza model from an LLM prompt",
+    "body": [
+      "ai.extract(\"${1:Ticket}\", ${2:prompt}, model: \"${3:gpt-4o-mini}\")"
+    ]
   }
 }

@@ -847,6 +847,26 @@ impl LspServer {
                         symbols.push(s);
                     }
                 }
+                Item::Trait(tr) => {
+                    let children: Vec<Json> = tr
+                        .methods
+                        .iter()
+                        .filter_map(|m| {
+                            let det = m
+                                .return_type
+                                .as_ref()
+                                .map(|t| format!("-> {}", t.display()))
+                                .unwrap_or_default();
+                            make_sym(&m.name, &det, 6, m.span, m.name_span, Vec::new())
+                        })
+                        .collect();
+                    if let Some(s) =
+                        make_sym(&tr.name, "trait", 11, tr.span, tr.name_span, children)
+                    {
+                        symbols.push(s);
+                    }
+                }
+                Item::TraitImpl(_) => {}
                 Item::Service(sv) => {
                     let children: Vec<Json> = sv
                         .methods

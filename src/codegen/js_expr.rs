@@ -1197,7 +1197,12 @@ pub fn program_uses_ident(program: &Program, target: &str) -> bool {
                     .is_some_and(|e| expr_uses_ident(e, target))
         }),
         Item::Const(c) => expr_uses_ident(&c.value, target),
-        Item::Test(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) => false,
+        Item::Test(_)
+        | Item::Enum(_)
+        | Item::Trait(_)
+        | Item::TraitImpl(_)
+        | Item::Route(_)
+        | Item::Import(_) => false,
     })
 }
 
@@ -1244,9 +1249,13 @@ pub fn program_uses_ident_in_exprs(
                     .is_some_and(|e| expr_uses_ident(e, target))
         }),
         Item::Const(c) => expr_uses_ident(&c.value, target),
-        Item::Service(_) | Item::Test(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) => {
-            false
-        }
+        Item::Service(_)
+        | Item::Test(_)
+        | Item::Enum(_)
+        | Item::Trait(_)
+        | Item::TraitImpl(_)
+        | Item::Route(_)
+        | Item::Import(_) => false,
     })
 }
 
@@ -2435,6 +2444,9 @@ pub fn emit_server_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = emit_consts_js(program, ctx, None);
     for item in &program.items {
         if let Item::Fn(f) = item {
+            if f.type_params.iter().any(|tp| !tp.bounds.is_empty()) {
+                continue;
+            }
             let client_only = f.uses.iter().any(|e| {
                 matches!(
                     effect_realm(&e.name),
@@ -2466,6 +2478,9 @@ pub fn emit_shared_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = emit_consts_js(program, ctx, None);
     for item in &program.items {
         if let Item::Fn(f) = item {
+            if f.type_params.iter().any(|tp| !tp.bounds.is_empty()) {
+                continue;
+            }
             if f.extern_from.is_some() {
                 // Client-realm host modules are never loaded on the server (tests load everything).
                 let client_only = f.uses.iter().any(|e| {
@@ -2529,6 +2544,9 @@ pub fn emit_client_fns_js(program: &Program, ctx: &EmitCtx) -> String {
     let mut out = emit_consts_js(program, ctx, reachable.as_ref());
     for item in &program.items {
         if let Item::Fn(f) = item {
+            if f.type_params.iter().any(|tp| !tp.bounds.is_empty()) {
+                continue;
+            }
             let is_server_only = f.http_hook.is_some()
                 || f.uses.iter().any(|e| {
                     crate::checker::effect_realm(&e.name) == crate::checker::EffectRealm::ServerOnly

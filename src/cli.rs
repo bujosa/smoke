@@ -15,6 +15,7 @@ enum Input {
     Name,
     Generator,
     Package,
+    OptionalQuery,
     Directory,
     Nothing,
 }
@@ -90,9 +91,13 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
             &["--out deploy", "--name app", "--native", "--json"], "deploy --native --out deploy"),
     ]),
     (["Packages", "Paquetes"], &[
-        command("add", Package, "Add a dependency from a folder, Git or a local registry", "Agrega una dependencia desde una carpeta, Git o un registro local",
-            &["--path dir", "--git url", "--registry dir", "--version x.y.z", "--rev ref", "--tag tag", "--branch branch", "--permissions a,b", "--dir project"], "add utils --path ../utils"),
+        command("add", Package, "Add a dependency from a folder, Git or registry (local/HTTP)", "Agrega una dependencia desde una carpeta, Git o registro (local/HTTP)",
+            &["--path dir", "--git url", "--registry dir|url", "--version x.y.z", "--rev ref", "--tag tag", "--branch branch", "--permissions a,b", "--dir project"], "add utils --path ../utils"),
         command("install", Directory, "Restore project dependencies", "Instala las dependencias del proyecto", &[], "install"),
+        command("pkg search", OptionalQuery, "Search packages in a local or HTTP registry", "Busca paquetes en un registro local o HTTP",
+            &["--registry dir|url", "--json"], "pkg search money"),
+        command("pkg info", Package, "Show permissions, versions, and integrity for a package", "Muestra permisos, versiones e integridad de un paquete",
+            &["--registry dir|url", "--json"], "pkg info onza-money"),
         command("pkg audit", Directory, "Check dependency permissions and integrity", "Revisa permisos e integridad de las dependencias", &["--locked", "--json"], "pkg audit --json"),
         command("pkg publish", Directory, "Save a version to a local registry", "Guarda una versión en un registro local",
             &["--registry dir"], "pkg publish utils --registry ./registry"),
@@ -350,6 +355,7 @@ impl Input {
             Name => " [template] <name>",
             Generator => " <model|service|view|crud> <Name>",
             Package => " <package>",
+            OptionalQuery => " [query]",
             Directory => " [dir]",
             Nothing => "",
         }
@@ -731,7 +737,7 @@ fn parse_options<'a>(
             return Err(brand().text("Try 'aether generate crud Product --dry-run'."))
         }
         (Directory, None) => ".".into(),
-        (Nothing, None) => String::new(),
+        (OptionalQuery, None) | (Nothing, None) => String::new(),
     };
     Ok(parsed)
 }

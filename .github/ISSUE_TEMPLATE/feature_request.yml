@@ -1,0 +1,31 @@
+name: Feature request
+description: Propose a language, runtime, stdlib package, or DX enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to build in Onza, and what feels hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed syntax or API
+      description: Show a small `.oz` example of how you'd like it to look.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Language syntax / type system
+        - Native C11 runtime
+        - Web / Mobile UI primitives
+        - Package ecosystem / Registry
+        - IDE / LSP / CLI DX
+        - Documentation / Examples

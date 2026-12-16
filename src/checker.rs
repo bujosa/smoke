@@ -1035,7 +1035,11 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                Item::Import(_) | Item::Route(_) | Item::Test(_) => {}
+                Item::Import(_)
+                | Item::Route(_)
+                | Item::Test(_)
+                | Item::Trait(_)
+                | Item::TraitImpl(_) => {}
             }
         }
         // A constant lives in the same namespace as the other declarations.
@@ -1071,7 +1075,7 @@ impl<'a> Checker<'a> {
         // Pass 2: Validate every item
         for item in &program.items {
             match item {
-                Item::Import(_) => {}
+                Item::Import(_) | Item::Trait(_) | Item::TraitImpl(_) => {}
                 Item::Model(m) => self.check_model(m),
                 Item::Enum(e) => self.check_enum(e),
                 Item::Service(s) => self.check_service(s),

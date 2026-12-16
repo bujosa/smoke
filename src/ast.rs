@@ -1,5 +1,7 @@
 use crate::span::Span;
 
+pub type MonoCallsMap = std::collections::HashMap<Span, (String, Vec<(String, String)>)>;
+
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub items: Vec<Item>,
@@ -24,6 +26,12 @@ pub struct Program {
     /// Calls resolved to `impl TypeName { fn method(...) }` functions, keyed by `callee.span`.
     /// Maps `callee.span -> (mangled_fn_name, has_self)`.
     pub impl_calls: std::sync::Arc<std::collections::HashMap<Span, (String, bool)>>,
+    /// Method calls on a trait-bounded generic type parameter `T` (or `Self` inside a trait default method).
+    /// Maps `callee.span -> (type_param_name, method_name, has_self)`.
+    pub trait_method_calls: std::sync::Arc<std::collections::HashMap<Span, (String, String, bool)>>,
+    /// Call sites of generic functions with trait bounds, keyed by `callee.span`.
+    /// Maps `callee.span -> (generic_fn_name, vec![(type_param_name, concrete_type_name)])`.
+    pub mono_calls: std::sync::Arc<MonoCallsMap>,
     /// Inferred types of unannotated `let` / `const` / `state` bindings (`name_span -> type`),
     /// consumed by LSP inlay hints and receiver dot-completion.
     pub inferred_lets: std::sync::Arc<std::collections::HashMap<Span, String>>,
@@ -81,6 +89,8 @@ pub enum Item {
     Import(ImportDecl),
     Model(ModelDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
+    TraitImpl(TraitImplDecl),
     Service(ServiceDecl),
     View(Box<ViewDecl>),
     Route(RouteDecl),
@@ -88,6 +98,37 @@ pub enum Item {
     Test(TestDecl),
     /// A top-level `let` with a fixed value, visible in every function and file.
     Const(ConstDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub methods: Vec<TraitMethod>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethod {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub has_self: bool,
+    pub return_type: Option<TypeExpr>,
+    pub uses: Vec<EffectRef>,
+    pub uses_span: Option<Span>,
+    pub default_body: Option<Block>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitImplDecl {
+    pub trait_name: String,
+    pub trait_span: Span,
+    pub target_name: String,
+    pub target_span: Span,
+    pub provided_methods: Vec<String>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +199,7 @@ pub struct TypeParam {
     pub name: String,
     pub span: Span,
     pub numeric: bool,
+    pub bounds: Vec<(String, Span)>,
 }
 
 #[derive(Debug, Clone)]
@@ -381,8 +423,10 @@ pub struct FnDecl {
     pub worker_topic: Option<(String, Span)>,
     /// Optional total attempt limit for `@worker` handlers (`@retries 3`).
     pub worker_retries: Option<(i64, Span)>,
-    /// If declared inside `impl TypeName { ... }`, stores `(TypeName, target_span)`.
+    /// If declared inside `impl TypeName { ... }` or `impl Trait for TypeName { ... }`, stores `(TypeName, target_span)`.
     pub impl_target: Option<(String, Span)>,
+    /// If declared inside `impl Trait for TypeName { ... }`, stores `(TraitName, trait_span)`.
+    pub impl_trait: Option<(String, Span)>,
     /// User-facing method name inside `impl TypeName { ... }` (while `name` is mangled `__impl_{Type}__{method}`).
     pub impl_method: Option<String>,
     /// True when parameter 0 of an `impl` method is `self` (instance method, called as `x.method(...)`).

@@ -51,6 +51,7 @@ pub(crate) fn script_main(stmts: Vec<Stmt>, start: Span, span: Span) -> FnDecl {
         worker_topic: None,
         worker_retries: None,
         impl_target: None,
+        impl_trait: None,
         impl_method: None,
         has_self: false,
         span,
@@ -344,9 +345,19 @@ impl Parser {
                     compact.parse(self);
                 }
                 TokenKind::Ident(kw)
+                    if kw == "trait" && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) =>
+                {
+                    if let Some(tr) = self.parse_trait_block() {
+                        items.push(Item::Trait(tr));
+                    }
+                }
+                TokenKind::Ident(kw)
                     if kw == "impl" && matches!(self.peek_nth(1).kind, TokenKind::Ident(_)) =>
                 {
-                    let methods = self.parse_impl_block();
+                    let (trait_impl, methods) = self.parse_impl_block();
+                    if let Some(ti) = trait_impl {
+                        items.push(Item::TraitImpl(ti));
+                    }
                     for m in methods {
                         items.push(Item::Fn(Box::new(m)));
                     }
@@ -657,6 +668,7 @@ impl Parser {
             worker_topic: None,
             worker_retries: None,
             impl_target: None,
+            impl_trait: None,
             impl_method: None,
             has_self: false,
             span: keyword_span.merge(end),
@@ -775,24 +787,28 @@ impl Parser {
         if self.eat(&TokenKind::Lt).is_some() {
             loop {
                 let (name, span) = self.expect_ident("type parameter")?;
-                let numeric = bounds && self.eat(&TokenKind::Colon).is_some();
-                if numeric {
-                    let (constraint, location) = self.expect_ident("Number")?;
-                    if constraint != "Number" {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0101",
-                            "type",
-                            format!(
-                                "Unknown constraint '{constraint}'. Use Number for Int or Float."
-                            ),
-                            location,
-                        ));
+                let mut numeric = false;
+                let mut trait_bounds = Vec::new();
+                if bounds && self.eat(&TokenKind::Colon).is_some() {
+                    loop {
+                        let (first, first_span) =
+                            self.expect_ident("constraint ('Number' or trait name)")?;
+                        let (constraint, location) = self.parse_dotted_tail(first, first_span);
+                        if constraint == "Number" {
+                            numeric = true;
+                        } else {
+                            trait_bounds.push((constraint, location));
+                        }
+                        if self.eat(&TokenKind::Plus).is_none() {
+                            break;
+                        }
                     }
                 }
                 params.push(TypeParam {
                     name,
                     span,
                     numeric,
+                    bounds: trait_bounds,
                 });
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
@@ -1955,26 +1971,119 @@ impl Parser {
             worker_topic: None,
             worker_retries: None,
             impl_target: None,
+            impl_trait: None,
             impl_method: None,
             has_self: false,
             span,
         })
     }
 
-    fn parse_impl_block(&mut self) -> Vec<FnDecl> {
+    fn parse_trait_block(&mut self) -> Option<TraitDecl> {
+        let start = self.advance().span; // consume 'trait'
+        let (name, name_span) = self.expect_ident("trait name")?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
-        let _start = self.advance().span; // consume 'impl'
-        let Some((first, first_span)) = self.expect_ident("model or enum name after 'impl'") else {
-            return methods;
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let pos_before = self.pos;
+            if self.check(&TokenKind::Fn) {
+                if let Some(m) = self.parse_trait_method(&name, name_span) {
+                    methods.push(m);
+                }
+            } else {
+                let tok = self.peek().clone();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0011",
+                        "syntax",
+                        format!(
+                            "Expected 'fn' inside 'trait {}' block, found {}",
+                            name,
+                            tok.kind.describe()
+                        ),
+                        tok.span,
+                    )
+                    .with_hint(format!(
+                        "Declare trait methods inside 'trait {}' with 'fn method(self, ...) -> Type' or provide a default body '{{ ... }}'.",
+                        name
+                    )),
+                );
+                self.advance();
+            }
+            if self.pos == pos_before {
+                self.advance();
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+        Some(TraitDecl {
+            name,
+            name_span,
+            methods,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_trait_method(&mut self, _trait_name: &str, _trait_span: Span) -> Option<TraitMethod> {
+        let start = self.expect(&TokenKind::Fn, "'fn'")?.span;
+        let (name, name_span) = self.expect_ident("trait method name")?;
+        let (params, has_self) = self.parse_impl_param_list("Self", name_span)?;
+        let mut end = params.last().map(|p| p.span).unwrap_or(name_span);
+        let return_type = if self.eat(&TokenKind::Arrow).is_some() {
+            let rt = self.parse_type()?;
+            end = rt.span;
+            Some(rt)
+        } else {
+            None
         };
-        let (target_name, target_span) = self.parse_dotted_tail(first, first_span);
+        let (uses, uses_span) = self.parse_optional_uses();
+        if let Some(us) = uses_span {
+            end = us;
+        }
+        let default_body = if self.check(&TokenKind::LBrace) {
+            let blk = self.parse_block()?;
+            end = blk.span;
+            Some(blk)
+        } else {
+            None
+        };
+        Some(TraitMethod {
+            name,
+            name_span,
+            params,
+            has_self,
+            return_type,
+            uses,
+            uses_span,
+            default_body,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_impl_block(&mut self) -> (Option<TraitImplDecl>, Vec<FnDecl>) {
+        let mut methods = Vec::new();
+        let start = self.advance().span; // consume 'impl'
+        let Some((first, first_span)) =
+            self.expect_ident("model, enum, or trait name after 'impl'")
+        else {
+            return (None, methods);
+        };
+        let (first_name, first_full_span) = self.parse_dotted_tail(first, first_span);
+        let (impl_trait, target_name, target_span) = if self.eat(&TokenKind::For).is_some() {
+            let Some((tfirst, tfirst_span)) = self.expect_ident("model or enum name after 'for'")
+            else {
+                return (None, methods);
+            };
+            let (tname, tspan) = self.parse_dotted_tail(tfirst, tfirst_span);
+            (Some((first_name, first_full_span)), tname, tspan)
+        } else {
+            (None, first_name, first_full_span)
+        };
         if self.expect(&TokenKind::LBrace, "'{'").is_none() {
-            return methods;
+            return (None, methods);
         }
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let pos_before = self.pos;
             if self.check(&TokenKind::Fn) {
-                if let Some(m) = self.parse_impl_fn(&target_name, target_span) {
+                if let Some(m) = self.parse_impl_fn(&target_name, target_span, impl_trait.clone()) {
                     methods.push(m);
                 }
             } else {
@@ -2001,11 +2110,30 @@ impl Parser {
                 self.advance();
             }
         }
-        let _ = self.expect(&TokenKind::RBrace, "'}'");
-        methods
+        let end = self
+            .expect(&TokenKind::RBrace, "'}'")
+            .map(|t| t.span)
+            .unwrap_or(target_span);
+        let trait_impl = impl_trait.map(|(trait_name, trait_span)| TraitImplDecl {
+            trait_name,
+            trait_span,
+            target_name,
+            target_span,
+            provided_methods: methods
+                .iter()
+                .filter_map(|m| m.impl_method.clone())
+                .collect(),
+            span: start.merge(end),
+        });
+        (trait_impl, methods)
     }
 
-    fn parse_impl_fn(&mut self, target_name: &str, target_span: Span) -> Option<FnDecl> {
+    fn parse_impl_fn(
+        &mut self,
+        target_name: &str,
+        target_span: Span,
+        impl_trait: Option<(String, Span)>,
+    ) -> Option<FnDecl> {
         let start = self.expect(&TokenKind::Fn, "'fn'")?.span;
         let (method_name, name_span) = self.expect_ident("method name")?;
         let type_params = self.parse_type_params(true)?;
@@ -2057,6 +2185,7 @@ impl Parser {
             worker_topic: None,
             worker_retries: None,
             impl_target: Some((target_name.to_string(), target_span)),
+            impl_trait,
             impl_method: Some(method_name),
             has_self,
             span,

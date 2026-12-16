@@ -94,6 +94,7 @@ pub fn build_outline_json_with_map(program: &Program, files: &FileMap) -> String
                     ("variants", Json::Arr(variants)),
                 ]));
             }
+            Item::Trait(_) | Item::TraitImpl(_) => {}
             Item::Service(s) => {
                 let (fname, start, end) = resolve_loc(files, s.span);
                 let methods = s
@@ -384,6 +385,23 @@ pub fn render_outline_human_with_map(program: &Program, files: &FileMap) -> Stri
                     e.name,
                     variants.join(", "),
                     fmt_loc(e.span)
+                ));
+            }
+            Item::Trait(tr) => {
+                let methods: Vec<String> = tr.methods.iter().map(|m| m.name.clone()).collect();
+                out.push_str(&format!(
+                    "  [shared] trait {} {{ {} }}{}\n",
+                    tr.name,
+                    methods.join(", "),
+                    fmt_loc(tr.span)
+                ));
+            }
+            Item::TraitImpl(ti) => {
+                out.push_str(&format!(
+                    "  [shared] impl {} for {}{}\n",
+                    ti.trait_name,
+                    ti.target_name,
+                    fmt_loc(ti.span)
                 ));
             }
             Item::Service(s) => {

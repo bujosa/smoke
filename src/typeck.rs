@@ -214,6 +214,7 @@ impl Binding {
 struct FnSig {
     generic: bool,
     numeric: Vec<String>,
+    trait_bounds: Vec<(String, Vec<String>)>,
     params: Vec<(String, Ty)>,
     ret: Ty,
 }
@@ -237,6 +238,8 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.binding_calls = checked.binding_calls.into();
     program.callback_aliases = checked.callback_aliases.into();
     program.impl_calls = checked.impl_calls.into();
+    program.trait_method_calls = checked.trait_method_calls.into();
+    program.mono_calls = checked.mono_calls.into();
     program.inferred_lets = checked.inferred_lets.into();
     checked.diagnostics
 }
@@ -250,6 +253,10 @@ fn infer(program: &Program) -> TypeChecker {
         task_ops: Default::default(),
         impl_methods: HashMap::new(),
         impl_calls: HashMap::new(),
+        traits: HashMap::new(),
+        trait_impls: HashMap::new(),
+        trait_method_calls: HashMap::new(),
+        mono_calls: HashMap::new(),
         inferred_lets: HashMap::new(),
         local_calls: HashMap::new(),
         escaping: Default::default(),
@@ -284,6 +291,10 @@ struct TypeChecker {
     task_ops: HashMap<Span, TaskOp>,
     impl_methods: HashMap<(String, String), (String, bool, FnSig)>,
     impl_calls: HashMap<Span, (String, bool)>,
+    traits: HashMap<String, TraitDecl>,
+    trait_impls: HashMap<(String, String), Span>,
+    trait_method_calls: HashMap<Span, (String, String, bool)>,
+    mono_calls: HashMap<Span, (String, Vec<(String, String)>)>,
     inferred_lets: HashMap<Span, String>,
     lambda_returns: Option<Vec<(Ty, Span)>>,
     model_updates: HashMap<Span, String>,
@@ -387,6 +398,9 @@ impl TypeChecker {
                 Item::Enum(e) => {
                     self.enums.insert(e.name.clone(), e.clone());
                 }
+                Item::Trait(tr) => {
+                    self.traits.insert(tr.name.clone(), tr.clone());
+                }
                 Item::View(v) => {
                     self.views.insert(v.name.clone(), v.as_ref().clone());
                 }
@@ -398,6 +412,29 @@ impl TypeChecker {
         for item in &program.items {
             match item {
                 Item::Fn(f) => {
+                    for tp in &f.type_params {
+                        for (bname, bspan) in &tp.bounds {
+                            if !self.traits.contains_key(bname) {
+                                let mut cands: Vec<String> = self.traits.keys().cloned().collect();
+                                cands.push("Number".to_string());
+                                cands.sort();
+                                let mut diag = Diagnostic::error(
+                                    "E0101",
+                                    "type",
+                                    format!(
+                                        "Unknown constraint '{bname}'. Use Number or a declared trait."
+                                    ),
+                                    *bspan,
+                                );
+                                if let Some(best) = closest_match(bname, &cands) {
+                                    diag = diag
+                                        .with_hint(format!("Did you mean '{best}'?"))
+                                        .with_fix(format!("Replace with '{best}'"), *bspan, best);
+                                }
+                                self.diagnostics.push(diag);
+                            }
+                        }
+                    }
                     let sig = self.fn_sig(f);
                     if let (Some((target, target_span)), Some(method)) =
                         (&f.impl_target, &f.impl_method)
@@ -502,6 +539,192 @@ impl TypeChecker {
             }
         }
 
+        // Pass 2b: Validate `impl Trait for Type` blocks and register default trait methods
+        for item in &program.items {
+            let Item::TraitImpl(ti) = item else { continue };
+            let is_model = self.models.contains_key(&ti.target_name);
+            let is_enum = self.enums.contains_key(&ti.target_name);
+            if !is_model && !is_enum {
+                if ti.provided_methods.is_empty() {
+                    let mut cands: Vec<String> = self
+                        .models
+                        .keys()
+                        .chain(self.enums.keys())
+                        .cloned()
+                        .collect();
+                    cands.sort();
+                    let mut diag = Diagnostic::error(
+                        "E0150",
+                        "type",
+                        format!(
+                            "Unknown type '{}' in 'impl {} for {}'",
+                            ti.target_name, ti.trait_name, ti.target_name
+                        ),
+                        ti.target_span,
+                    );
+                    if let Some(best) = closest_match(&ti.target_name, &cands) {
+                        diag = diag
+                            .with_hint(format!("Did you mean '{}'?", best))
+                            .with_fix(format!("Replace with '{}'", best), ti.target_span, best);
+                    }
+                    self.diagnostics.push(diag);
+                }
+                continue;
+            }
+            let Some(tr) = self.traits.get(&ti.trait_name).cloned() else {
+                let mut cands: Vec<String> = self.traits.keys().cloned().collect();
+                cands.sort();
+                let mut diag = Diagnostic::error(
+                    "E0152",
+                    "type",
+                    format!(
+                        "Unknown trait '{}' in 'impl {} for {}'",
+                        ti.trait_name, ti.trait_name, ti.target_name
+                    ),
+                    ti.trait_span,
+                );
+                if let Some(best) = closest_match(&ti.trait_name, &cands) {
+                    diag = diag
+                        .with_hint(format!("Did you mean '{}'?", best))
+                        .with_fix(format!("Replace with '{}'", best), ti.trait_span, best);
+                } else {
+                    diag = diag.with_hint(format!(
+                        "Declare the trait first with 'trait {} {{ ... }}'.",
+                        ti.trait_name
+                    ));
+                }
+                self.diagnostics.push(diag);
+                continue;
+            };
+            if self
+                .trait_impls
+                .insert((ti.target_name.clone(), ti.trait_name.clone()), ti.span)
+                .is_some()
+            {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0155",
+                    "semantic",
+                    format!(
+                        "Duplicate implementation of trait '{}' for '{}'",
+                        ti.trait_name, ti.target_name
+                    ),
+                    ti.span,
+                ));
+                continue;
+            }
+            let target_ty = if is_model {
+                Ty::Model(ti.target_name.clone(), vec![])
+            } else {
+                Ty::Enum(ti.target_name.clone())
+            };
+            let mut self_map = HashMap::new();
+            self_map.insert("Self".to_string(), target_ty);
+            for tm in &tr.methods {
+                let expected_sig = self.trait_method_sig(tm, &self_map);
+                if let Some((_, actual_has_self, actual_sig)) = self
+                    .impl_methods
+                    .get(&(ti.target_name.clone(), tm.name.clone()))
+                    .cloned()
+                {
+                    if actual_has_self != tm.has_self {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0154",
+                            "type",
+                            format!(
+                                "Method '{}' in 'impl {} for {}' does not match trait '{}' ('self' mismatch)",
+                                tm.name, ti.trait_name, ti.target_name, ti.trait_name
+                            ),
+                            ti.span,
+                        ));
+                        continue;
+                    }
+                    if actual_sig.params.len() != expected_sig.params.len() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0154",
+                            "type",
+                            format!(
+                                "Method '{}' in 'impl {} for {}' expects {} argument(s), trait '{}' defines {}",
+                                tm.name,
+                                ti.trait_name,
+                                ti.target_name,
+                                actual_sig.params.len(),
+                                ti.trait_name,
+                                expected_sig.params.len()
+                            ),
+                            ti.span,
+                        ));
+                        continue;
+                    }
+                    for ((_, exp_ty), (_, act_ty)) in
+                        expected_sig.params.iter().zip(actual_sig.params.iter())
+                    {
+                        if *exp_ty != Ty::Unknown
+                            && *act_ty != Ty::Unknown
+                            && !is_compatible(exp_ty, act_ty, true)
+                        {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0154",
+                                "type",
+                                format!(
+                                    "Method '{}' in 'impl {} for {}' has parameter type '{}', expected '{}'",
+                                    tm.name, ti.trait_name, ti.target_name, act_ty.display(), exp_ty.display()
+                                ),
+                                ti.span,
+                            ));
+                        }
+                    }
+                    if expected_sig.ret != Ty::Unknown
+                        && actual_sig.ret != Ty::Unknown
+                        && !is_compatible(&expected_sig.ret, &actual_sig.ret, true)
+                    {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0154",
+                            "type",
+                            format!(
+                                "Method '{}' in 'impl {} for {}' returns '{}', trait '{}' requires '{}'",
+                                tm.name,
+                                ti.trait_name,
+                                ti.target_name,
+                                actual_sig.ret.display(),
+                                ti.trait_name,
+                                expected_sig.ret.display()
+                            ),
+                            ti.span,
+                        ));
+                    }
+                } else if tm.default_body.is_some() {
+                    let mangled = format!("__impl_{}__{}", ti.target_name, tm.name);
+                    let mut full_sig = expected_sig.clone();
+                    if tm.has_self {
+                        full_sig
+                            .params
+                            .insert(0, ("self".to_string(), self_map["Self"].clone()));
+                    }
+                    self.impl_methods.insert(
+                        (ti.target_name.clone(), tm.name.clone()),
+                        (mangled.clone(), tm.has_self, expected_sig),
+                    );
+                    self.functions.insert(mangled, full_sig);
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0153",
+                            "semantic",
+                            format!(
+                                "Missing required method '{}' in 'impl {} for {}'",
+                                tm.name, ti.trait_name, ti.target_name
+                            ),
+                            ti.span,
+                        )
+                        .with_hint(format!(
+                            "Implement 'fn {}(...)' inside 'impl {} for {}'.",
+                            tm.name, ti.trait_name, ti.target_name
+                        )),
+                    );
+                }
+            }
+        }
+
         // Constants are typed in order: each one sees the ones declared before it.
         for item in &program.items {
             let Item::Const(c) = item else { continue };
@@ -543,12 +766,17 @@ impl TypeChecker {
                 }
                 Item::View(v) => self.check_view(v),
                 Item::Fn(f) => self.check_fn(f, &consts),
+                Item::Trait(tr) => self.check_trait_defaults(tr, &consts),
                 Item::Test(t) => {
                     let mut env = consts.clone();
                     self.current_fn_ret = None;
                     self.check_block(&t.body, &mut env);
                 }
-                Item::Import(_) | Item::Enum(_) | Item::Route(_) | Item::Const(_) => {}
+                Item::Import(_)
+                | Item::Enum(_)
+                | Item::TraitImpl(_)
+                | Item::Route(_)
+                | Item::Const(_) => {}
             }
         }
 
@@ -712,7 +940,84 @@ impl TypeChecker {
                 .filter(|p| p.numeric)
                 .map(|p| p.name.clone())
                 .collect(),
+            trait_bounds: f
+                .type_params
+                .iter()
+                .filter(|p| !p.bounds.is_empty())
+                .map(|p| {
+                    (
+                        p.name.clone(),
+                        p.bounds.iter().map(|(b, _)| b.clone()).collect(),
+                    )
+                })
+                .collect(),
         }
+    }
+
+    fn trait_method_sig(&self, tm: &TraitMethod, subst: &HashMap<String, Ty>) -> FnSig {
+        let self_param = vec![TypeParam {
+            name: "Self".to_string(),
+            span: tm.span,
+            numeric: false,
+            bounds: vec![],
+        }];
+        let mut params = Vec::new();
+        for (idx, p) in tm.params.iter().enumerate() {
+            if idx == 0 && tm.has_self {
+                continue;
+            }
+            let ty = self.resolve_scoped(&p.ty, &self_param).substitute(subst);
+            params.push((p.name.clone(), ty));
+        }
+        let ret = tm
+            .return_type
+            .as_ref()
+            .map(|r| self.resolve_scoped(r, &self_param).substitute(subst))
+            .unwrap_or(Ty::Void);
+        FnSig {
+            generic: false,
+            numeric: vec![],
+            trait_bounds: vec![],
+            params,
+            ret,
+        }
+    }
+
+    fn check_trait_defaults(&mut self, tr: &TraitDecl, consts: &HashMap<String, Binding>) {
+        let self_tp = TypeParam {
+            name: "Self".to_string(),
+            span: tr.name_span,
+            numeric: false,
+            bounds: vec![(tr.name.clone(), tr.name_span)],
+        };
+        let outer_tp = std::mem::replace(&mut self.type_params, vec![self_tp]);
+        for tm in &tr.methods {
+            let Some(body) = &tm.default_body else {
+                continue;
+            };
+            let mut env = consts.clone();
+            for p in &tm.params {
+                let pty = self.resolve_type(&p.ty);
+                env.insert(p.name.clone(), Binding::immutable(pty));
+            }
+            let ret_ty = tm
+                .return_type
+                .as_ref()
+                .map(|t| self.resolve_type(t))
+                .unwrap_or(Ty::Void);
+            self.current_fn_ret = Some(ret_ty.clone());
+            let body_ty = self.check_block(body, &mut env);
+            if ret_ty != Ty::Void && body_ty != Ty::Void && !matches!(body_ty, Ty::Unknown) {
+                self.expect_type(
+                    &ret_ty,
+                    &body_ty,
+                    body.span,
+                    &format!("default body of '{}.{}'", tr.name, tm.name),
+                );
+            }
+            self.current_fn_ret = None;
+        }
+        self.type_params = outer_tp;
     }
 
     fn check_model(&mut self, model: &ModelDecl) {
@@ -2252,7 +2557,7 @@ impl TypeChecker {
                     .or_else(|| self.functions.get(name))
                     .cloned();
                 if let Some(sig) = sig {
-                    return self.check_call_args(name, &sig, args, env);
+                    return self.check_call_args_at(name, &sig, args, env, Some(callee.span));
                 }
 
                 for a in args {
@@ -2781,6 +3086,17 @@ impl TypeChecker {
         args: &[CallArg],
         env: &HashMap<String, Binding>,
     ) -> Ty {
+        self.check_call_args_at(fn_label, sig, args, env, None)
+    }
+
+    fn check_call_args_at(
+        &mut self,
+        fn_label: &str,
+        sig: &FnSig,
+        args: &[CallArg],
+        env: &HashMap<String, Binding>,
+        call_callee: Option<Span>,
+    ) -> Ty {
         let mut bindings = HashMap::new();
         for (idx, arg) in args.iter().enumerate() {
             let param_opt = match &arg.name {
@@ -2794,6 +3110,91 @@ impl TypeChecker {
             let actual = self.infer_expected(&arg.value, resolved.as_ref().or(hint), env);
             if let Some(param) = param_opt {
                 self.check_parameter(sig, &mut bindings, param, &actual, arg.value.span, fn_label);
+            }
+        }
+        if !sig.trait_bounds.is_empty() {
+            let mut subst = Vec::new();
+            let mut ok_bounds = true;
+            let err_span = call_callee
+                .or_else(|| args.first().map(|a| a.value.span))
+                .unwrap_or_default();
+            for (tparam, req_traits) in &sig.trait_bounds {
+                match bindings.get(tparam) {
+                    Some(Ty::Model(mname, _)) | Some(Ty::Enum(mname)) => {
+                        for tr_name in req_traits {
+                            if !self
+                                .trait_impls
+                                .contains_key(&(mname.clone(), tr_name.clone()))
+                            {
+                                ok_bounds = false;
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0155",
+                                        "type",
+                                        format!(
+                                            "Type '{mname}' does not implement trait '{tr_name}' required by '{fn_label}'"
+                                        ),
+                                        err_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Add 'impl {tr_name} for {mname} {{ ... }}' to satisfy the bound."
+                                    )),
+                                );
+                            }
+                        }
+                        subst.push((tparam.clone(), mname.clone()));
+                    }
+                    Some(Ty::Param(outer_p, _)) => {
+                        let outer_bounds: Vec<String> = self
+                            .type_params
+                            .iter()
+                            .find(|tp| tp.name == *outer_p)
+                            .map(|tp| tp.bounds.iter().map(|(b, _)| b.clone()).collect())
+                            .unwrap_or_default();
+                        for tr_name in req_traits {
+                            if !outer_bounds.iter().any(|b| b == tr_name) {
+                                ok_bounds = false;
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0155",
+                                        "type",
+                                        format!(
+                                            "Type parameter '{outer_p}' does not have trait bound '{tr_name}' required by '{fn_label}'"
+                                        ),
+                                        err_span,
+                                    )
+                                    .with_hint(format!(
+                                        "Add ': {tr_name}' to type parameter '{outer_p}'."
+                                    )),
+                                );
+                            }
+                        }
+                        subst.push((tparam.clone(), format!("${outer_p}")));
+                    }
+                    Some(other) if *other != Ty::Unknown => {
+                        ok_bounds = false;
+                        let tr_name = req_traits.first().map(|s| s.as_str()).unwrap_or("Trait");
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0155",
+                            "type",
+                            format!(
+                                "Type '{}' does not implement trait '{tr_name}' required by '{fn_label}'",
+                                other.display()
+                            ),
+                            err_span,
+                        ));
+                    }
+                    _ => {
+                        ok_bounds = false;
+                    }
+                }
+            }
+            if ok_bounds {
+                if let Some(cspan) = call_callee {
+                    if !subst.is_empty() {
+                        self.mono_calls.insert(cspan, (fn_label.to_string(), subst));
+                    }
+                }
             }
         }
         if sig.generic {
@@ -4024,7 +4425,59 @@ impl TypeChecker {
                 self.emit_unknown_method(obj_ty, method, &refs, method_span);
                 Ty::Unknown
             }
-            Ty::Channel(_) | Ty::Routine(_) | Ty::Void | Ty::Action(_) | Ty::Param(_, _) => {
+            Ty::Param(pname, _) => {
+                let bounds: Vec<String> = self
+                    .type_params
+                    .iter()
+                    .find(|tp| tp.name == *pname)
+                    .map(|tp| tp.bounds.iter().map(|(b, _)| b.clone()).collect())
+                    .unwrap_or_default();
+                let mut subst = HashMap::new();
+                subst.insert("Self".to_string(), obj_ty.clone());
+                let mut available = Vec::new();
+                for tr_name in &bounds {
+                    if let Some(tr) = self.traits.get(tr_name).cloned() {
+                        for tm in &tr.methods {
+                            if tm.has_self {
+                                available.push(tm.name.clone());
+                            }
+                            if tm.name == method {
+                                if !tm.has_self {
+                                    for a in args {
+                                        self.infer_expr(&a.value, env);
+                                    }
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        format!(
+                                            "Trait method '{}.{}' has no 'self' parameter",
+                                            tr.name, method
+                                        ),
+                                        call_span,
+                                    ));
+                                    return Ty::Unknown;
+                                }
+                                let sig = self.trait_method_sig(tm, &subst);
+                                self.trait_method_calls
+                                    .insert(callee_span, (pname.clone(), method.to_string(), true));
+                                return self.check_call_args(
+                                    &format!("{}.{}", tr.name, method),
+                                    &sig,
+                                    args,
+                                    env,
+                                );
+                            }
+                        }
+                    }
+                }
+                for a in args {
+                    self.infer_expr(&a.value, env);
+                }
+                let refs: Vec<&str> = available.iter().map(|s| s.as_str()).collect();
+                self.emit_unknown_method(obj_ty, method, &refs, method_span);
+                Ty::Unknown
+            }
+            Ty::Channel(_) | Ty::Routine(_) | Ty::Void | Ty::Action(_) => {
                 for a in args {
                     self.infer_expr(&a.value, env);
                 }

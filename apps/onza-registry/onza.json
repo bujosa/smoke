@@ -1,0 +1,6 @@
+{
+  "name": "onza-registry",
+  "version": "1.0.0",
+  "description": "Self-hostable Onza Package Registry — full-stack Web portal + JSON API built 100% in Onza (.oz)",
+  "entry": "app.oz"
+}

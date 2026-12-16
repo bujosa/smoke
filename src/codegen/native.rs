@@ -152,8 +152,13 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
                     && f.uses.is_empty()
                     && f.requires.is_empty()
                     && f.ensures.is_empty()
-                    && f.type_params.is_empty() => {}
-            Item::Test(_) | Item::Import(_) | Item::Const(_) => {}
+                    && (f.type_params.is_empty()
+                        || f.type_params.iter().any(|tp| !tp.bounds.is_empty())) => {}
+            Item::Test(_)
+            | Item::Import(_)
+            | Item::Const(_)
+            | Item::Trait(_)
+            | Item::TraitImpl(_) => {}
             _ => return Err(LIMIT),
         }
     }
@@ -169,6 +174,9 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
 
     for item in &program.items {
         if let Item::Fn(f) = item {
+            if f.type_params.iter().any(|tp| !tp.bounds.is_empty()) {
+                continue;
+            }
             let ret = match &f.return_type {
                 Some(t) => map_ty(t, &models)?,
                 None => Ty::Unit,

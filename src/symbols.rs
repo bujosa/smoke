@@ -157,6 +157,58 @@ impl SymbolIndex {
                         );
                     }
                 }
+                Item::Trait(tr) => {
+                    let mlist: Vec<String> = tr
+                        .methods
+                        .iter()
+                        .map(|m| {
+                            let params: Vec<String> = m
+                                .params
+                                .iter()
+                                .enumerate()
+                                .map(|(i, p)| {
+                                    if i == 0 && m.has_self {
+                                        "self".to_string()
+                                    } else {
+                                        format!("{}: {}", p.name, p.ty.display())
+                                    }
+                                })
+                                .collect();
+                            let ret = m
+                                .return_type
+                                .as_ref()
+                                .map(|r| format!(" -> {}", r.display()))
+                                .unwrap_or_default();
+                            format!("  fn {}({}){}", m.name, params.join(", "), ret)
+                        })
+                        .collect();
+                    let hover = format!(
+                        "```onza\ntrait {} {{\n{}\n}}\n```",
+                        tr.name,
+                        mlist.join("\n")
+                    );
+                    idx.top_level.insert(
+                        tr.name.clone(),
+                        SymbolInfo {
+                            name: tr.name.clone(),
+                            kind: "trait",
+                            hover_md: hover,
+                            location: loc_for(files, tr.name_span),
+                        },
+                    );
+                    for m in &tr.methods {
+                        idx.members.insert(
+                            (tr.name.clone(), m.name.clone()),
+                            SymbolInfo {
+                                name: m.name.clone(),
+                                kind: "method",
+                                hover_md: format!("```onza\n{}.{}\n```", tr.name, m.name),
+                                location: loc_for(files, m.name_span),
+                            },
+                        );
+                    }
+                }
+                Item::TraitImpl(_) => {}
                 Item::Service(s) => {
                     let endpoints: Vec<String> = s
                         .methods
@@ -337,6 +389,7 @@ impl SymbolIndex {
             let (name, span) = match item {
                 Item::Model(m) => (m.name.as_str(), m.name_span),
                 Item::Enum(e) => (e.name.as_str(), e.name_span),
+                Item::Trait(t) => (t.name.as_str(), t.name_span),
                 Item::Service(s) => (s.name.as_str(), s.name_span),
                 Item::View(v) => (v.name.as_str(), v.name_span),
                 Item::Fn(f) => (f.name.as_str(), f.name_span),

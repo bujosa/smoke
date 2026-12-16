@@ -34,6 +34,7 @@ pub mod svg_path;
 pub mod symbols;
 mod tasks;
 pub mod theme;
+pub mod traits;
 pub mod typeck;
 
 use std::collections::HashMap;
@@ -98,8 +99,10 @@ fn check_program(program: &mut Program, file: &SourceFile, diagnostics: &mut Vec
     // with the text first, without follow-up errors about names the parser skipped.
     let unparsed = program.unparsed;
     let mut types = typeck::check_and_annotate(program);
+    traits::expand(program);
     if declare_entry_effects(program, file) {
         types = typeck::check_and_annotate(program);
+        traits::expand(program);
     }
     let checked = checker::check(program, file).diagnostics;
     if !unparsed {

@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a compiler, runtime, LSP, MCP, or package manager bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal `.oz` reproduction
+      description: Paste the smallest `.oz` snippet that reproduces the issue.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target / Subsystem
+      options:
+        - Compiler (`onza check` / typeck / checker)
+        - Native C11 (`--target c`)
+        - Node / Bun Server (`--target server`)
+        - Web SPA (`--target web`)
+        - Mobile (`--target mobile`)
+        - Package Manager / Registry (`onza add` / `onza pkg`)
+        - LSP / VS Code Extension
+        - MCP / AI Agent Protocol
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Onza version & OS
+      placeholder: "onza 1.8.0 · macOS arm64 / Ubuntu 24.04 x86_64"
+    validations:
+      required: true

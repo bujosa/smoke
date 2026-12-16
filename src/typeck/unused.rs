@@ -40,7 +40,13 @@ pub(super) fn report(program: &Program, results: &HashSet<Span>) -> Vec<Diagnost
                 v.methods.iter().for_each(|m| walk.function(m));
                 v.render.iter().for_each(|n| walk.ui(n));
             }
-            Item::Model(_) | Item::Enum(_) | Item::Route(_) | Item::Import(_) | Item::Const(_) => {}
+            Item::Model(_)
+            | Item::Enum(_)
+            | Item::Trait(_)
+            | Item::TraitImpl(_)
+            | Item::Route(_)
+            | Item::Import(_)
+            | Item::Const(_) => {}
         }
     }
     walk.found.sort_by_key(|(span, _)| span.start);

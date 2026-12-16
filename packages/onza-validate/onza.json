@@ -1,0 +1,9 @@
+{
+  "name": "onza-validate",
+  "version": "1.0.0",
+  "description": "Pure zero-effect input validation, sanitization, slugs, emails, URLs, and password scoring for Onza",
+  "kind": "package",
+  "entry": "src/lib.oz",
+  "license": "MIT",
+  "permissions": []
+}

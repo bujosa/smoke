@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, db.sql/db.exec, @worker/@every/queue.*, net.get/net.post, file uploads, and full-stack Web+API apps with Int, Float, Bool, String, List, Option, Result, model, enum, impl, match, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
+const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, db.sql/db.exec, @worker/@every/@cron/queue.*, WebSockets (on_channel/realtime.*), net.get/net.post, ai.*, file uploads, and full-stack Web+API apps with Int, Float, Bool, String, List, Option, Result, model, enum, trait, impl, match, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CTy {
@@ -313,12 +313,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 models.records.insert(m.name.as_str(), m);
                 model_order.push(m);
             }
-            Item::View(v) => {
-                // Bidirectional WebSocket channels (`on_channel`) still require the JS runtime;
-                // real-time SSE (`on_live`) is served natively via `/_aether/events`.
-                if !v.on_channel.is_empty() {
-                    return Err(C_LIMIT);
-                }
+            Item::View(_) => {
                 has_views = true;
             }
             Item::Route(_) => {
@@ -340,13 +335,11 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                                 | "log"
                                 | "time"
                                 | "queue"
+                                | "ai"
                         )
                     }) || !m.requires.is_empty()
                         || !m.ensures.is_empty()
                         || !m.type_params.is_empty()
-                        || m.schedule
-                            .as_ref()
-                            .is_some_and(|sc| matches!(sc.kind, ScheduleKind::CronExpr(_)))
                 }) {
                     return Err(C_LIMIT);
                 }
@@ -363,9 +356,15 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 services.push(s);
             }
             Item::Fn(f) => {
-                all_fns.insert(f.name.as_str(), f);
+                if !f.type_params.iter().any(|tp| !tp.bounds.is_empty()) {
+                    all_fns.insert(f.name.as_str(), f);
+                }
             }
-            Item::Test(_) | Item::Import(_) | Item::Const(_) => {}
+            Item::Test(_)
+            | Item::Import(_)
+            | Item::Const(_)
+            | Item::Trait(_)
+            | Item::TraitImpl(_) => {}
         }
     }
 
@@ -380,8 +379,22 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             )
         })
     });
+    let has_cron = services.iter().any(|s| {
+        s.methods.iter().any(|m| {
+            matches!(
+                m.schedule.as_ref().map(|sc| &sc.kind),
+                Some(ScheduleKind::CronExpr(_))
+            )
+        })
+    });
+    let has_on_channel = program
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::View(v) if !v.on_channel.is_empty()));
     let uses_queue = has_workers || super::js_expr::program_uses_ident(program, "queue");
-    let uses_net_http = super::js_expr::program_uses_ident(program, "net");
+    let uses_ai = super::js_expr::program_uses_ident(program, "ai");
+    let uses_ws = has_on_channel || super::js_expr::program_uses_ident(program, "realtime");
+    let uses_net_http = uses_ai || super::js_expr::program_uses_ident(program, "net");
     if uses_queue {
         uses_db = true;
     }
@@ -467,6 +480,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                             | "log"
                             | "time"
                             | "queue"
+                            | "ai"
                     )
                 })
                 || !f.requires.is_empty()
@@ -591,8 +605,48 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
     if uses_net_http {
         out.push_str(C_NET_HTTP_RUNTIME);
     }
+    if uses_ws {
+        out.push_str(C_WS_RUNTIME);
+    }
+    if uses_ai {
+        out.push_str(C_AI_RUNTIME);
+        for m in &model_order {
+            let mn = &m.name;
+            let schema_fields: Vec<String> = m
+                .fields
+                .iter()
+                .map(|f| format!("\"{}\": \"{}\"", f.name, f.ty.display()))
+                .collect();
+            let schema_hint = format!(
+                "Return ONLY a valid JSON object matching {{{}}} with no markdown or extra text.",
+                schema_fields.join(", ")
+            );
+            out.push_str(&format!(
+                r#"static AeRes_M_{mn} ae_ai_extract_M_{mn}(AeArena *a, const char *prompt, const char *sys_opt, const char *model_opt, double temp) {{
+  AeRes_M_{mn} res; memset(&res, 0, sizeof(res));
+  const char *schema_sys = {schema};
+  const char *full_sys = (sys_opt && *sys_opt) ? ae_str_cat(a, ae_str_cat(a, sys_opt, "\n"), schema_sys) : schema_sys;
+  AeRes_Str raw = ae_ai_complete(a, prompt, full_sys, model_opt, temp, 0);
+  if (!raw.ok) {{ res.err = raw.err ? raw.err : "ai.extract failed"; return res; }}
+  const char *cleaned = ae_ai_strip_json(a, raw.val);
+  if (!ae_parse_M_{mn}(a, cleaned, &res.val)) {{
+    res.err = "ai.extract: response JSON did not match model {mn}";
+    return res;
+  }}
+  res.ok = true;
+  res.err = "";
+  return res;
+}}
+"#,
+                schema = c_escape(&schema_hint)
+            ));
+        }
+    }
     if uses_queue {
         out.push_str(C_QUEUE_RUNTIME);
+    }
+    if has_cron {
+        out.push_str(C_CRON_RUNTIME);
     }
 
     // Forward declarations so functions can call each other in any order
@@ -671,7 +725,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
         out.push_str("  *err_out = \"no worker registered for topic\";\n  return false;\n}\n");
     }
 
-    let has_bg = has_workers || has_every;
+    let has_bg = has_workers || has_every || has_cron;
     if has_bg {
         let every_jobs: Vec<(i64, String)> = svc_methods
             .iter()
@@ -682,11 +736,27 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                 },
             )
             .collect();
+        let cron_jobs: Vec<(String, String)> = svc_methods
+            .iter()
+            .filter_map(
+                |(_, m, cname, _)| match m.schedule.as_ref().map(|sc| &sc.kind) {
+                    Some(ScheduleKind::CronExpr(expr)) => Some((expr.clone(), cname.clone())),
+                    _ => None,
+                },
+            )
+            .collect();
         out.push_str("static void *ae_bg_thread(void *arg) {\n  (void)arg;\n  AeArena arena; ae_arena_init(&arena, 65536);\n");
         if !every_jobs.is_empty() {
             out.push_str(&format!(
                 "  int64_t last_run[{}] = {{0}};\n",
                 every_jobs.len()
+            ));
+        }
+        if !cron_jobs.is_empty() {
+            out.push_str(&format!(
+                "  int64_t last_cron_min[{}] = {{{}}};\n",
+                cron_jobs.len(),
+                vec!["-1LL"; cron_jobs.len()].join(", ")
             ));
         }
         out.push_str("  struct timespec ts = { 0, 250000000L };\n  for (;;) {\n    ae_arena_reset(&arena);\n");
@@ -701,6 +771,16 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
                     "    if (last_run[{idx}] == 0 || (now - last_run[{idx}]) >= {period_ms}LL) {{ last_run[{idx}] = now; ae_arena_reset(&arena); (void){cname}(&arena); }}\n"
                 ));
             }
+        }
+        if !cron_jobs.is_empty() {
+            out.push_str("    {\n      time_t now_s = time(NULL);\n      struct tm tm_now;\n      localtime_r(&now_s, &tm_now);\n      int64_t min_key = (int64_t)(now_s / 60);\n");
+            for (idx, (expr, cname)) in cron_jobs.iter().enumerate() {
+                out.push_str(&format!(
+                    "      if (last_cron_min[{idx}] != min_key && ae_cron_match({}, &tm_now)) {{ last_cron_min[{idx}] = min_key; ae_arena_reset(&arena); (void){cname}(&arena); }}\n",
+                    c_escape(expr)
+                ));
+            }
+            out.push_str("    }\n");
         }
         out.push_str("    nanosleep(&ts, NULL);\n  }\n  return NULL;\n}\n");
         out.push_str(
@@ -755,6 +835,7 @@ pub fn emit_c(program: &Program) -> Result<String, &'static str> {
             &models,
             uses_db,
             uses_queue,
+            uses_ws,
             has_bg,
             &worker_topics,
             has_views,
@@ -1288,6 +1369,7 @@ fn emit_c_http_server(
     models: &CTypes<'_>,
     uses_db: bool,
     uses_queue: bool,
+    uses_ws: bool,
     has_bg: bool,
     worker_topics: &[String],
     has_views: bool,
@@ -1753,6 +1835,7 @@ fn emit_c_http_server(
     );
     let has_db_flag = if uses_db { "1" } else { "0" };
     let has_queue_flag = if uses_queue { "1" } else { "0" };
+    let has_ws_flag = if uses_ws { "1" } else { "0" };
     let has_views_flag = if has_views { "1" } else { "0" };
     let has_auth_flag = if uses_auth { "1" } else { "0" };
     let has_rl_flag = if uses_rate_limit { "1" } else { "0" };
@@ -1765,9 +1848,13 @@ fn emit_c_http_server(
         ""
     };
     let guard = if can_fail {
+        let fmt_decl = if has_hooks {
+            "  volatile bool formatting_error = false;\n"
+        } else {
+            ""
+        };
         format!(
-            r#"  volatile bool formatting_error = false;
-  ae_in_request = true;
+            r#"{fmt_decl}  ae_in_request = true;
   if (setjmp(ae_request_exit)) {{
     out->len = 0;
     const char *message = ae_failure == 409 ? "Conflict" : "Internal server error";
@@ -1790,6 +1877,7 @@ fn emit_c_http_server(
         .replace("__C_BG_START__", bg_start)
         .replace("__C_HAS_DB__", has_db_flag)
         .replace("__C_HAS_QUEUE__", has_queue_flag)
+        .replace("__C_HAS_WS__", has_ws_flag)
         .replace("__C_WORKER_TOPICS__", &c_escape(&worker_topics_json))
         .replace("__C_HAS_VIEWS__", has_views_flag)
         .replace("__C_HAS_AUTH__", has_auth_flag)
@@ -3199,6 +3287,127 @@ impl<'a> CScope<'a> {
                                 CTy::Result(Box::new(CTy::Str)),
                             ));
                         }
+                        if m == "realtime" {
+                            let mut vals = Vec::new();
+                            for a in args {
+                                vals.push(self.expr(&a.value)?);
+                            }
+                            return match field.as_str() {
+                                "publish" if vals.len() == 2 => Ok((
+                                    format!(
+                                        "(ae_ws_broadcast({}, {}) >= 0)",
+                                        c_to_str(&vals[0].0, &vals[0].1),
+                                        c_to_str(&vals[1].0, &vals[1].1)
+                                    ),
+                                    CTy::Bool,
+                                )),
+                                "presence" if vals.len() == 1 => Ok((
+                                    format!("ae_ws_presence({})", c_to_str(&vals[0].0, &vals[0].1)),
+                                    CTy::Int,
+                                )),
+                                _ => Err(C_LIMIT),
+                            };
+                        }
+                        if m == "ai" {
+                            return match field.as_str() {
+                                "complete" => {
+                                    let mut prompt = None;
+                                    let mut sys_opt = "NULL".to_string();
+                                    let mut model_opt = "NULL".to_string();
+                                    let mut temp = "-1.0".to_string();
+                                    let mut max_toks = "0LL".to_string();
+                                    for a in args {
+                                        match a.name.as_deref() {
+                                            Some("system") => sys_opt = self.expr(&a.value)?.0,
+                                            Some("model") => model_opt = self.expr(&a.value)?.0,
+                                            Some("temperature") => temp = self.expr(&a.value)?.0,
+                                            Some("max_tokens") => max_toks = self.expr(&a.value)?.0,
+                                            Some(_) => return Err(C_LIMIT),
+                                            None => {
+                                                let (v, ty) = self.expr(&a.value)?;
+                                                if prompt.is_none() {
+                                                    prompt = Some(c_to_str(&v, &ty));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let p = prompt.ok_or(C_LIMIT)?;
+                                    Ok((
+                                        format!("ae_ai_complete(__a, {p}, {sys_opt}, {model_opt}, (double)({temp}), (int64_t)({max_toks}))"),
+                                        CTy::Result(Box::new(CTy::Str)),
+                                    ))
+                                }
+                                "stream" => {
+                                    let mut prompt = None;
+                                    let mut ch_opt = "NULL".to_string();
+                                    let mut sys_opt = "NULL".to_string();
+                                    let mut model_opt = "NULL".to_string();
+                                    for a in args {
+                                        match a.name.as_deref() {
+                                            Some("channel") => ch_opt = self.expr(&a.value)?.0,
+                                            Some("system") => sys_opt = self.expr(&a.value)?.0,
+                                            Some("model") => model_opt = self.expr(&a.value)?.0,
+                                            Some(_) => return Err(C_LIMIT),
+                                            None => {
+                                                let (v, ty) = self.expr(&a.value)?;
+                                                if prompt.is_none() {
+                                                    prompt = Some(c_to_str(&v, &ty));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let p = prompt.ok_or(C_LIMIT)?;
+                                    Ok((
+                                        format!("ae_ai_stream(__a, {p}, {ch_opt}, {sys_opt}, {model_opt})"),
+                                        CTy::Result(Box::new(CTy::Str)),
+                                    ))
+                                }
+                                "extract" => {
+                                    let mut model_name = None;
+                                    let mut prompt = None;
+                                    let mut sys_opt = "NULL".to_string();
+                                    let mut llm_opt = "NULL".to_string();
+                                    let mut temp = "-1.0".to_string();
+                                    let mut pos_idx = 0usize;
+                                    for a in args {
+                                        match a.name.as_deref() {
+                                            Some("system") => sys_opt = self.expr(&a.value)?.0,
+                                            Some("model") => llm_opt = self.expr(&a.value)?.0,
+                                            Some("temperature") => temp = self.expr(&a.value)?.0,
+                                            Some(_) => return Err(C_LIMIT),
+                                            None => {
+                                                if pos_idx == 0 {
+                                                    if let ExprKind::Str(mn) = &a.value.kind {
+                                                        model_name = Some(mn.clone());
+                                                    } else {
+                                                        return Err(C_LIMIT);
+                                                    }
+                                                } else if pos_idx == 1 {
+                                                    let (v, ty) = self.expr(&a.value)?;
+                                                    prompt = Some(c_to_str(&v, &ty));
+                                                }
+                                                pos_idx += 1;
+                                            }
+                                        }
+                                    }
+                                    let mn = model_name.ok_or(C_LIMIT)?;
+                                    if !self.models.records.contains_key(mn.as_str()) {
+                                        return Err(C_LIMIT);
+                                    }
+                                    let p = prompt.ok_or(C_LIMIT)?;
+                                    Ok((
+                                        format!("ae_ai_extract_M_{mn}(__a, {p}, {sys_opt}, {llm_opt}, (double)({temp}))"),
+                                        CTy::Result(Box::new(CTy::Model(mn))),
+                                    ))
+                                }
+                                "cosine" if args.len() == 2 => {
+                                    let (a, _) = self.expr(&args[0].value)?;
+                                    let (b, _) = self.expr(&args[1].value)?;
+                                    Ok((format!("ae_ai_cosine({a}, {b})"), CTy::Float))
+                                }
+                                _ => Err(C_LIMIT),
+                            };
+                        }
                         if m == "http" {
                             let mut vals = Vec::new();
                             for a in args {
@@ -3295,6 +3504,18 @@ impl<'a> CScope<'a> {
                                         Ok((format!("llabs({})", vals[0].0), CTy::Int))
                                     }
                                 }
+                                "floor" if vals.len() == 1 => Ok((
+                                    format!("((int64_t)floor((double)({})))", vals[0].0),
+                                    CTy::Int,
+                                )),
+                                "ceil" if vals.len() == 1 => Ok((
+                                    format!("((int64_t)ceil((double)({})))", vals[0].0),
+                                    CTy::Int,
+                                )),
+                                "round" if vals.len() == 1 => Ok((
+                                    format!("((int64_t)llround((double)({})))", vals[0].0),
+                                    CTy::Int,
+                                )),
                                 _ => Err(C_LIMIT),
                             };
                         }
@@ -3444,6 +3665,16 @@ impl<'a> CScope<'a> {
 
                 if n == "uid" && args.is_empty() {
                     return Ok(("ae_uid(__a)".into(), CTy::Str));
+                }
+                if matches!(n.as_str(), "floor" | "ceil" | "round" | "abs") && args.len() == 1 {
+                    let (v, ty) = self.expr(&args[0].value)?;
+                    return match n.as_str() {
+                        "floor" => Ok((format!("((int64_t)floor((double)({v})))"), CTy::Int)),
+                        "ceil" => Ok((format!("((int64_t)ceil((double)({v})))"), CTy::Int)),
+                        "round" => Ok((format!("((int64_t)llround((double)({v})))"), CTy::Int)),
+                        "abs" if ty == CTy::Float => Ok((format!("fabs({v})"), CTy::Float)),
+                        _ => Ok((format!("llabs((long long)({v}))"), CTy::Int)),
+                    };
                 }
                 if n == "now" && args.is_empty() {
                     return Ok(("ae_now_ms()".into(), CTy::Int));
@@ -5244,6 +5475,386 @@ static AeRes_Str ae_net_http(
 }
 "#;
 
+const C_WS_RUNTIME: &str = r#"
+#define AE_WS_RUNTIME_INCLUDED 1
+#include <pthread.h>
+
+/* RFC 6455 SHA-1 + Base64 + cross-worker pub/sub ring buffer for Onza native WebSockets */
+static void ae_sha1(const uint8_t *data, size_t len, uint8_t digest[20]) {
+  uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+  uint64_t bitlen = (uint64_t)len * 8ULL;
+  size_t padded = ((len + 9 + 63) / 64) * 64;
+  uint8_t *buf = (uint8_t*)calloc(padded, 1);
+  if (!buf) { memset(digest, 0, 20); return; }
+  if (len) memcpy(buf, data, len);
+  buf[len] = 0x80u;
+  for (int i = 0; i < 8; ++i) buf[padded - 1 - (size_t)i] = (uint8_t)(bitlen >> (i * 8));
+  for (size_t off = 0; off < padded; off += 64) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) {
+      w[i] = ((uint32_t)buf[off + (size_t)i * 4] << 24)
+           | ((uint32_t)buf[off + (size_t)i * 4 + 1] << 16)
+           | ((uint32_t)buf[off + (size_t)i * 4 + 2] << 8)
+           | ((uint32_t)buf[off + (size_t)i * 4 + 3]);
+    }
+    for (int i = 16; i < 80; ++i) {
+      uint32_t x = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16];
+      w[i] = (x << 1) | (x >> 31);
+    }
+    uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (int i = 0; i < 80; ++i) {
+      uint32_t f, k;
+      if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+      else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+      uint32_t tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+      e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+    }
+    h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+  }
+  free(buf);
+  uint32_t hs[5] = { h0, h1, h2, h3, h4 };
+  for (int i = 0; i < 5; ++i) {
+    digest[i*4] = (uint8_t)(hs[i] >> 24);
+    digest[i*4+1] = (uint8_t)(hs[i] >> 16);
+    digest[i*4+2] = (uint8_t)(hs[i] >> 8);
+    digest[i*4+3] = (uint8_t)(hs[i]);
+  }
+}
+
+static size_t ae_b64_std(const uint8_t *in, size_t len, char *out) {
+  static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t j = 0;
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = ((uint32_t)in[i]) << 16;
+    if (i + 1 < len) v |= ((uint32_t)in[i+1]) << 8;
+    if (i + 2 < len) v |= (uint32_t)in[i+2];
+    out[j++] = tbl[(v >> 18) & 63];
+    out[j++] = tbl[(v >> 12) & 63];
+    out[j++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+    out[j++] = (i + 2 < len) ? tbl[v & 63] : '=';
+  }
+  out[j] = '\0';
+  return j;
+}
+
+#define AE_WS_RING_CAP 256
+#define AE_WS_MAX_ROOMS 64
+
+typedef struct {
+  uint64_t seq;
+  char channel[64];
+  char *frame_json;
+  size_t frame_len;
+} AeWsMsg;
+
+typedef struct {
+  char name[64];
+  int count;
+} AeWsRoom;
+
+static pthread_mutex_t ae_ws_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t ae_ws_seq = 0;
+static AeWsMsg ae_ws_ring[AE_WS_RING_CAP];
+static AeWsRoom ae_ws_rooms[AE_WS_MAX_ROOMS];
+
+static int ae_ws_room_delta(const char *ch, int delta) {
+  const char *name = (ch && *ch) ? ch : "default";
+  pthread_mutex_lock(&ae_ws_mu);
+  int slot = -1;
+  for (int i = 0; i < AE_WS_MAX_ROOMS; ++i) {
+    if (ae_ws_rooms[i].count > 0 && strcmp(ae_ws_rooms[i].name, name) == 0) { slot = i; break; }
+    if (ae_ws_rooms[i].count == 0 && slot < 0) slot = i;
+  }
+  int cnt = 0;
+  if (slot >= 0) {
+    if (ae_ws_rooms[slot].count == 0 && delta > 0) {
+      snprintf(ae_ws_rooms[slot].name, sizeof(ae_ws_rooms[slot].name), "%s", name);
+    }
+    ae_ws_rooms[slot].count += delta;
+    if (ae_ws_rooms[slot].count < 0) ae_ws_rooms[slot].count = 0;
+    cnt = ae_ws_rooms[slot].count;
+  }
+  pthread_mutex_unlock(&ae_ws_mu);
+  return cnt;
+}
+
+static int64_t ae_ws_presence(const char *ch) {
+  const char *name = (ch && *ch) ? ch : "default";
+  int64_t cnt = 0;
+  pthread_mutex_lock(&ae_ws_mu);
+  for (int i = 0; i < AE_WS_MAX_ROOMS; ++i) {
+    if (ae_ws_rooms[i].count > 0 && strcmp(ae_ws_rooms[i].name, name) == 0) {
+      cnt = ae_ws_rooms[i].count;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&ae_ws_mu);
+  return cnt;
+}
+
+static int64_t ae_ws_broadcast(const char *ch, const char *payload) {
+  const char *name = (ch && *ch) ? ch : "default";
+  const char *msg = payload ? payload : "";
+  int64_t pres = ae_ws_presence(name);
+  AeStrBuf sb;
+  ae_sb_init(&sb, 128 + strlen(msg));
+  ae_sb_puts(&sb, "{\"channel\":", 11);
+  ae_sb_json_str(&sb, name);
+  ae_sb_puts(&sb, ",\"payload\":", 11);
+  ae_sb_json_str(&sb, msg);
+  ae_sb_puts(&sb, ",\"presence\":", 12);
+  ae_sb_i64(&sb, pres);
+  ae_sb_puts(&sb, ",\"ts\":", 6);
+  ae_sb_i64(&sb, ae_now_ms());
+  ae_sb_putc(&sb, '}');
+
+  pthread_mutex_lock(&ae_ws_mu);
+  uint64_t next_seq = ae_ws_seq + 1;
+  AeWsMsg *slot = &ae_ws_ring[next_seq % AE_WS_RING_CAP];
+  free(slot->frame_json);
+  slot->frame_json = sb.data;
+  slot->frame_len = sb.len;
+  snprintf(slot->channel, sizeof(slot->channel), "%s", name);
+  slot->seq = next_seq;
+  __atomic_store_n(&ae_ws_seq, next_seq, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&ae_ws_mu);
+  return pres;
+}
+
+static void ae_ws_stats_json(AeStrBuf *out, const char *filter_ch) {
+  ae_sb_puts(out, "{\"channels\":{", 13);
+  int total = 0;
+  bool first = true;
+  pthread_mutex_lock(&ae_ws_mu);
+  for (int i = 0; i < AE_WS_MAX_ROOMS; ++i) {
+    if (ae_ws_rooms[i].count <= 0) continue;
+    total += ae_ws_rooms[i].count;
+    if (filter_ch && *filter_ch && strcmp(ae_ws_rooms[i].name, filter_ch) != 0) continue;
+    if (!first) ae_sb_putc(out, ',');
+    first = false;
+    ae_sb_json_str(out, ae_ws_rooms[i].name);
+    ae_sb_putc(out, ':');
+    ae_sb_i64(out, ae_ws_rooms[i].count);
+  }
+  pthread_mutex_unlock(&ae_ws_mu);
+  ae_sb_puts(out, "},\"total\":", 10);
+  ae_sb_i64(out, total);
+  ae_sb_putc(out, '}');
+}
+
+static void ae_ws_encode_frame(AeStrBuf *out, uint8_t opcode, const char *data, size_t len) {
+  uint8_t hdr[10];
+  size_t hlen = 0;
+  hdr[hlen++] = (uint8_t)(0x80u | (opcode & 0x0Fu));
+  if (len < 126u) {
+    hdr[hlen++] = (uint8_t)len;
+  } else if (len < 65536u) {
+    hdr[hlen++] = 126u;
+    hdr[hlen++] = (uint8_t)(len >> 8);
+    hdr[hlen++] = (uint8_t)(len & 0xFFu);
+  } else {
+    hdr[hlen++] = 127u;
+    for (int i = 7; i >= 0; --i) hdr[hlen++] = (uint8_t)(((uint64_t)len) >> (i * 8));
+  }
+  ae_sb_puts(out, (const char*)hdr, hlen);
+  if (len > 0) ae_sb_puts(out, data, len);
+}
+"#;
+
+const C_AI_RUNTIME: &str = r#"
+/* Native C11 AI completion, structured model extraction, streaming & cosine similarity */
+static const char *ae_ai_strip_json(AeArena *a, const char *s) {
+  if (!s) return "";
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+  if (strncmp(s, "```", 3) == 0) {
+    s += 3;
+    while (*s && *s != '\n') ++s;
+    if (*s == '\n') ++s;
+    const char *end = strstr(s, "```");
+    if (end) {
+      size_t n = (size_t)(end - s);
+      char *out = (char*)ae_arena_alloc(a, n + 1);
+      memcpy(out, s, n);
+      out[n] = '\0';
+      return out;
+    }
+  }
+  return s;
+}
+
+static AeRes_Str ae_ai_complete(
+  AeArena *a, const char *prompt, const char *sys_opt, const char *model_opt, double temp, int64_t max_toks
+) {
+  AeRes_Str res = { false, "", "" };
+  const char *mock = getenv("ONZA_AI_MOCK_RESPONSE");
+  if (!mock || !*mock) mock = getenv("AETHER_AI_MOCK_RESPONSE");
+  if (mock && *mock) {
+    res.ok = true;
+    res.val = ae_arena_strdup(a, mock);
+    return res;
+  }
+  const char *base = getenv("AI_BASE_URL");
+  if (!base || !*base) base = getenv("OPENAI_BASE_URL");
+  const char *key = getenv("AI_API_KEY");
+  if (!key || !*key) key = getenv("OPENAI_API_KEY");
+  if ((!base || !*base) && (!key || !*key)) {
+    res.err = "ai: missing OPENAI_API_KEY or AI_API_KEY (or set AI_BASE_URL for local Ollama)";
+    return res;
+  }
+  const char *url_base = (base && *base) ? base : "https://api.openai.com/v1";
+  size_t blen = strlen(url_base);
+  while (blen > 0 && url_base[blen - 1] == '/') blen--;
+  char *bclean = (char*)ae_arena_alloc(a, blen + 1);
+  memcpy(bclean, url_base, blen);
+  bclean[blen] = '\0';
+  const char *endpoint = strstr(bclean, "/chat/completions") ? bclean : ae_str_cat(a, bclean, "/chat/completions");
+  const char *mdl = (model_opt && *model_opt) ? model_opt : getenv("AI_MODEL");
+  if (!mdl || !*mdl) mdl = "gpt-4o-mini";
+
+  AeStrBuf body;
+  ae_sb_init(&body, 256);
+  ae_sb_puts(&body, "{\"model\":", 9);
+  ae_sb_json_str(&body, mdl);
+  ae_sb_puts(&body, ",\"messages\":[", 13);
+  if (sys_opt && *sys_opt) {
+    ae_sb_puts(&body, "{\"role\":\"system\",\"content\":", 27);
+    ae_sb_json_str(&body, sys_opt);
+    ae_sb_puts(&body, "},", 2);
+  }
+  ae_sb_puts(&body, "{\"role\":\"user\",\"content\":", 25);
+  ae_sb_json_str(&body, prompt ? prompt : "");
+  ae_sb_puts(&body, "}]", 2);
+  if (temp >= 0.0) {
+    char tbuf[48];
+    int tn = snprintf(tbuf, sizeof(tbuf), ",\"temperature\":%.4f", temp);
+    if (tn > 0) ae_sb_puts(&body, tbuf, (size_t)tn);
+  }
+  if (max_toks > 0) {
+    ae_sb_puts(&body, ",\"max_tokens\":", 14);
+    ae_sb_i64(&body, max_toks);
+  }
+  ae_sb_putc(&body, '}');
+
+  const char *auth_hdr = (key && *key) ? ae_str_cat(a, "Bearer ", key) : NULL;
+  AeRes_Str http = ae_net_http(a, "POST", endpoint, body.data, 30000LL, auth_hdr, "application/json");
+  free(body.data);
+  if (!http.ok) return http;
+
+  const char *choices = ae_json_field(a, http.val, "choices");
+  if (choices) {
+    bool found = false;
+    const char *c0 = ae_json_array_elem(a, choices, 0, &found);
+    if (found && c0) {
+      const char *msg = ae_json_field(a, c0, "message");
+      if (msg) {
+        const char *content = ae_json_field(a, msg, "content");
+        if (content) { res.ok = true; res.val = content; return res; }
+      }
+    }
+  }
+  const char *direct = ae_json_field(a, http.val, "response");
+  if (direct) { res.ok = true; res.val = direct; return res; }
+  res.err = "ai: unexpected provider JSON response";
+  return res;
+}
+
+static AeRes_Str ae_ai_stream(
+  AeArena *a, const char *prompt, const char *channel_opt, const char *sys_opt, const char *model_opt
+) {
+  AeRes_Str res = ae_ai_complete(a, prompt, sys_opt, model_opt, -1.0, 0);
+#ifdef AE_WS_RUNTIME_INCLUDED
+  if (res.ok && channel_opt && *channel_opt) {
+    (void)ae_ws_broadcast(channel_opt, res.val);
+  }
+#else
+  (void)channel_opt;
+#endif
+  return res;
+}
+
+static double ae_ai_cosine(AeListF64 a, AeListF64 b) {
+  size_t n = a.len < b.len ? a.len : b.len;
+  if (n == 0) return 0.0;
+  double dot = 0.0, na = 0.0, nb = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    dot += a.data[i] * b.data[i];
+    na += a.data[i] * a.data[i];
+    nb += b.data[i] * b.data[i];
+  }
+  double denom = sqrt(na) * sqrt(nb);
+  return denom > 0.0 ? dot / denom : 0.0;
+}
+"#;
+
+const C_CRON_RUNTIME: &str = r#"
+/* Zero-dependency 5-field POSIX @cron matcher (min hour dom month dow) */
+static bool ae_cron_field_match(const char *field, size_t flen, int val, int min_v, int max_v, bool map7) {
+  size_t pos = 0;
+  while (pos < flen) {
+    size_t start = pos;
+    while (pos < flen && field[pos] != ',') ++pos;
+    size_t plen = pos - start;
+    if (pos < flen && field[pos] == ',') ++pos;
+    if (plen == 0) continue;
+
+    int step = 1;
+    const char *part = field + start;
+    const char *slash = (const char*)memchr(part, '/', plen);
+    size_t rlen = plen;
+    if (slash) {
+      rlen = (size_t)(slash - part);
+      step = atoi(slash + 1);
+      if (step <= 0) continue;
+    }
+    int lo = min_v, hi = max_v;
+    if (rlen == 1 && part[0] == '*') {
+      lo = min_v; hi = max_v;
+    } else {
+      const char *dash = (const char*)memchr(part, '-', rlen);
+      if (dash) {
+        lo = atoi(part);
+        hi = atoi(dash + 1);
+      } else {
+        lo = atoi(part);
+        hi = slash ? max_v : lo;
+      }
+    }
+    if (map7 && lo == 7) lo = 0;
+    if (map7 && hi == 7) hi = 0;
+    if (lo <= hi) {
+      if (val >= lo && val <= hi && ((val - lo) % step == 0)) return true;
+    } else if (map7) {
+      if (val >= lo || val <= hi) return true;
+    }
+  }
+  return false;
+}
+
+static bool ae_cron_match(const char *expr, const struct tm *t) {
+  if (!expr || !t) return false;
+  const char *fields[5];
+  size_t flens[5];
+  int nf = 0;
+  const char *p = expr;
+  while (*p && nf < 5) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) break;
+    fields[nf] = p;
+    while (*p && *p != ' ' && *p != '\t') ++p;
+    flens[nf] = (size_t)(p - fields[nf]);
+    nf++;
+  }
+  if (nf != 5) return false;
+  return ae_cron_field_match(fields[0], flens[0], t->tm_min, 0, 59, false)
+      && ae_cron_field_match(fields[1], flens[1], t->tm_hour, 0, 23, false)
+      && ae_cron_field_match(fields[2], flens[2], t->tm_mday, 1, 31, false)
+      && ae_cron_field_match(fields[3], flens[3], t->tm_mon + 1, 1, 12, false)
+      && ae_cron_field_match(fields[4], flens[4], t->tm_wday, 0, 6, true);
+}
+"#;
+
 const C_QUEUE_RUNTIME: &str = r#"
 /* Durable SQLite / PostgreSQL background job queue runtime */
 static pthread_mutex_t ae_queue_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -5370,6 +5981,7 @@ const C_HTTP_SERVER: &str = r#"
 
 #define AE_HAS_DB __C_HAS_DB__
 #define AE_HAS_QUEUE __C_HAS_QUEUE__
+#define AE_HAS_WS __C_HAS_WS__
 #define AE_HAS_VIEWS __C_HAS_VIEWS__
 #define AE_HAS_AUTH __C_HAS_AUTH__
 #define AE_HAS_RATE_LIMIT __C_HAS_RATE_LIMIT__
@@ -5526,6 +6138,8 @@ typedef struct {
   size_t content_type_len;
   const char *x_filename;
   size_t x_filename_len;
+  const char *ws_key;
+  size_t ws_key_len;
 } AeParsedHeaders;
 
 /* Single-pass zero-copy HTTP header parser over NUL-terminated header block */
@@ -5604,6 +6218,11 @@ static inline void ae_parse_headers(const char *hdrs, AeParsedHeaders *out) {
         } else if (nlen == 11 && ae_strncaseeq(p, "x-file-name", 11) && vlen > 0) {
           out->x_filename = v;
           out->x_filename_len = vlen;
+        }
+      } else if (c0 == 's') {
+        if (nlen == 17 && ae_strncaseeq(p, "sec-websocket-key", 17) && vlen > 0 && vlen < 128) {
+          out->ws_key = v;
+          out->ws_key_len = vlen;
         }
       }
     }
@@ -6165,6 +6784,22 @@ __C_FAILURE_GUARD__
     if (strcmp(method, "POST") == 0 && (strcmp(path, "/_onza/upload") == 0 || strcmp(path, "/_aether/upload") == 0 || strcmp(path, "/_orkalio/upload") == 0)) {
       return ae_handle_upload(arena, query, body, meta, out);
     }
+#if AE_HAS_WS
+    if (strcmp(method, "GET") == 0 && (strcmp(path, "/_onza/ws/stats") == 0 || strcmp(path, "/_aether/ws/stats") == 0 || strcmp(path, "/_orkalio/ws/stats") == 0)) {
+      const char *ch_filter = ae_query_param(arena, query, "channel");
+      ae_ws_stats_json(out, ch_filter);
+      return 200;
+    }
+    if (strcmp(method, "POST") == 0 && (strcmp(path, "/_onza/ws/publish") == 0 || strcmp(path, "/_aether/ws/publish") == 0 || strcmp(path, "/_orkalio/ws/publish") == 0)) {
+      const char *ch = ae_json_field(arena, body, "channel");
+      const char *pl = ae_json_field(arena, body, "payload");
+      int64_t rec = ae_ws_broadcast(ch ? ch : "default", pl ? pl : "");
+      ae_sb_puts(out, "{\"ok\":true,\"recipients\":", 24);
+      ae_sb_i64(out, rec);
+      ae_sb_putc(out, '}');
+      return 200;
+    }
+#endif
     if (strcmp(method, "GET") == 0) {
       const char *fkey = NULL;
       if (strncmp(path, "/_onza/files/", 13) == 0) fkey = path + 13;
@@ -6304,6 +6939,9 @@ typedef struct AeConn {
   bool closing;
   bool is_sse;
   uint64_t sse_gen;
+  bool is_ws;
+  char ws_channel[64];
+  uint64_t ws_seq;
   char *rbuf;
   size_t rlen;
   size_t rcap;
@@ -6321,6 +6959,7 @@ typedef struct {
   int listen_fd;
   int id;
   int sse_count;
+  int ws_count;
   pthread_mutex_t mu;
   AeConn *head;
 } AeWorker;
@@ -6337,6 +6976,9 @@ static inline AeConn *ae_conn_new(int fd, uint32_t peer_ip, int64_t now_ms) {
   c->closing = false;
   c->is_sse = false;
   c->sse_gen = 0;
+  c->is_ws = false;
+  c->ws_channel[0] = '\0';
+  c->ws_seq = 0;
   c->rbuf = c->rbuf_inline;
   c->rlen = 0;
   c->rcap = sizeof(c->rbuf_inline);
@@ -6367,6 +7009,13 @@ static inline void ae_conn_close(AeWorker *w, AeConn *c) {
     c->is_sse = false;
     if (w->sse_count > 0) w->sse_count--;
   }
+#if AE_HAS_WS
+  if (c->is_ws) {
+    c->is_ws = false;
+    if (w->ws_count > 0) w->ws_count--;
+    ae_ws_room_delta(c->ws_channel, -1);
+  }
+#endif
   if (c->tracked) {
     if (c->prev) c->prev->next = c->next;
     else w->head = c->next;
@@ -6563,6 +7212,36 @@ static inline bool ae_process_conn(AeWorker *w, AeConn *c, AeArena *arena, AeStr
       consumed += total;
       break;
     }
+#if AE_HAS_WS
+    if (strcmp(req, "GET") == 0 && ph.ws_key_len > 0
+        && (strcmp(tstart, "/_aether/ws") == 0 || strncmp(tstart, "/_aether/ws?", 12) == 0
+            || strcmp(tstart, "/_orkalio/ws") == 0 || strncmp(tstart, "/_orkalio/ws?", 13) == 0
+            || strcmp(tstart, "/_onza/ws") == 0 || strncmp(tstart, "/_onza/ws?", 10) == 0)) {
+      char key_cat[192];
+      size_t klen = ph.ws_key_len < 120 ? ph.ws_key_len : 120;
+      memcpy(key_cat, ph.ws_key, klen);
+      memcpy(key_cat + klen, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 36);
+      uint8_t sha[20];
+      ae_sha1((const uint8_t*)key_cat, klen + 36, sha);
+      char accept[64];
+      size_t alen = ae_b64_std(sha, 20, accept);
+      ae_sb_puts(resp_out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", 97);
+      ae_sb_puts(resp_out, accept, alen);
+      ae_sb_puts(resp_out, "\r\n\r\n", 4);
+      const char *qmark = strchr(tstart, '?');
+      const char *ch_param = qmark ? ae_query_param(arena, qmark + 1, "channel") : NULL;
+      snprintf(c->ws_channel, sizeof(c->ws_channel), "%s", (ch_param && *ch_param) ? ch_param : "default");
+      c->is_ws = true;
+      c->ws_seq = __atomic_load_n(&ae_ws_seq, __ATOMIC_ACQUIRE);
+      pthread_mutex_lock(&w->mu);
+      w->ws_count++;
+      pthread_mutex_unlock(&w->mu);
+      ae_ws_room_delta(c->ws_channel, 1);
+      req[total] = saved_ch;
+      consumed += total;
+      break;
+    }
+#endif
 
     ae_arena_reset(arena);
     json_out->len = 0;
@@ -6648,7 +7327,7 @@ static inline void ae_sweep_idle(AeWorker *w, int64_t now_ms) {
   AeConn *cur = w->head;
   while (cur) {
     AeConn *next = cur->next;
-    if (cur->is_sse) {
+    if (cur->is_sse || cur->is_ws) {
       cur = next;
       continue;
     }
@@ -6714,9 +7393,133 @@ static inline void ae_flush_sse(AeWorker *w, int64_t now_ms) {
   }
 }
 
+#if AE_HAS_WS
+static inline void ae_flush_ws(AeWorker *w) {
+  if (w->ws_count <= 0) return;
+  uint64_t cur_seq = __atomic_load_n(&ae_ws_seq, __ATOMIC_ACQUIRE);
+  AeConn *targets[AE_EVENT_BATCH];
+  int n = 0;
+  pthread_mutex_lock(&w->mu);
+  for (AeConn *c = w->head; c && n < AE_EVENT_BATCH; c = c->next) {
+    if (!c->is_ws || c->closing || c->ws_seq >= cur_seq) continue;
+    targets[n++] = c;
+  }
+  pthread_mutex_unlock(&w->mu);
+  if (n == 0) return;
+  AeStrBuf frame;
+  ae_sb_init(&frame, 256);
+  for (int i = 0; i < n; ++i) {
+    AeConn *c = targets[i];
+    uint64_t start = c->ws_seq + 1;
+    if (cur_seq > AE_WS_RING_CAP && start <= cur_seq - AE_WS_RING_CAP) {
+      start = cur_seq - AE_WS_RING_CAP + 1;
+    }
+    bool alive = true;
+    for (uint64_t s = start; s <= cur_seq; ++s) {
+      frame.len = 0;
+      pthread_mutex_lock(&ae_ws_mu);
+      AeWsMsg *m = &ae_ws_ring[s % AE_WS_RING_CAP];
+      if (m->seq == s && m->frame_json && strcmp(m->channel, c->ws_channel) == 0) {
+        ae_ws_encode_frame(&frame, 0x1, m->frame_json, m->frame_len);
+      }
+      pthread_mutex_unlock(&ae_ws_mu);
+      if (frame.len > 0 && !ae_conn_enqueue(w, c, frame.data, frame.len)) {
+        alive = false;
+        break;
+      }
+    }
+    c->ws_seq = cur_seq;
+    if (!alive) ae_conn_close(w, c);
+  }
+  free(frame.data);
+}
+
+static inline bool ae_ws_read(AeWorker *w, AeConn *c, AeArena *arena) {
+  for (int batch = 0; batch < 8; ++batch) {
+    if (c->rlen + 1 >= c->rcap && !ae_conn_grow_read(c, c->rlen + 256)) return false;
+    size_t space = c->rcap - 1 - c->rlen;
+    ssize_t n = recv(c->fd, c->rbuf + c->rlen, space, 0);
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+      return false;
+    }
+    if (n == 0) return false;
+    c->rlen += (size_t)n;
+    if ((size_t)n < space) break;
+  }
+  size_t off = 0;
+  while (c->rlen - off >= 2) {
+    const uint8_t *b = (const uint8_t*)(c->rbuf + off);
+    uint8_t opcode = b[0] & 0x0Fu;
+    bool masked = (b[1] & 0x80u) != 0;
+    uint64_t plen = b[1] & 0x7Fu;
+    size_t hdr = 2;
+    if (plen == 126u) {
+      if (c->rlen - off < 4) break;
+      plen = ((uint64_t)b[2] << 8) | (uint64_t)b[3];
+      hdr = 4;
+    } else if (plen == 127u) {
+      if (c->rlen - off < 10) break;
+      plen = 0;
+      for (int k = 0; k < 8; ++k) plen = (plen << 8) | (uint64_t)b[2 + k];
+      hdr = 10;
+    }
+    if (plen > ae_max_req_bytes) return false;
+    size_t need = hdr + (masked ? 4u : 0u) + (size_t)plen;
+    if (c->rlen - off < need) break;
+    uint8_t mask[4] = {0, 0, 0, 0};
+    if (masked) memcpy(mask, b + hdr, 4);
+    const uint8_t *src = b + hdr + (masked ? 4u : 0u);
+    char *msg = (char*)ae_arena_alloc(arena, (size_t)plen + 1);
+    for (size_t k = 0; k < (size_t)plen; ++k) {
+      msg[k] = (char)(masked ? (src[k] ^ mask[k & 3u]) : src[k]);
+    }
+    msg[plen] = '\0';
+    off += need;
+    if (opcode == 0x8u) {
+      uint8_t close_f[2] = { 0x88u, 0x00u };
+      (void)ae_conn_enqueue(w, c, (const char*)close_f, 2);
+      c->close_after_write = true;
+      return false;
+    } else if (opcode == 0x9u) {
+      AeStrBuf pong;
+      ae_sb_init(&pong, (size_t)plen + 16);
+      ae_ws_encode_frame(&pong, 0xAu, msg, (size_t)plen);
+      bool ok = ae_conn_enqueue(w, c, pong.data, pong.len);
+      free(pong.data);
+      if (!ok) return false;
+    } else if (opcode == 0x1u) {
+      const char *ch = c->ws_channel;
+      const char *pl = msg;
+      if (msg[0] == '{') {
+        const char *jp = ae_json_field(arena, msg, "payload");
+        if (jp) {
+          pl = jp;
+          const char *jc = ae_json_field(arena, msg, "channel");
+          if (jc && *jc) ch = jc;
+        }
+      }
+      ae_ws_broadcast(ch, pl);
+      ae_flush_ws(w);
+    }
+  }
+  if (off > 0) {
+    if (c->rlen > off) memmove(c->rbuf, c->rbuf + off, c->rlen - off);
+    c->rlen -= off;
+  }
+  return true;
+}
+#endif
+
 /* Both pollers are level triggered. A short read needs no second syscall
    to discover EAGAIN. Limit a constantly ready pipeline to a fair turn. */
 static inline bool ae_conn_read(AeWorker *w, AeConn *c, AeArena *arena, AeStrBuf *json, AeStrBuf *resp) {
+#if AE_HAS_WS
+  if (c->is_ws) {
+    ae_arena_reset(arena);
+    return ae_ws_read(w, c, arena);
+  }
+#endif
   if (c->is_sse) {
     char discard[128];
     ssize_t n = recv(c->fd, discard, sizeof(discard), 0);
@@ -6761,7 +7564,7 @@ static void *ae_reactor_worker(void *arg) {
   sse_ts.tv_sec = 0;
   sse_ts.tv_nsec = 20000000L;
   for (;;) {
-    int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, w->sse_count > 0 ? &sse_ts : &ts);
+    int nev = kevent(w->evfd, NULL, 0, events, AE_EVENT_BATCH, (w->sse_count > 0 || w->ws_count > 0) ? &sse_ts : &ts);
     int nclosed = 0;
     int64_t now = ae_now_ms();
     ae_tls_now_ms = now;
@@ -6781,6 +7584,9 @@ static void *ae_reactor_worker(void *arg) {
     }
     for (int i = 0; i < nclosed; ++i) ae_conn_close(w, closed[i]);
     if (w->sse_count > 0) ae_flush_sse(w, now);
+#if AE_HAS_WS
+    if (w->ws_count > 0) ae_flush_ws(w);
+#endif
     if ((now - last_sweep) >= tick_ms) {
       ae_sweep_idle(w, now);
       last_sweep = now;
@@ -6790,7 +7596,7 @@ static void *ae_reactor_worker(void *arg) {
   struct epoll_event events[AE_EVENT_BATCH];
   int one = 1;
   for (;;) {
-    int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, w->sse_count > 0 ? 20 : (int)tick_ms);
+    int nev = epoll_wait(w->evfd, events, AE_EVENT_BATCH, (w->sse_count > 0 || w->ws_count > 0) ? 20 : (int)tick_ms);
     int64_t now = ae_now_ms();
     ae_tls_now_ms = now;
     for (int i = 0; i < nev; ++i) {
@@ -6828,6 +7634,9 @@ static void *ae_reactor_worker(void *arg) {
       if (dead) ae_conn_close(w, c);
     }
     if (w->sse_count > 0) ae_flush_sse(w, now);
+#if AE_HAS_WS
+    if (w->ws_count > 0) ae_flush_ws(w);
+#endif
     if ((now - last_sweep) >= tick_ms) {
       ae_sweep_idle(w, now);
       last_sweep = now;

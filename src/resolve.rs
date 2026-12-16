@@ -236,6 +236,8 @@ fn item_name(item: &Item) -> Option<&str> {
     match item {
         Item::Model(m) => Some(&m.name),
         Item::Enum(e) => Some(&e.name),
+        Item::Trait(t) => Some(&t.name),
+        Item::TraitImpl(_) => None,
         Item::Service(s) => Some(&s.name),
         Item::View(v) => Some(&v.name),
         Item::Fn(f) if f.impl_target.is_none() => Some(&f.name),
@@ -250,6 +252,8 @@ fn item_span(item: &Item) -> Span {
         Item::Import(i) => i.span,
         Item::Model(m) => m.span,
         Item::Enum(e) => e.span,
+        Item::Trait(t) => t.span,
+        Item::TraitImpl(ti) => ti.span,
         Item::Service(s) => s.span,
         Item::View(v) => v.span,
         Item::Route(r) => r.span,
@@ -347,6 +351,28 @@ impl<'a> Rewriter<'a> {
                     }
                 }
             }
+            Item::Trait(tr) => {
+                for m in &mut tr.methods {
+                    for p in &mut m.params {
+                        self.binding(&p.name, p.name_span);
+                        if p.ty.name != "Self" {
+                            self.ty(&mut p.ty);
+                        }
+                    }
+                    if let Some(r) = &mut m.return_type {
+                        if r.name != "Self" {
+                            self.ty(r);
+                        }
+                    }
+                    if let Some(body) = &mut m.default_body {
+                        self.block(body);
+                    }
+                }
+            }
+            Item::TraitImpl(ti) => {
+                self.symbol(&mut ti.trait_name, ti.trait_span);
+                self.symbol(&mut ti.target_name, ti.target_span);
+            }
             Item::Service(s) => {
                 for (mw_name, mw_span) in &mut s.middlewares {
                     self.symbol(mw_name, *mw_span);
@@ -409,14 +435,20 @@ impl<'a> Rewriter<'a> {
     }
 
     fn func(&mut self, f: &mut FnDecl) {
+        if let Some((trait_name, tr_span)) = &mut f.impl_trait {
+            self.symbol(trait_name, *tr_span);
+        }
         if let Some((target, tspan)) = &mut f.impl_target {
             self.symbol(target, *tspan);
             if let Some(method) = &f.impl_method {
                 f.name = format!("__impl_{target}__{method}");
             }
         }
-        for p in &f.type_params {
+        for p in &mut f.type_params {
             self.binding(&p.name, p.span);
+            for (bname, bspan) in &mut p.bounds {
+                self.symbol(bname, *bspan);
+            }
         }
         for p in &mut f.params {
             self.binding(&p.name, p.name_span);

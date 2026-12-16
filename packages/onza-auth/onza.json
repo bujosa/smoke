@@ -1,0 +1,9 @@
+{
+  "name": "onza-auth",
+  "version": "1.0.0",
+  "description": "Role-based access control (RBAC) policy checks, role hierarchy, and safe principal helpers for Onza",
+  "kind": "package",
+  "entry": "src/lib.oz",
+  "license": "MIT",
+  "permissions": []
+}

@@ -257,6 +257,25 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     );
   });
 
+  register("openRepl", async () => {
+    const cwd = workspaceRoot();
+    runInTerminal("Onza REPL", cwd, "repl");
+  });
+
+  register("pkgAudit", async () => {
+    const cwd = workspaceRoot();
+    if (!cwd) {
+      vscode.window.showWarningMessage("Open a workspace folder to audit Onza packages.");
+      return;
+    }
+    const report = await run(cwd, "pkg", "audit");
+    output.clear();
+    output.appendLine(JSON.stringify(report, null, 2));
+    output.show(true);
+    const status = report.ok ? "All package permissions & digests verified" : "Audit found violations — see Output";
+    vscode.window.showInformationMessage("Onza Package Audit · " + status);
+  });
+
   register("restartLsp", async () => {
     if (typeof hooks.restartLsp === "function") {
       await hooks.restartLsp();
@@ -272,8 +291,10 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     const actions = [
       { label: "$(play) Run Current File", command: "onza.runFile" },
       { label: "$(radio-tower) Start Dev Server (Live Reload)", command: "onza.devServer" },
+      { label: "$(terminal) Open Interactive REPL", command: "onza.openRepl" },
       { label: "$(beaker) Run Tests", command: "onza.runTests" },
       { label: "$(check-all) Verify Project (Check, Test & Build)", command: "onza.verify" },
+      { label: "$(shield) Audit Package Dependencies", command: "onza.pkgAudit" },
       { label: "$(wrench) Auto-Fix Current File", command: "onza.fixFile" },
       { label: "$(add) Generate Module", command: "onza.generate" },
       { label: "$(folder-opened) New Project", command: "onza.newProject" },
