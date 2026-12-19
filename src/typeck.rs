@@ -236,6 +236,7 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.model_updates = checked.model_updates.into();
     program.shown_parts = checked.shown_parts.into();
     program.task_calls = checked.task_calls.into();
+    program.clipboard_calls = checked.clipboard_calls.into();
     program.task_ops = checked.task_ops.into();
     program.indirect_callbacks = checked.indirect_callbacks.into();
     program.binding_calls = checked.binding_calls.into();
@@ -253,6 +254,7 @@ fn infer(program: &Program) -> TypeChecker {
         model_updates: HashMap::new(),
         shown_parts: Default::default(),
         task_calls: Default::default(),
+        clipboard_calls: Default::default(),
         task_ops: Default::default(),
         impl_methods: HashMap::new(),
         impl_calls: HashMap::new(),
@@ -291,6 +293,7 @@ struct TypeChecker {
     escaping: std::collections::HashSet<Span>,
     task_depth: usize,
     task_calls: std::collections::HashSet<Span>,
+    clipboard_calls: std::collections::HashSet<Span>,
     task_ops: HashMap<Span, TaskOp>,
     impl_methods: HashMap<(String, String), (String, bool, FnSig)>,
     impl_calls: HashMap<Span, (String, bool)>,
@@ -2691,6 +2694,26 @@ impl TypeChecker {
                                 return Ty::Void;
                             }
                         }
+                    }
+                    if root == "clipboard" && !env.contains_key(root) {
+                        for arg in args {
+                            let actual = self.infer_expr(&arg.value, env);
+                            if field == "write_text" {
+                                self.expect_type(
+                                    &Ty::Str,
+                                    &actual,
+                                    arg.value.span,
+                                    "argument of 'clipboard.write_text'",
+                                );
+                            }
+                        }
+                        let value = match field.as_str() {
+                            "read_text" | "next_text" => Ty::Str,
+                            "write_text" => Ty::Bool,
+                            _ => return Ty::Unknown,
+                        };
+                        self.clipboard_calls.insert(callee.span);
+                        return Ty::Result(Box::new(value), Box::new(Ty::Str));
                     }
                     if root == "storage" {
                         for a in args {

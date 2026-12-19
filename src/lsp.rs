@@ -1300,6 +1300,7 @@ fn is_renameable_ident(ident: &str) -> bool {
             | "device"
             | "ui"
             | "storage"
+            | "clipboard"
             | "realtime"
             | "parallel"
             | "physics"

@@ -357,6 +357,9 @@ const KNOWN_EFFECTS: &[&str] = &[
     "net",
     "ui",
     "storage.local",
+    "clipboard.read",
+    "clipboard.write",
+    "desktop.menubar",
     "time",
     "rand",
     "log",
@@ -368,16 +371,72 @@ const KNOWN_EFFECTS: &[&str] = &[
 ];
 
 pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
-    "ok", "err", "some", "none", "Ok", "Err", "Some", "None", "len", "uid", "now", "print",
-    "floor", "ceil", "round", "min", "max", "abs", "db", "ui", "net", "fs", "env", "device",
-    "auth", "time", "parallel", "rand", "log", "storage", "json", "http", "realtime", "ai",
-    "queue", "email", "crypto", "math", "physics",
+    "ok",
+    "err",
+    "some",
+    "none",
+    "Ok",
+    "Err",
+    "Some",
+    "None",
+    "len",
+    "uid",
+    "now",
+    "print",
+    "floor",
+    "ceil",
+    "round",
+    "min",
+    "max",
+    "abs",
+    "db",
+    "ui",
+    "net",
+    "fs",
+    "env",
+    "device",
+    "auth",
+    "time",
+    "parallel",
+    "rand",
+    "log",
+    "storage",
+    "json",
+    "http",
+    "realtime",
+    "ai",
+    "queue",
+    "email",
+    "crypto",
+    "math",
+    "physics",
+    "clipboard",
 ];
 
 /// Built-in names that are only ever followed by a dot, as in `db.all("Task")`.
 const BUILTIN_MODULES: &[&str] = &[
-    "db", "ui", "net", "fs", "env", "device", "auth", "time", "parallel", "rand", "log", "storage",
-    "json", "http", "realtime", "ai", "queue", "email", "crypto", "math", "physics",
+    "db",
+    "ui",
+    "net",
+    "fs",
+    "env",
+    "device",
+    "auth",
+    "time",
+    "parallel",
+    "rand",
+    "log",
+    "storage",
+    "json",
+    "http",
+    "realtime",
+    "ai",
+    "queue",
+    "email",
+    "crypto",
+    "math",
+    "physics",
+    "clipboard",
 ];
 
 const AI_COMPLETE_OPTIONS: &[&str] =
@@ -636,7 +695,12 @@ pub fn effect_realm(eff: &str) -> EffectRealm {
         || eff.starts_with("server.")
     {
         EffectRealm::ServerOnly
-    } else if eff == "ui" || eff.starts_with("storage.") || eff.starts_with("client.") {
+    } else if matches!(
+        eff,
+        "ui" | "clipboard.read" | "clipboard.write" | "desktop.menubar"
+    ) || eff.starts_with("storage.")
+        || eff.starts_with("client.")
+    {
         EffectRealm::ClientOnly
     } else if eff.starts_with("device.") {
         EffectRealm::MobileOnly
@@ -4432,6 +4496,13 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Field { object, field } => {
                 self.check_expr(object, scope, ctx, state_names, effects);
+                if matches!(&object.kind, ExprKind::Ident(n) if n == "clipboard" && !scope.contains(n) && !state_names.contains(n))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error("E0105", "semantic", "Clipboard operations must be called directly", expr.span)
+                            .with_hint("Use clipboard.read_text(), clipboard.next_text() or clipboard.write_text(value) inside an action."),
+                    );
+                }
                 // Check enum variant access: Enum.Variant
                 if let ExprKind::Ident(root) = &object.kind {
                     if let Some(ed) = self.enums.get(root).cloned() {
@@ -5012,6 +5083,43 @@ impl<'a> Checker<'a> {
                     }
                     if root == "ui" {
                         effects.entry("ui".to_string()).or_insert(call_span);
+                        return;
+                    }
+                    if root == "clipboard" && !scope.contains(root) && !state_names.contains(root) {
+                        let (effect, count) = match field.as_str() {
+                            "read_text" | "next_text" => ("clipboard.read", 0),
+                            "write_text" => ("clipboard.write", 1),
+                            _ => {
+                                self.unknown_capability_method(
+                                    root,
+                                    field,
+                                    &["read_text", "next_text", "write_text"],
+                                    &[("read", "read_text"), ("write", "write_text")],
+                                    callee,
+                                );
+                                return;
+                            }
+                        };
+                        self.expect_arg_count(
+                            &format!("clipboard.{field}"),
+                            count,
+                            args,
+                            call_span,
+                        );
+                        if let [arg] = args {
+                            if count == 1 && arg.name.as_deref().is_some_and(|n| n != "text") {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0102",
+                                        "type",
+                                        "Expected argument 'text' for clipboard.write_text",
+                                        arg.span,
+                                    )
+                                    .with_hint("Use clipboard.write_text(text: value)."),
+                                );
+                            }
+                        }
+                        effects.entry(effect.to_string()).or_insert(call_span);
                         return;
                     }
                     if root == "storage" {
@@ -5767,6 +5875,9 @@ impl<'a> Checker<'a> {
                 };
                 if root == "parallel" && self.async_info.task_calls.contains(&callee.span) {
                     return Some((format!("parallel.{field}"), false));
+                }
+                if self.async_info.clipboard_calls.contains(&callee.span) {
+                    return Some((format!("clipboard.{field}"), false));
                 }
                 if root == "time" && field == "wait" {
                     return Some(("time.wait".to_string(), true));

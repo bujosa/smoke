@@ -16,6 +16,7 @@ pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.e
 pub mod c_backend;
 pub(crate) mod c_generics;
 pub mod console;
+mod desktop;
 pub mod direct_native;
 pub mod edge;
 pub(crate) mod field;
@@ -255,14 +256,20 @@ fn build_program_inner(
     let program = &optimized;
     let mut artifacts = Vec::new();
 
-    if matches!(target, BuildTarget::Desktop | BuildTarget::Html) {
-        let label = if target == BuildTarget::Html {
-            "HTML"
-        } else {
-            "Desktop"
-        };
+    if target == BuildTarget::Desktop {
+        return desktop::build(program, files, out_dir, options.minify);
+    }
+    if let Some(effect) = desktop::required_capability(program) {
+        if target == BuildTarget::Auto {
+            return desktop::build(program, files, out_dir, options.minify);
+        }
+        return Err(format!(
+            "'{effect}' requires macOS. Build with --target desktop."
+        ));
+    }
+    if target == BuildTarget::Html {
         let root = find_root_view(program)
-            .ok_or_else(|| format!("{label} requires a view with no parameters."))?;
+            .ok_or_else(|| "HTML requires a view with no parameters.".to_string())?;
         let unsupported = program.items.iter().any(|item| match item {
             Item::Service(_) => true,
             Item::Route(r) => r.path != "/",
@@ -275,44 +282,18 @@ fn build_program_inner(
             _ => false,
         });
         if unsupported || !root.params.is_empty() {
-            return Err(format!("{label} supports a single local page with UI effects. Use web for services, storage, externs or additional routes."));
+            return Err("HTML supports a single local page with UI effects. Use web for services, storage, externs or additional routes.".into());
         }
-        let name: String = root
-            .name
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect();
-        let name = if name.is_empty() { "Onza" } else { &name };
         let mut bundle = web::emit_bundle(program, options.minify);
         bundle.html = bundle.html.replacen("<head>",r#"<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; script-src data:; img-src data:; font-src data:">"#,1);
-        let dir = out_dir.join(label.to_ascii_lowercase());
+        let dir = out_dir.join("html");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if target == BuildTarget::Html {
-            let path = dir.join("index.html");
-            fs::write(&path, web::standalone_document(bundle)).map_err(|e| e.to_string())?;
-            return Ok(vec![BuildArtifact {
-                target: "html".into(),
-                path,
-            }]);
-        }
-        for (file, contents) in [
-            ("index.html", bundle.html),
-            ("styles.css", bundle.css),
-            ("app.js", bundle.js),
-            ("main.swift", include_str!("desktop.swift").to_owned()),
-            (
-                "build.sh",
-                include_str!("desktop.sh").replace("__APP__", name),
-            ),
-        ] {
-            let path = dir.join(file);
-            fs::write(&path, contents).map_err(|e| e.to_string())?;
-            artifacts.push(BuildArtifact {
-                target: "desktop".to_string(),
-                path,
-            });
-        }
-        return Ok(artifacts);
+        let path = dir.join("index.html");
+        fs::write(&path, web::standalone_document(bundle)).map_err(|e| e.to_string())?;
+        return Ok(vec![BuildArtifact {
+            target: "html".into(),
+            path,
+        }]);
     }
     if target == BuildTarget::Native {
         let path = native::compile(program, out_dir)?;

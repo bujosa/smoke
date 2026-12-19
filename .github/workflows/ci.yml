@@ -118,3 +118,6 @@ jobs:
       - run: |
           cargo test --test native_console
           cargo test --test high_perf_backends_tests direct_native_bin
+      - name: Verify generated macOS apps with a private pasteboard
+        if: runner.os == 'macOS'
+        run: cargo test --test desktop
