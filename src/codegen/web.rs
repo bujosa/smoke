@@ -489,6 +489,9 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>, mark: bool) -> S
     if program_uses_ident_in_exprs(program, "storage", false) {
         body.push_str(WEB_STORAGE_JS);
     }
+    if !program.clipboard_calls.is_empty() {
+        body.push_str(include_str!("desktop_clipboard.js"));
+    }
     if program_uses_ident_in_exprs(program, "device", false) {
         body.push_str(WEB_DEVICE_JS);
     }

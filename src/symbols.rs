@@ -586,6 +586,11 @@ impl SymbolIndex {
                     ("exists", "method", "fs.exists(path: String) -> Bool"),
                     ("delete", "method", "fs.delete(path: String) -> Result<Bool, String>"),
                 ],
+                "clipboard" => &[
+                    ("read_text", "method", "clipboard.read_text() -> Result<String, String> (uses [clipboard.read])"),
+                    ("next_text", "method", "clipboard.next_text() -> Result<String, String> (uses [clipboard.read])"),
+                    ("write_text", "method", "clipboard.write_text(text: String) -> Result<Bool, String> (uses [clipboard.write])"),
+                ],
                 "storage" => &[
                     ("get", "method", "storage.get(key: String) -> String"),
                     ("set", "method", "storage.set(key: String, value: String)"),
@@ -699,8 +704,26 @@ impl SymbolIndex {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }
         for ns in [
-            "db", "ui", "env", "net", "json", "auth", "fs", "storage", "time", "log", "rand",
-            "http", "device", "realtime", "ai", "queue", "email", "crypto", "parallel",
+            "db",
+            "ui",
+            "env",
+            "net",
+            "json",
+            "auth",
+            "fs",
+            "storage",
+            "time",
+            "log",
+            "rand",
+            "http",
+            "device",
+            "realtime",
+            "ai",
+            "queue",
+            "email",
+            "crypto",
+            "parallel",
+            "clipboard",
         ] {
             out.push((
                 ns.to_string(),

@@ -1,0 +1,6 @@
+{
+  "name": "clip-shelf",
+  "version": "0.1.0",
+  "entry": "app.oz",
+  "target": "desktop"
+}

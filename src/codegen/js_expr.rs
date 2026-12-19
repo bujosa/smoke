@@ -1624,6 +1624,7 @@ pub struct EmitCtx {
     pub binding_calls: std::sync::Arc<HashSet<crate::span::Span>>,
     pub task_ops: std::sync::Arc<HashMap<crate::span::Span, TaskOp>>,
     pub task_calls: std::sync::Arc<HashSet<crate::span::Span>>,
+    pub clipboard_calls: std::sync::Arc<HashSet<crate::span::Span>>,
     pub impl_calls: std::sync::Arc<HashMap<crate::span::Span, (String, bool)>>,
     pub model_updates: std::sync::Arc<HashMap<crate::span::Span, String>>,
     pub shown_parts: std::sync::Arc<HashSet<crate::span::Span>>,
@@ -1694,6 +1695,7 @@ impl EmitCtx {
             binding_calls: program.binding_calls.clone(),
             task_ops: program.task_ops.clone(),
             task_calls: program.task_calls.clone(),
+            clipboard_calls: program.clipboard_calls.clone(),
             impl_calls: program.impl_calls.clone(),
             model_updates: program.model_updates.clone(),
             shown_parts: program.shown_parts.clone(),
@@ -3839,10 +3841,12 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         };
                         return format!("(await {root}.{field}({values}))");
                     }
-                    if root == "time" && field == "wait" {
+                    if ctx.clipboard_calls.contains(&callee.span)
+                        || (root == "time" && field == "wait")
+                    {
                         let rendered_args: Vec<String> =
                             args.iter().map(|a| emit_expr(&a.value, ctx)).collect();
-                        return format!("(await time.wait({}))", rendered_args.join(", "));
+                        return format!("(await {root}.{field}({}))", rendered_args.join(", "));
                     }
                     if root == "net" && (field == "get" || field == "post" || field == "dns") {
                         return format!(
@@ -4142,7 +4146,8 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 if root == "parallel" && ctx.task_calls.contains(&callee.span) {
                     return true;
                 }
-                if root == "time" && field == "wait" {
+                if ctx.clipboard_calls.contains(&callee.span) || (root == "time" && field == "wait")
+                {
                     return true;
                 }
                 if root == "net" && (field == "get" || field == "post" || field == "dns") {

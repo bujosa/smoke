@@ -1,66 +1,103 @@
 import AppKit
 import WebKit
 
-// Keep the local app isolated. It needs no server, network or native script bridge.
-final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 780),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
-    let page = WKWebView()
+@MainActor
+final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKURLSchemeHandler {
     let name = ProcessInfo.processInfo.processName
+    static let home = URL(string: "onza://local/index.html")!
+    private static let resources = [
+        "/index.html": "text/html",
+        "/styles.css": "text/css",
+        "/app.js": "text/javascript",
+        // __MODULES__
+    ]
+    #if ONZA_MENUBAR
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let panel = NSPopover()
+    #else
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 780),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+    #endif
+    private lazy var page: WKWebView = {
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(self, forURLScheme: "onza")
+        #if ONZA_CLIPBOARD_READ || ONZA_CLIPBOARD_WRITE
+        ClipboardHandler(board: .general).install(in: config.userContentController)
+        #endif
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        view.load(URLRequest(url: Self.home))
+        return view
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        do {
-            let folder = Bundle.main.resourceURL!
-            var html = try String(contentsOf: folder.appendingPathComponent("index.html"), encoding: .utf8)
-            let js = try Data(contentsOf: folder.appendingPathComponent("app.js")).base64EncodedString()
-            let css = try Data(contentsOf: folder.appendingPathComponent("styles.css")).base64EncodedString()
-            html = html.replacingOccurrences(of: "src=\"./app.js\"", with: "src=\"data:text/javascript;base64,\(js)\"")
-                .replacingOccurrences(of: "href=\"./styles.css\"", with: "href=\"data:text/css;base64,\(css)\"")
-            page.navigationDelegate = self
-            page.loadHTMLString(html, baseURL: nil)
-            window.title = name
-            window.minSize = NSSize(width: 340, height: 440)
-            window.contentView = page
-            window.isReleasedWhenClosed = false
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        } catch {
-            NSAlert(error: error).runModal()
-            NSApp.terminate(nil)
+        #if ONZA_MENUBAR
+        item.button?.title = name
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        panel.behavior = .transient
+        #else
+        window.title = name
+        window.minSize = NSSize(width: 340, height: 440)
+        window.contentView = page
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        #endif
+    }
+
+    #if ONZA_MENUBAR
+    @objc private func togglePanel() {
+        guard let button = item.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Quit " + name, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+        } else if panel.isShown {
+            panel.performClose(nil)
+        } else {
+            if panel.contentViewController == nil {
+                let controller = NSViewController()
+                controller.view = page
+                panel.contentViewController = controller
+                panel.contentSize = NSSize(width: 400, height: 500)
+            }
+            panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            panel.contentViewController?.view.window?.makeKey()
         }
     }
+    #else
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let title = webView.title, !title.isEmpty { window.title = title }
     }
+    #endif
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url?.scheme == "about" ? .allow : .cancel)
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.request.url == Self.home ? .allow : .cancel)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // Resolve only bundled files listed by the compiler. There is no file server.
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url, url.host == Self.home.host,
+              let mime = Self.resources[url.path], let root = Bundle.main.resourceURL else {
+            task.didFailWithError(URLError(.resourceUnavailable))
+            return
+        }
+        do {
+            let bytes = try Data(contentsOf: root.appendingPathComponent(url.path))
+            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: bytes.count,
+                                        textEncodingName: "utf-8"))
+            task.didReceive(bytes)
+            task.didFinish()
+        } catch {
+            task.didFailWithError(error)
+        }
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
-
-let app = NSApplication.shared
-let desktop = Desktop()
-app.setActivationPolicy(.regular)
-app.delegate = desktop
-let menu = NSMenu()
-let applicationMenu = NSMenu()
-applicationMenu.addItem(withTitle: "Quit " + desktop.name, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-let appItem = NSMenuItem()
-menu.addItem(appItem)
-appItem.submenu = applicationMenu
-let edit = NSMenu(title: "Edit")
-for (label, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
-                              ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
-    edit.addItem(withTitle: label, action: Selector(action), keyEquivalent: key)
-}
-let editItem = NSMenuItem()
-menu.addItem(editItem)
-editItem.submenu = edit
-app.mainMenu = menu
-app.run()

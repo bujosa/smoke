@@ -21,6 +21,8 @@ pub struct Program {
     /// Concurrent operations resolved at each call site. User methods with
     /// the same names still follow the normal code generation path.
     pub task_ops: std::sync::Arc<std::collections::HashMap<Span, TaskOp>>,
+    /// Resolved clipboard operations. A user binding named `clipboard` has no native access.
+    pub clipboard_calls: std::sync::Arc<std::collections::HashSet<Span>>,
     /// Resolved task builtins. A local called "parallel" can still be an ordinary list.
     pub task_calls: std::sync::Arc<std::collections::HashSet<Span>>,
     /// Calls resolved to `impl TypeName { fn method(...) }` functions, keyed by `callee.span`.
