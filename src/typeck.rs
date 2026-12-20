@@ -1104,10 +1104,12 @@ impl TypeChecker {
             } else {
                 init_ty
             };
+            self.inferred_lets.insert(s.name_span, final_ty.display());
             env.insert(s.name.clone(), Binding::view_state(final_ty));
         }
         for d in &view.deriveds {
             let dty = self.infer_expr(&d.expr, &env);
+            self.inferred_lets.insert(d.name_span, dty.display());
             env.insert(d.name.clone(), Binding::immutable(dty));
         }
 

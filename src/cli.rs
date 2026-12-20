@@ -58,14 +58,14 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("dev", Project, "Start a local server with live reload", "Inicia el servidor local con recarga automática",
             &["--port 3000"], "dev --port 4000"),
         command("check", Project, "Find errors without running the app", "Busca errores sin ejecutar la app", &["--json"], "check"),
-        command("test", Project, "Run the tests in your code", "Ejecuta las pruebas del proyecto", &["--filter pattern", "--watch", "--json"], "test --filter auth"),
+        command("test", Project, "Run the tests in your code", "Ejecuta las pruebas del proyecto", &["--filter pattern", "--watch", "--target appkit", "--json"], "test --filter auth"),
         command("repl", Nothing, "Start an interactive Onza REPL", "Inicia un REPL interactivo de Onza", &[], "repl"),
         command("build", Project, "Compile your app into dist/", "Compila la app en dist/",
-            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "build --target web"),
+            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|appkit|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "build --target web"),
         command("video", Project, "Render one Canvas or Landscape to MP4", "Graba un Canvas o Landscape en MP4",
             &["--out dist/video.mp4", "--audio track.mp3", "--json"], "video app.ae --out clip.mp4"),
         command("verify", Project, "Check, test and build a project", "Verifica, prueba y compila el proyecto",
-            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "verify --minify"),
+            &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|appkit|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "verify --minify"),
         command("doctor", Nothing, "Check local runtimes", "Comprueba si tienes Bun o Node", &["--es", "--json"], "doctor"),
     ]),
     (["Work with code", "Código"], &[
@@ -694,6 +694,11 @@ fn parse_options<'a>(
         }
     }
     if let Some(target) = parsed.value("--target") {
+        if cmd.name == "test" && target != "appkit" {
+            return Err(
+                "Use test --target appkit or omit --target for the default test runner.".into(),
+            );
+        }
         parsed.target = build_target(target)?;
     }
     parsed.input = match (cmd.input, input) {
@@ -708,7 +713,10 @@ fn parse_options<'a>(
             let entry = project.file.display().to_string();
             let target = project.target;
             parsed.package = project.package;
-            if matches!(cmd.name, "build" | "verify") && !parsed.has("--target") {
+            if (matches!(cmd.name, "build" | "verify")
+                || (cmd.name == "test" && target.as_deref() == Some("appkit")))
+                && !parsed.has("--target")
+            {
                 if let Some(target) = target {
                     parsed.target = build_target(&target).map_err(|message| {
                         format!(

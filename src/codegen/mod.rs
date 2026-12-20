@@ -13,6 +13,7 @@ pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.e
 }
 "#;
 
+mod appkit;
 pub mod c_backend;
 pub(crate) mod c_generics;
 pub mod console;
@@ -148,6 +149,7 @@ pub enum BuildTarget {
     Bin,
     Auto,
     Desktop,
+    AppKit,
     Html,
     Postgres,
     Mysql,
@@ -235,6 +237,12 @@ fn write_source_map(path: &Path, map: Option<String>) -> Result<(), String> {
     }
 }
 
+fn has_swift_bindings(program: &Program) -> bool {
+    program.items.iter().any(|i| {
+        matches!(i, Item::Fn(f) if f.extern_from.as_ref().is_some_and(|ext| ext.path.ends_with(".swift")))
+    })
+}
+
 fn build_program_inner(
     program: &Program,
     files: Option<&FileMap>,
@@ -242,6 +250,13 @@ fn build_program_inner(
     out_dir: &Path,
     options: BuildOptions,
 ) -> Result<Vec<BuildArtifact>, String> {
+    let swift_binding = has_swift_bindings(program);
+    if target == BuildTarget::AppKit || (swift_binding && target == BuildTarget::Auto) {
+        return appkit::build(program, files, out_dir);
+    }
+    if swift_binding {
+        return Err("Local Swift bindings require --target appkit.".into());
+    }
     let inline_small = options.minify
         || matches!(
             target,
