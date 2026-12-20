@@ -412,7 +412,12 @@ fn cmd_build(args: &Args) -> i32 {
     }
 }
 
-fn run_test_once(file_path: &str, filter: Option<&str>, json_mode: bool) -> (i32, Vec<PathBuf>) {
+fn run_test_once(
+    file_path: &str,
+    filter: Option<&str>,
+    json_mode: bool,
+    target: aether::codegen::BuildTarget,
+) -> (i32, Vec<PathBuf>) {
     let res = match aether::analyze_file(file_path) {
         Ok(r) => r,
         Err(e) => return (command_error(json_mode, e), vec![PathBuf::from(file_path)]),
@@ -437,7 +442,7 @@ fn run_test_once(file_path: &str, filter: Option<&str>, json_mode: bool) -> (i32
         return (1, tracked);
     }
 
-    let code = match test_runner::run_inline_tests_filtered(&res.program, filter, &[]) {
+    let code = match test_runner::run_for_target(&res.program, Some(target), filter) {
         Ok((ok, output)) => {
             let summary = if json_mode {
                 None
@@ -474,7 +479,7 @@ fn cmd_test(args: &Args) -> i32 {
     let filter = args.value("--filter");
     let watch = args.has("--watch");
 
-    let (code, mut tracked) = run_test_once(file_path, filter, json_mode);
+    let (code, mut tracked) = run_test_once(file_path, filter, json_mode, args.target);
     if !watch {
         return code;
     }
@@ -498,7 +503,7 @@ fn cmd_test(args: &Args) -> i32 {
             if !json_mode {
                 eprintln!("\n--- File changed, re-running tests ---");
             }
-            let (_, next_tracked) = run_test_once(file_path, filter, json_mode);
+            let (_, next_tracked) = run_test_once(file_path, filter, json_mode, args.target);
             if !next_tracked.is_empty() {
                 tracked = next_tracked;
             }
@@ -722,6 +727,16 @@ fn cmd_run(args: &Args) -> i32 {
         return 1;
     }
     let p = &checked.program;
+    if args.has("--target") {
+        if args.has("--port") || !aether::codegen::console::is_console(p) {
+            eprintln!("Use run --target only with a console program and no --port.");
+            return 1;
+        }
+        return aether::codegen::console::run_compiled(p, args.target).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            1
+        });
+    }
     if aether::codegen::console::entry(p).is_none()
         && p.items.iter().any(|i| {
             matches!(

@@ -141,6 +141,31 @@ pub fn run(program: &Program) -> Result<i32, String> {
                 }
             }
         }
+        // Select a standalone compiler before starting the program. The C
+        // runtime uses POSIX headers, including on the console path.
+        if is_console(program)
+            && !program.native_calls.is_empty()
+            && program
+                .items
+                .iter()
+                .all(|i| !matches!(i, Item::Fn(f) if f.extern_from.is_some() || !f.uses.is_empty()))
+        {
+            let available = |cc: &str| {
+                Command::new(cc)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            if cfg!(unix)
+                && super::c_backend::can_compile(program)
+                && (available("clang") || available("cc"))
+            {
+                return run_compiled(program, super::BuildTarget::C);
+            }
+            if super::native::emit(program).is_ok() && available("rustc") {
+                return run_compiled(program, super::BuildTarget::Native);
+            }
+        }
     }
     let source = emit(program, true)?;
     let mut cmd = if Command::new("node")
@@ -202,4 +227,30 @@ fn run_native_bytes(bytes: &[u8], exe_name: &str) -> Result<i32, String> {
     }
     let status = Command::new(&path).status().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// An explicit native run never starts a JavaScript runtime, even on a build error.
+pub fn run_compiled(program: &Program, target: super::BuildTarget) -> Result<i32, String> {
+    use super::BuildTarget::{Bin, Native, C};
+    if !matches!(target, Bin | C | Native) {
+        return Err("Use run --target bin, c or native.".into());
+    }
+    let dir = std::env::temp_dir().join(format!("onza-console-{}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let artifacts = super::build_program(program, target, &dir)?;
+        let exe = artifacts
+            .iter()
+            .find(|a| {
+                a.path.file_stem() == Some("main".as_ref())
+                    && a.path.extension().unwrap_or_default() == std::env::consts::EXE_EXTENSION
+            })
+            .ok_or("No executable produced. Install a C compiler (clang or cc).")?;
+        let status = Command::new(&exe.path)
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(status.code().unwrap_or(1))
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
 }

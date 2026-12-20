@@ -18,9 +18,19 @@ struct SigDefaults {
 }
 
 pub fn fill_call_sites(program: &mut Program) {
+    lower_calls(program, false);
+}
+
+/// Native emitters call concrete functions positionally, including specialized
+/// functions with named parameters and no parameter defaults.
+pub(crate) fn positional_calls(program: &mut Program) {
+    lower_calls(program, true);
+}
+
+fn lower_calls(program: &mut Program, positional: bool) {
     let mut fn_sigs: HashMap<String, SigDefaults> = HashMap::new();
     let mut svc_sigs: HashMap<(String, String), SigDefaults> = HashMap::new();
-    let mut has_any_default = false;
+    let mut needs_lowering = false;
 
     for item in &program.items {
         match item {
@@ -30,8 +40,8 @@ pub fn fill_call_sites(program: &mut Program) {
                     .iter()
                     .map(|p| (p.name.clone(), p.default.clone()))
                     .collect();
-                if params.iter().any(|(_, d)| d.is_some()) {
-                    has_any_default = true;
+                if positional || params.iter().any(|(_, d)| d.is_some()) {
+                    needs_lowering = true;
                     fn_sigs.insert(f.name.clone(), SigDefaults { params });
                 }
             }
@@ -42,24 +52,25 @@ pub fn fill_call_sites(program: &mut Program) {
                         .iter()
                         .map(|p| (p.name.clone(), p.default.clone()))
                         .collect();
-                    if params.iter().any(|(_, d)| d.is_some()) {
-                        has_any_default = true;
+                    if positional || params.iter().any(|(_, d)| d.is_some()) {
+                        needs_lowering = true;
                         svc_sigs.insert((s.name.clone(), m.name.clone()), SigDefaults { params });
                     }
                 }
             }
             Item::View(v)
-                if v.methods
-                    .iter()
-                    .any(|m| m.params.iter().any(|p| p.default.is_some())) =>
+                if positional
+                    || v.methods
+                        .iter()
+                        .any(|m| m.params.iter().any(|p| p.default.is_some())) =>
             {
-                has_any_default = true;
+                needs_lowering = true;
             }
             _ => {}
         }
     }
 
-    if !has_any_default {
+    if !needs_lowering {
         return;
     }
 
@@ -67,6 +78,7 @@ pub fn fill_call_sites(program: &mut Program) {
     let binding_calls = program.binding_calls.clone();
 
     let mut filler = Filler {
+        positional,
         fn_sigs: &fn_sigs,
         svc_sigs: &svc_sigs,
         view_sigs: HashMap::new(),
@@ -80,6 +92,7 @@ pub fn fill_call_sites(program: &mut Program) {
 }
 
 struct Filler<'a> {
+    positional: bool,
     fn_sigs: &'a HashMap<String, SigDefaults>,
     svc_sigs: &'a HashMap<(String, String), SigDefaults>,
     view_sigs: HashMap<String, SigDefaults>,
@@ -119,7 +132,7 @@ impl<'a> Filler<'a> {
                         .iter()
                         .map(|p| (p.name.clone(), p.default.clone()))
                         .collect();
-                    if params.iter().any(|(_, d)| d.is_some()) {
+                    if self.positional || params.iter().any(|(_, d)| d.is_some()) {
                         self.view_sigs
                             .insert(m.name.clone(), SigDefaults { params });
                     }

@@ -178,6 +178,92 @@ pub fn expand(program: &mut Program) {
     }
 }
 
+/// Instantiate unconstrained functions only for native console programs. Reach
+/// nested calls from actual entry points, never from tests or an unused template.
+/// Keep the checked AST intact for JavaScript, diagnostics and fallback builds.
+pub(crate) fn native_console(
+    program: &Program,
+) -> Result<std::borrow::Cow<'_, Program>, &'static str> {
+    use std::borrow::Cow;
+    if program.native_calls.is_empty()
+        || program
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::View(_) | Item::Service(_)))
+    {
+        return Ok(Cow::Borrowed(program));
+    }
+    let templates: HashMap<_, _> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f)
+                if !f.type_params.is_empty()
+                    && f.type_params.iter().all(|p| p.bounds.is_empty()) =>
+            {
+                Some((f.name.as_str(), f))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut output = program.clone();
+    let mut pending = VecDeque::new();
+    let empty = HashMap::new();
+    let calls = &program.native_calls;
+    let methods = HashMap::new();
+    output
+        .items
+        .retain(|i| !matches!(i, Item::Fn(f) if templates.contains_key(f.name.as_str())));
+    for item in &mut output.items {
+        if let Item::Fn(f) = item {
+            rewrite_block(&mut f.body, &empty, &methods, calls, &mut pending);
+        }
+    }
+    let mut seen = HashMap::new();
+    while let Some((name, arguments)) = pending.pop_front() {
+        let symbol = mangle_mono(&name, &arguments);
+        if let Some(earlier) = seen.get(&symbol) {
+            if earlier != &(name, arguments) {
+                return Err("Ambiguous native specialization.");
+            }
+            continue;
+        }
+        if seen.len() == MAX_MONO_SPECIALIZATIONS
+            || output
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Fn(f) if f.name == symbol))
+        {
+            return Err("Too many native specializations or a conflicting generated name.");
+        }
+        let template = templates
+            .get(name.as_str())
+            .ok_or("Unknown generic function.")?;
+        let subst: HashMap<_, _> = arguments.iter().cloned().collect();
+        if template
+            .type_params
+            .iter()
+            .any(|p| !subst.contains_key(&p.name))
+        {
+            return Err("Cannot infer all native type arguments.");
+        }
+        let mut f = (**template).clone();
+        f.name = symbol.clone();
+        f.type_params.clear();
+        for p in &mut f.params {
+            subst_type_expr(&mut p.ty, &subst);
+        }
+        if let Some(ret) = &mut f.return_type {
+            subst_type_expr(ret, &subst);
+        }
+        rewrite_block(&mut f.body, &subst, &methods, calls, &mut pending);
+        output.items.push(Item::Fn(f));
+        seen.insert(symbol, (name, arguments));
+    }
+    crate::defaults::positional_calls(&mut output);
+    Ok(Cow::Owned(output))
+}
+
 fn mangle_mono(fn_name: &str, subst_pairs: &[(String, String)]) -> String {
     let suffix: Vec<&str> = subst_pairs.iter().map(|(_, ty)| ty.as_str()).collect();
     format!("__mono_{fn_name}__{}", suffix.join("_"))

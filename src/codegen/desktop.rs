@@ -12,7 +12,7 @@ fn native(effect: &str) -> bool {
     )
 }
 
-fn effects(item: &Item) -> impl Iterator<Item = &EffectRef> {
+pub(super) fn effects(item: &Item) -> impl Iterator<Item = &EffectRef> {
     let (declared, methods) = match item {
         Item::View(v) => (v.uses.as_slice(), v.methods.as_slice()),
         Item::Fn(f) => (f.uses.as_slice(), &[][..]),

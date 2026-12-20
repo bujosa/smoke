@@ -134,3 +134,79 @@ fn main() {
         "15150 15 big\n",
     );
 }
+
+#[test]
+fn specializes_list_helpers_without_a_script_runtime() {
+    let p = Project::new();
+    let example = include_str!("../examples/genericos.oz");
+    p.expect(example, "Luna\n42\n");
+    p.expect(
+        r#"
+fn edge<T>(xs: List<T>, fallback: T) -> T { xs.last().unwrap_or(fallback) }
+fn wrap<U>(xs: List<U>, fallback: U) -> U { edge(fallback: fallback, xs: xs) }
+fn main() {
+  let empty: List<String> = []
+  print(wrap(empty, "missing"))
+  print(wrap([1,2,3], 0))
+}"#,
+        "missing\n3\n",
+    );
+    fs::write(p.0.join("app.oz"), example).unwrap();
+    let mut targets: Vec<&[&str]> = vec![&[], &["--target", "native"]];
+    if cfg!(unix)
+        && ["clang", "cc"].iter().any(|cc| {
+            Command::new(cc)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+    {
+        targets.push(&["--target", "c"]);
+    }
+    for flags in targets {
+        let output = Command::new(env!("CARGO_BIN_EXE_onza"))
+            .current_dir(&p.0)
+            .args(["run", "app.oz"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "Luna\n42\n"
+        );
+    }
+}
+
+#[test]
+fn direct_scalar_generic_run_does_not_require_any_tool_on_path() {
+    if aether::codegen::direct_native::NativeArch::host().is_err() {
+        return;
+    }
+    let p = Project::new();
+    fs::write(
+        p.0.join("scalar.oz"),
+        "fn identity<T>(v: T) -> T { v }\nfn main() { print(identity(42)) }",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_onza"))
+        .current_dir(&p.0)
+        .env("PATH", "")
+        .args(["run", "scalar.oz", "--target", "bin"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "42");
+    fs::write(
+        p.0.join("list.oz"),
+        include_str!("../examples/genericos.oz"),
+    )
+    .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_onza"))
+        .current_dir(&p.0)
+        .args(["run", "list.oz", "--target", "bin"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+}

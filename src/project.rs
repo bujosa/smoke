@@ -64,6 +64,7 @@ pub fn build_target(value: &str) -> Result<BuildTarget, String> {
         "wasm" => Ok(BuildTarget::Wasm),
         "bin" => Ok(BuildTarget::Bin),
         "auto" => Ok(BuildTarget::Auto),
+        "appkit" => Ok(BuildTarget::AppKit),
         "desktop" => Ok(BuildTarget::Desktop),
         "html" => Ok(BuildTarget::Html),
         "postgres" | "postgresql" | "pg" => Ok(BuildTarget::Postgres),
@@ -72,7 +73,8 @@ pub fn build_target(value: &str) -> Result<BuildTarget, String> {
         other => {
             let options = [
                 "all", "auto", "server", "web", "mobile", "edge", "console", "native", "c", "zig",
-                "wasm", "bin", "desktop", "html", "postgres", "mysql", "mariadb", "mongo",
+                "wasm", "bin", "desktop", "appkit", "html", "postgres", "mysql", "mariadb",
+                "mongo",
             ]
             .map(str::to_string);
             let hint = crate::checker::closest_match(other, &options)
@@ -111,7 +113,7 @@ pub fn run_build_with_mode(
     }
     let mut fields = vec![("ok", Json::Bool(true))];
     if verify {
-        let (ok, tests) = test_runner::run_inline_tests(&res.program)?;
+        let (ok, tests) = test_runner::run_for_target(&res.program, target, None)?;
         if !ok {
             return Err(tests);
         }

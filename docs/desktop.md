@@ -1,5 +1,7 @@
 # macOS apps in Onza
 
+This guide covers the `desktop` target with WebKit. For native SwiftUI controls and pure Onza tests on macOS, see [the AppKit target](appkit.md).
+
 Build a single local view as a resizable window or a menu bar app. The compiler emits the interface, a Swift host and a build script. The script uses AppKit and WebKit from the macOS SDK and signs the app locally. You need Xcode with Swift 6 to build the app bundle.
 
 ## Try Clip Shelf

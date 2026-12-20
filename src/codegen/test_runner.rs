@@ -32,7 +32,9 @@ impl HarnessDir {
 
 impl Drop for HarnessDir {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("run.mjs"));
+        for name in ["run.mjs", "Tests.swift", "native-tests"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
         let _ = fs::remove_file(self.0.join("report.json"));
         let _ = fs::remove_dir(&self.0);
     }
@@ -141,6 +143,60 @@ pub fn emit_test_harness_filtered(program: &Program, filter: Option<&str>) -> St
 
 pub fn run_inline_tests(program: &Program) -> Result<(bool, String), String> {
     run_inline_tests_filtered(program, None, &[])
+}
+
+/// Select the native test harness for macOS projects even when the caller
+/// supplies a source file instead of discovering the project manifest.
+pub fn run_for_target(
+    program: &Program,
+    target: Option<super::BuildTarget>,
+    filter: Option<&str>,
+) -> Result<(bool, String), String> {
+    if target == Some(super::BuildTarget::AppKit) || super::has_swift_bindings(program) {
+        return run_appkit(program, filter);
+    }
+    run_inline_tests_filtered(program, filter, &[])
+}
+
+fn run_appkit(program: &Program, filter: Option<&str>) -> Result<(bool, String), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("AppKit tests require macOS and Swift 6.".into());
+    }
+    let source = super::appkit::test_source(program, filter)?;
+    let dir = HarnessDir::new()?;
+    fs::write(dir.0.join("Tests.swift"), source).map_err(|e| e.to_string())?;
+    let build = Command::new("swiftc")
+        .current_dir(&dir.0)
+        .args([
+            "-parse-as-library",
+            "-swift-version",
+            "6",
+            "-D",
+            "ONZA_TEST",
+            "Tests.swift",
+            "-o",
+            "native-tests",
+        ])
+        .output()
+        .map_err(|e| format!("AppKit tests require Swift 6. {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "Cannot compile AppKit tests. {}",
+            String::from_utf8_lossy(&build.stderr).trim()
+        ));
+    }
+    let output = Command::new(dir.0.join("native-tests"))
+        .current_dir(&dir.0)
+        .arg("--report")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let report = fs::read_to_string(dir.0.join("report.json")).map_err(|e| {
+        format!(
+            "Native tests produced no report ({e}). {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    })?;
+    Ok((output.status.success(), report))
 }
 
 /// Runs inline tests with extra environment variables for the spawned runtime.
