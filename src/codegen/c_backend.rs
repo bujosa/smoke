@@ -652,6 +652,8 @@ pub fn can_compile(program: &Program) -> bool {
 }
 
 pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
+    let specialized = crate::traits::native_console(orig_program)?;
+    let orig_program = specialized.as_ref();
     let (spec_program, gen_models, gen_enums) = super::c_generics::specialize(orig_program);
     let program = &spec_program;
     let mut models = CTypes {

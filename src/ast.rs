@@ -34,6 +34,8 @@ pub struct Program {
     /// Call sites of generic functions with trait bounds, keyed by `callee.span`.
     /// Maps `callee.span -> (generic_fn_name, vec![(type_param_name, concrete_type_name)])`.
     pub mono_calls: std::sync::Arc<MonoCallsMap>,
+    /// Concrete scalar substitutions for native code generation only.
+    pub native_calls: std::sync::Arc<MonoCallsMap>,
     /// Inferred types of unannotated `let` / `const` / `state` bindings (`name_span -> type`),
     /// consumed by LSP inlay hints and receiver dot-completion.
     pub inferred_lets: std::sync::Arc<std::collections::HashMap<Span, String>>,

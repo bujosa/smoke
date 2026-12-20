@@ -157,6 +157,8 @@ pub fn build_bin(program: &Program, out_dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn emit_executable(program: &Program, arch: NativeArch) -> Result<Vec<u8>, &'static str> {
+    let specialized = crate::traits::native_console(program)?;
+    let program = specialized.as_ref();
     let mut fns: Vec<&FnDecl> = Vec::new();
     let mut consts: Vec<&ConstDecl> = Vec::new();
     for item in &program.items {

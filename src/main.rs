@@ -722,6 +722,16 @@ fn cmd_run(args: &Args) -> i32 {
         return 1;
     }
     let p = &checked.program;
+    if args.has("--target") {
+        if args.has("--port") || !aether::codegen::console::is_console(p) {
+            eprintln!("Use run --target only with a console program and no --port.");
+            return 1;
+        }
+        return aether::codegen::console::run_compiled(p, args.target).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            1
+        });
+    }
     if aether::codegen::console::entry(p).is_none()
         && p.items.iter().any(|i| {
             matches!(

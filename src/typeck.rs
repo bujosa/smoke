@@ -244,6 +244,7 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.impl_calls = checked.impl_calls.into();
     program.trait_method_calls = checked.trait_method_calls.into();
     program.mono_calls = checked.mono_calls.into();
+    program.native_calls = checked.native_calls.into();
     program.inferred_lets = checked.inferred_lets.into();
     checked.diagnostics
 }
@@ -262,6 +263,7 @@ fn infer(program: &Program) -> TypeChecker {
         trait_impls: HashMap::new(),
         trait_method_calls: HashMap::new(),
         mono_calls: HashMap::new(),
+        native_calls: HashMap::new(),
         inferred_lets: HashMap::new(),
         local_calls: HashMap::new(),
         escaping: Default::default(),
@@ -300,7 +302,8 @@ struct TypeChecker {
     traits: HashMap<String, TraitDecl>,
     trait_impls: HashMap<(String, String), Span>,
     trait_method_calls: HashMap<Span, (String, String, bool)>,
-    mono_calls: HashMap<Span, (String, Vec<(String, String)>)>,
+    mono_calls: MonoCallsMap,
+    native_calls: MonoCallsMap,
     inferred_lets: HashMap<Span, String>,
     lambda_returns: Option<Vec<(Ty, Span)>>,
     model_updates: HashMap<Span, String>,
@@ -3287,6 +3290,28 @@ impl TypeChecker {
                     if !subst.is_empty() {
                         self.mono_calls.insert(cspan, (fn_label.to_string(), subst));
                     }
+                }
+            }
+        }
+        // Leave complex or incomplete substitutions to the normal backend check.
+        // A nested generic call may refer to the surrounding specialization.
+        if sig.generic && sig.trait_bounds.is_empty() && !bindings.is_empty() {
+            if let Some(span) = call_callee {
+                let pairs: Option<Vec<_>> = bindings
+                    .iter()
+                    .map(|(param, ty)| {
+                        let name = match ty {
+                            Ty::Int | Ty::Float | Ty::Bool | Ty::Str => ty.display(),
+                            Ty::Param(name, _) => format!("${name}"),
+                            _ => return None,
+                        };
+                        Some((param.clone(), name))
+                    })
+                    .collect();
+                if let Some(mut pairs) = pairs {
+                    pairs.sort();
+                    self.native_calls
+                        .insert(span, (fn_label.to_string(), pairs));
                 }
             }
         }

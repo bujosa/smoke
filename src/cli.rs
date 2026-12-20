@@ -54,7 +54,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("new", Name, "Create an app or package", "Crea una app o un paquete",
             &["--template name", "--list", "--dry-run", "--es", "--json"], "new api catalog"),
         command("run", Project, "Run a console program or start the app server", "Ejecuta un programa de consola o inicia el servidor de la app",
-            &["--port 3000"], "run hola.ae"),
+            &["--port 3000", "--target bin|c|native"], "run hola.ae"),
         command("dev", Project, "Start a local server with live reload", "Inicia el servidor local con recarga automática",
             &["--port 3000"], "dev --port 4000"),
         command("check", Project, "Find errors without running the app", "Busca errores sin ejecutar la app", &["--json"], "check"),

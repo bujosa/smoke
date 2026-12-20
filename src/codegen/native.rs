@@ -120,6 +120,8 @@ fn map_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<Ty, &'stat
 }
 
 pub fn emit(program: &Program) -> Result<String, &'static str> {
+    let specialized = crate::traits::native_console(program)?;
+    let program = specialized.as_ref();
     let mut models: HashMap<&str, &ModelDecl> = HashMap::new();
     let mut model_order: Vec<&ModelDecl> = Vec::new();
     let mut services: Vec<&ServiceDecl> = Vec::new();
@@ -825,6 +827,16 @@ impl<'a> Scope<'a> {
                     }
                     let (obj, obj_ty) = self.expr(object)?;
                     return match (obj_ty, field.as_str()) {
+                        (Ty::List(inner), "first" | "last") if args.is_empty() => {
+                            Ok((format!("({obj}).{field}().cloned()"), Ty::Option(inner)))
+                        }
+                        (Ty::Option(inner), "unwrap_or") if args.len() == 1 => {
+                            let (fallback, ty) = self.expr(&args[0].value)?;
+                            if ty != *inner {
+                                return Err(LIMIT);
+                            }
+                            Ok((format!("({obj}).unwrap_or({fallback})"), *inner))
+                        }
                         (Ty::List(_), "len") if args.is_empty() => {
                             Ok((format!("(({obj}).len() as i64)"), Ty::Int))
                         }
