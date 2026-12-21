@@ -14,7 +14,7 @@ bash dist/appkit/build.sh
 open dist/appkit/ClipShelf.app
 ```
 
-Choose **Add current** in the menu bar or choose **Add next** and copy text within a minute. Click an entry to copy it. **Quit** clears the list.
+Choose **Add current** in the menu bar or choose **Add next** and copy text within a minute. Type in the search field to filter clips and turn on **Match case** for a case-sensitive search. Click an entry to copy it. **Quit** clears the list.
 
 Use `"target": "appkit"` in `onza.json` to set the project default. An explicit `--target appkit` also works for a single file. The `auto` target recognizes local Swift bindings. Existing [desktop projects](desktop.md) with CSS and JavaScript can keep using `desktop`. AppKit rejects CSS imports, web themes, remote modules and server capabilities.
 
@@ -22,11 +22,37 @@ Use `"target": "appkit"` in `onza.json` to set the project default. An explicit 
 
 Start with a root view that takes no parameters. Add `desktop.menubar` for a menu bar panel or omit it for a window. A single `route "/"` can select the root. Declare each capability used by the view tree on the root.
 
-- Compose `Page`, `Row`, `Column`, `Heading`, `Subheading`, `Text`, `Button`, `Input`, `Textarea`, `Select`, `Image`, `CodeBlock`, child views and `Slot`. Use `if` and `for` for conditional and repeated controls. Give repeated rows a unique string `key` when reordering or filtering them.
+- Compose `Page`, `Row`, `Column`, `Heading`, `Subheading`, `Text`, `Button`, `Input`, `Textarea`, `Checkbox`, `Select`, `Image`, `CodeBlock`, child views and `Slot`. Use `if` and `for` for conditional and repeated controls. Give repeated rows a unique string `key` when reordering or filtering them.
 - Use `state`, `derived`, `bind`, `on_mount` and actions. Actions run on the main actor. `ui.focus` accepts a `control_id`. Declare field labels for accessibility.
 - Use plain concrete models, pure functions, unconstrained generic helpers, `List`, `Option` and `Result`. Common operations include `map`, `filter`, `concat`, `slice`, `first`, `last`, `unwrap_or` and matching `ok` and `err`. The target supports a subset of Onza. Unsupported expressions or signatures can surface during emission or Swift compilation.
 - Native `class` tokens include `scroll`, `stretch`, `fill`, `card`, `inset`, `primary`, `danger` and `symbol:bookmark`. A `swipe` row can reveal a button label with `reveal`. A drag alone never invokes that button. `Textarea` with `source onza` uses a plain-text editor with line numbers and highlighting for shorter snippets. Unrecognized styling tokens have no effect.
 - `Image` resolves a file name in the app bundle. Copy resources into `Contents/Resources` before signing when using a custom build. A custom host can supply an asynchronous `OzUI.image` resolver for local identifiers.
+
+## Native forms
+
+The following view needs only the `ui` capability. The checkbox updates its bound state directly. The picker also calls an action with the selected string.
+
+```oz
+view Filters() uses [ui] {
+  state query: String = ""
+  state exact: Bool = false
+  state scope: String = "All"
+
+  render {
+    Column {
+      Input(value: bind query, kind: "search", label: "Search", placeholder: "Find a note…")
+      Checkbox(checked: bind exact, label: "Match case", class: "switch")
+      Select(value: bind scope, options: ["All", "Saved"], label: "Scope",
+        on_change: (value) => { query = "" })
+    }
+  }
+}
+```
+
+- Use `bind` for editable state. For a parent-owned setting, pass its current value and an `on_change` action. The parent decides whether to accept the edit. A checkbox sends a Boolean and a selector sends a string. With both `bind` and a callback, the binding updates first. Rendering a new parent value never invokes the callback.
+- A plain `Checkbox` uses a macOS checkbox. Use `class: "switch"` for a switch. Add `label-hidden` when the row already displays a title. Always supply a meaningful accessibility label. Both controls accept `control_id` for `ui.focus` and honor `disabled`. A focused `Select` can handle Escape with `on_cancel`.
+- `Input` supports `kind: "search"` and `kind: "password"`. The latter masks the text on screen. The bound string still lives in application state. Use `class: "field"` for a bordered text entry and `"title-input"` for a larger heading. An `"embedded"` input or selector fits inside an existing field container.
+- Custom Swift hosts can set the `ozFormStyle` environment value to control compact sizing, secondary color and an optional keyboard hint for search fields marked `class: "find"`. The host must implement the shortcut it advertises. The generated controls remain in `Controls.swift`.
 
 ## Platform capabilities
 

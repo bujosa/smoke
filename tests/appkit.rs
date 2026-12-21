@@ -200,3 +200,62 @@ view Home() uses [ui] { render { Text("Hello") } }"#;
     assert!(verified.status.success(), "{verified:?}");
     assert!(dir.0.join("dist/appkit/Program.swift").is_file());
 }
+
+#[test]
+fn native_form_controls_support_binding_and_controlled_values() {
+    let dir = Scratch::new();
+    let out = dir.build(
+        r#"view Preferences() uses [ui] {
+  state enabled: Bool = true
+  state filter: String = ""
+  state secret: String = ""
+  state mode: String = "All"
+  state last: String = ""
+  fn choose(next: String) { last = next }
+  render {
+    Column {
+      Input(value: bind filter, kind: "search", label: "Search", control_id: "query")
+      Input(value: bind secret, kind: "password", label: "Password")
+      Checkbox(checked: bind enabled, label: "Show details", class: "switch", control_id: "show")
+      Checkbox(checked: enabled, label: "Details", disabled: !enabled, on_change: (v) => { enabled = v })
+      Select(value: bind mode, options: ["All", "Recent"], label: "Mode", class: "embedded", on_change: choose)
+      Select(value: mode, options: ["All", "Recent"], label: "Mirror", control_id: "mirror",
+        on_change: (v) => { mode = v }, on_cancel: () => { last = "" })
+      Select(value: bind mode, options: ["All", "Recent"], label: "Default")
+    }
+  }
+}"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    let kit = dir.0.join("dist/appkit");
+    let program = fs::read_to_string(kit.join("Program.swift")).unwrap();
+    for expected in [
+        r#"OzCheckbox($oz_enabled, "Show details", "switch", "show", nil)"#,
+        "OzCheckbox(.constant(oz_enabled)",
+        r#""Mode", "embedded", "", oz_choose, nil)"#,
+        "OzSelect(.constant(oz_mode)",
+        r#""Mirror", "", "mirror""#,
+        r#"OzSelect($oz_mode, ["All", "Recent"], "Default")"#,
+        r#"{}, "search")"#,
+        r#"{}, "password")"#,
+    ] {
+        assert!(
+            program.contains(expected),
+            "missing {expected} in {program}"
+        );
+    }
+    if cfg!(target_os = "macos") {
+        // Use the emitted app and controls with a test host, without launching a window.
+        fs::write(
+            kit.join("Host.swift"),
+            include_str!("fixtures/appkit_choices.swift"),
+        )
+        .unwrap();
+        let output = Command::new("bash")
+            .current_dir(&kit)
+            .args(["build.sh", "test"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}

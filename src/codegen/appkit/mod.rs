@@ -137,7 +137,15 @@ pub(super) fn build(
     }
     write("Program.swift", &code)?;
     write("Runtime.swift", include_str!("Runtime.swift"))?;
-    write("Controls.swift", include_str!("Controls.swift"))?;
+    // Custom hosts already compile Controls.swift as a single runtime unit.
+    write(
+        "Controls.swift",
+        concat!(
+            include_str!("Controls.swift"),
+            "\n",
+            include_str!("Forms.swift")
+        ),
+    )?;
     write("Source.swift", include_str!("Source.swift"))?;
     write("Host.swift", include_str!("Host.swift"))?;
     write(

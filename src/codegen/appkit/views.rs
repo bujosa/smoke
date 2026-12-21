@@ -172,6 +172,16 @@ impl Emitter<'_> {
                 .map(|p| self.expr(&p.value))
                 .unwrap_or_else(|| Ok(fallback.to_string()))
         };
+        // A controlled value belongs to the parent. Only a bind expression
+        // supplies writable state. Both forms can observe user changes.
+        let binding = |key: &str, fallback: &str| -> Code {
+            let value = get(key, fallback)?;
+            if prop(key).is_some_and(|p| matches!(p.value.kind, ExprKind::Bind(_))) {
+                Ok(value)
+            } else {
+                Ok(format!(".constant({value})"))
+            }
+        };
         let style = get("class", "\"\"")?;
         let id = get("control_id", "\"\"")?;
         let label = get("label", "\"\"")?;
@@ -195,23 +205,45 @@ impl Emitter<'_> {
                 get("accessibility_label", "\"\"")?,
                 get("on_click", "{}")?
             ),
-            "Input" | "Textarea" => format!(
-                "OzInput({}, {}, {id}, {label}, {hint}, {style}, {})",
-                get("value", "")?,
-                tag == "Textarea",
-                get("on_submit", "{}")?
-            ),
+            "Input" | "Textarea" => {
+                let value = binding("value", "\"\"")?;
+                let multi = tag == "Textarea";
+                let submit = get("on_submit", "{}")?;
+                // Preserve existing host overrides for ordinary fields.
+                let kind = if let Some(kind) = prop("kind") {
+                    format!(", {}", self.expr(&kind.value)?)
+                } else {
+                    String::new()
+                };
+                format!("OzInput({value}, {multi}, {id}, {label}, {hint}, {style}, {submit}{kind})")
+            }
             "Image" => format!(
                 "OzPicture({}, {}, {style})",
                 get("src", "\"\"")?,
                 get("alt", "\"\"")?
             ),
             "CodeBlock" => format!("OzCode({}, {style})", get("code", "\"\"")?),
-            "Select" => format!(
-                "OzSelect({}, {}, {label})",
-                get("value", "")?,
-                get("options", "[]")?
+            "Checkbox" => format!(
+                "OzCheckbox({}, {label}, {style}, {id}, {})",
+                binding("checked", "false")?,
+                get("on_change", "nil")?
             ),
+            "Select" => {
+                let value = binding("value", "\"\"")?;
+                let options = get("options", "[]")?;
+                if ["class", "control_id", "on_change", "on_cancel"]
+                    .iter()
+                    .any(|k| prop(k).is_some())
+                {
+                    format!(
+                        "OzSelect({value}, {options}, {label}, {style}, {id}, {}, {})",
+                        get("on_change", "nil")?,
+                        get("on_cancel", "nil")?
+                    )
+                } else {
+                    format!("OzSelect({value}, {options}, {label})")
+                }
+            }
             _ => {
                 let view = self
                     .program
