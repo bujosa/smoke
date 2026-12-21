@@ -163,7 +163,7 @@ private struct NativeButton: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   @State private var hover = false
   func makeBody(configuration: Configuration) -> some View {
-    let primary = style["primary"]
+    let primary = style["primary"] || (style["tab"] && active)
     let tint = style.tint
     let ink =
       primary ? Color.black : active || style["danger"] || style["link"] ? tint : Color.primary
@@ -214,6 +214,7 @@ private struct NativeButton: ButtonStyle {
     }
   }
   .buttonStyle(NativeButton(style: s, active: active))
+  .accessibilityAddTraits(s["tab"] && active ? .isSelected : [])
   .help(label.isEmpty ? title : label)
   .accessibilityLabel(label.isEmpty ? title : label)
   .accessibilityIdentifier(id)
@@ -239,72 +240,6 @@ private struct NativeCommand: ViewModifier {
         }
     }
   }
-}
-
-@MainActor func OzInput(
-  _ value: Binding<String>, _ multi: Bool, _ id: String, _ label: String,
-  _ hint: String, _ classes: String, _ submit: @escaping @MainActor () async -> Void
-) -> some View {
-  OzField(
-    value: value, multi: multi, id: id, label: label, hint: hint, classes: classes, submit: submit)
-}
-
-private struct OzField: View {
-  @Binding var value: String
-  let multi: Bool
-  let id, label, hint, classes: String
-  let submit: @MainActor () async -> Void
-  @FocusState private var focused: Bool
-  var body: some View {
-    Group {
-      if multi && Style(classes)["source"] {
-        OzSourceEditor(text: $value, highlight: Style(classes)["onza"], label: label, id: id)
-          .frame(minHeight: 170)
-          .overlay(alignment: .topLeading) {
-            if value.isEmpty {
-              Text(hint).foregroundStyle(.secondary).padding(.leading, 45).padding(.top, 4)
-                .allowsHitTesting(false)
-            }
-          }
-      } else if multi {
-        TextEditor(text: $value)
-          .font(.body)
-          .scrollContentBackground(.hidden)
-          .frame(minHeight: 120)
-          .overlay(alignment: .topLeading) {
-            if value.isEmpty {
-              Text(hint).foregroundStyle(.secondary).padding(.leading, 6).allowsHitTesting(false)
-            }
-          }
-      } else {
-        TextField(hint, text: $value)
-          .textFieldStyle(.plain)
-          .onSubmit { Task { await submit() } }
-      }
-    }
-    .focused($focused)
-    .padding(10)
-    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-    .overlay(
-      RoundedRectangle(cornerRadius: 9).stroke(
-        focused ? OzUI.accent.opacity(0.7) : Color.primary.opacity(0.13))
-    )
-    .accessibilityIdentifier(id)
-    .accessibilityLabel(label)
-    .onAppear { OzUI.mount(id) }
-    .onDisappear { OzUI.unmount(id) }
-    .onReceive(NotificationCenter.default.publisher(for: OzUI.focusEvent)) { note in
-      if note.object as? String == id { focused = true }
-    }
-  }
-}
-
-@MainActor func OzSelect(_ value: Binding<String>, _ options: [String], _ label: String)
-  -> some View
-{
-  Picker(label, selection: value) {
-    ForEach(options, id: \.self) { Text($0).tag($0) }
-  }.labelsHidden()
 }
 
 @MainActor func OzCode(_ code: String, _ classes: String) -> some View {

@@ -1,7 +1,24 @@
+fn matches_clip(text: String, query: String, exact_case: Bool) -> Bool {
+  let term = query.trim()
+  if term == "" { return true }
+  if exact_case { return text.contains(term) }
+  text.to_lower().contains(term.to_lower())
+}
+
+test "clip filters respect case and ignore surrounding spaces" {
+  assert matches_clip("Read Onza", " onza ", false)
+  assert !matches_clip("Read Onza", "onza", true)
+  assert matches_clip("Read Onza", "Onza", true)
+  assert matches_clip("Read Onza", "  ", true)
+}
+
 view ClipShelf() uses [ui, desktop.menubar, clipboard.read, clipboard.write] {
   state clips: List<String> = []
   state status: String = "Choose when to read the clipboard."
   state waiting: Bool = false
+  state query: String = ""
+  state exact_case: Bool = false
+  derived visible = clips.filter((item) => matches_clip(item, query, exact_case))
 
   fn remember(text: String) uses [ui] {
     if text.trim() == "" {
@@ -46,7 +63,12 @@ view ClipShelf() uses [ui, desktop.menubar, clipboard.read, clipboard.write] {
           Button("Add current", disabled: waiting, on_click: () => capture())
           Button("Add next", disabled: waiting, on_click: () => next())
         }
-        for item in clips {
+        Row {
+          Input(value: bind query, kind: "search", label: "Search clips", placeholder: "Search clips…")
+          Checkbox(checked: bind exact_case, label: "Match case", class: "switch")
+        }
+        if visible.is_empty() && !clips.is_empty() { Text("No matching clips", class: "muted") }
+        for item in visible {
           Button(item.slice(0, 48), on_click: () => copy(item))
         }
       }
