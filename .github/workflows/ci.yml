@@ -30,7 +30,7 @@ jobs:
       - name: Check the generated notes and file uploads
         run: |
           npm install --prefix "$RUNNER_TEMP/notes-ui" --ignore-scripts --no-audit --no-fund --no-save jsdom@26.1.0
-          NODE_PATH="$RUNNER_TEMP/notes-ui/node_modules" node --test tests/css_web.cjs tests/simple_web.cjs tests/notes_web.cjs tests/uploads_web.cjs tests/solid_web.cjs tests/solid_torus.cjs tests/private_uploads.mjs tests/registro.mjs tests/tiendas.mjs tests/checkout.mjs tests/task_groups.mjs
+          NODE_PATH="$RUNNER_TEMP/notes-ui/node_modules" node --test tests/css_web.cjs tests/simple_web.cjs tests/notes_web.cjs tests/uploads_web.cjs tests/solid_web.cjs tests/solid_torus.cjs tests/private_uploads.mjs tests/registro.mjs tests/tiendas.mjs tests/checkout.mjs tests/task_groups.mjs tests/zarpa_web.cjs
       - name: Verify animation export and decoded frames
         run: |
           if ! command -v ffmpeg || ! command -v ffprobe; then
@@ -88,7 +88,7 @@ jobs:
             npm install --ignore-scripts --no-audit --no-fund
             npm run typecheck
           )
-          for tmpl in fullstack simple endpoint api web mobile edge worker minimal console routines package; do
+          for tmpl in fullstack zarpa simple endpoint api web mobile edge worker minimal console routines package; do
             "$compiler" new "$tmpl" "$starters/ci-onza-$tmpl"
             (
               cd "$starters/ci-onza-$tmpl"
@@ -98,7 +98,7 @@ jobs:
                 "$compiler" pkg pack
               else
                 "$compiler" build --minify
-                if [ "$tmpl" = mobile ] || [ "$tmpl" = fullstack ] || [ "$tmpl" = simple ]; then
+                if [ "$tmpl" = mobile ] || [ "$tmpl" = fullstack ] || [ "$tmpl" = zarpa ] || [ "$tmpl" = simple ]; then
                   cd dist/mobile
                   npm install --ignore-scripts --no-audit --no-fund
                   npm run typecheck

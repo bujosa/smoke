@@ -105,6 +105,7 @@ fn main() {
         "deploy" => cmd_deploy(rest),
         "sdk" => cmd_sdk(rest),
         "fmt" => cmd_fmt(rest),
+        "eject" => cmd_eject(rest),
         "openapi" => cmd_openapi(rest),
         "schema" => cmd_schema(rest),
         "doctor" => cmd_doctor(rest),
@@ -927,6 +928,26 @@ fn cmd_fmt(args: &Args) -> i32 {
             eprintln!("{}", e);
             1
         }
+    }
+}
+
+fn cmd_eject(args: &Args) -> i32 {
+    let entry = std::path::Path::new(&args.input);
+    let ejected = match aether::zarpa::eject(entry) {
+        Ok(ejected) => ejected,
+        Err(e) => return command_error(false, e),
+    };
+    if !args.has("--write") {
+        print!("{}", ejected.source);
+        return 0;
+    }
+    match ejected.write(entry) {
+        Ok(css) => {
+            println!("Updated '{}'.", ejected.file.display());
+            println!("Created '{}'.", css.display());
+            0
+        }
+        Err(e) => command_error(false, e),
     }
 }
 

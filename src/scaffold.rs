@@ -9,6 +9,7 @@ use crate::{brand::Brand, json::Json};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectTemplate {
     Fullstack,
+    Zarpa,
     Simple,
     Api,
     Endpoint,
@@ -54,6 +55,16 @@ pub const STARTERS: &[Starter] = &[
         preview: Some("/"),
         assets: files!("fullstack", "aether.json", "app.ae", "src/models.ae", "src/services.ae", "src/views.ae"),
         guide: include_str!("../templates/fullstack/guide.md"),
+    },
+    Starter {
+        template: Zarpa,
+        name: "zarpa",
+        summary: ["Internal tool with accounts, lists and forms", "Herramienta interna con cuentas, listas y formularios"],
+        edit: "app.ae",
+        target: Some("all"),
+        preview: Some("/"),
+        assets: &[("aether.json", include_str!("../templates/minimal/aether.json")), ("app.ae", include_str!("../templates/zarpa/app.ae"))],
+        guide: include_str!("../templates/zarpa/guide.md"),
     },
     Starter {
         template: Simple,
@@ -229,6 +240,7 @@ impl Starter {
     fn guide_es(&self) -> &'static str {
         match self.template {
             Fullstack => include_str!("../templates/fullstack/guide.es.md"),
+            Zarpa => include_str!("../templates/zarpa/guide.es.md"),
             Simple => "Añade una tarea, márcala y recarga la página. Prueba la API en /_orkalio/docs. La lista permite lectura y escritura públicas. Usa un servicio con permisos para datos privados.",
             Endpoint => include_str!("../templates/endpoint/guide.es.md"),
             Api => include_str!("../templates/api/guide.es.md"),
@@ -446,7 +458,11 @@ fn render_project(
     let starter = template.starter();
     let title = name.replace(['-', '_'], " ");
     let mut assets = starter.assets.to_vec();
-    if matches!(template, Fullstack | Simple | Api | Worker) {
+    if template == Zarpa && spanish {
+        assets.retain(|(path, _)| *path != "app.ae");
+        assets.push(("app.ae", include_str!("../templates/zarpa/app.es.ae")));
+    }
+    if matches!(template, Fullstack | Zarpa | Simple | Api | Worker) {
         assets.push((
             ".env.example",
             include_str!("../templates/shared/env.example"),

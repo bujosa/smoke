@@ -38,6 +38,7 @@ pub mod theme;
 pub mod traits;
 pub mod type_alias;
 pub mod typeck;
+pub mod zarpa;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -63,10 +64,11 @@ impl CompileOutput {
 
 pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOutput {
     let file = SourceFile::new(name, source);
-    let files = FileMap::single(file.clone());
+    let mut files = FileMap::single(file.clone());
     let (mut program, mut diagnostics) = parser::parse(&file.source);
     diagnostics.extend(resolve::resolve(&mut program));
     diagnostics.extend(type_alias::expand(&mut program));
+    diagnostics.extend(zarpa::expand(&mut program, &mut files));
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     check_program(&mut program, &file, &mut diagnostics);
     CompileOutput {
@@ -147,9 +149,12 @@ fn analyze_project(
     path: &Path,
     overlay: &HashMap<PathBuf, String>,
 ) -> Result<CompileOutput, String> {
-    let (mut program, files, mut diagnostics) = loader::load_project_with_overlay(path, overlay)?;
+    let (mut program, mut files, mut diagnostics) =
+        loader::load_project_with_overlay(path, overlay)?;
     diagnostics.extend(resolve::resolve(&mut program));
     diagnostics.extend(type_alias::expand(&mut program));
+    // Names and types are final here, so an 'app' block sees the models as they are.
+    diagnostics.extend(zarpa::expand(&mut program, &mut files));
     // After name resolution, so that 'config.LIMIT' already reads the constant 'LIMIT'.
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     let primary = files.primary().clone();

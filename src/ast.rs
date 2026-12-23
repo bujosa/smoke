@@ -50,9 +50,44 @@ pub struct Program {
     pub stylesheets: Vec<Stylesheet>,
     /// Application-wide named themes, collected across source modules.
     pub themes: Vec<crate::theme::Theme>,
+    /// Zarpa applications, expanded into ordinary declarations before resolution.
+    pub apps: Vec<AppDecl>,
     /// The parser skipped source text it could not understand, so declarations
     /// may be missing. Later stages would only report the consequences.
     pub unparsed: bool,
+}
+
+/// Text or a name written in an `app` block, with its place in the source.
+pub type Written = (String, Span);
+
+/// `app Name { ... }`: a complete application over existing models.
+#[derive(Debug, Clone)]
+pub struct AppDecl {
+    pub name: Written,
+    pub title: Option<Written>,
+    pub lang: Option<Written>,
+    pub accent: Option<Written>,
+    pub resources: Vec<ResourceDecl>,
+    /// Extra navigation entries: label and path.
+    pub links: Vec<(Written, Written)>,
+    pub span: Span,
+}
+
+/// `resource Model { ... }` inside an `app` block.
+#[derive(Debug, Clone)]
+pub struct ResourceDecl {
+    pub model: Written,
+    /// Plural name shown in the navigation.
+    pub title: Option<Written>,
+    /// Singular name shown on buttons.
+    pub one: Option<Written>,
+    /// Field that names a record.
+    pub named_by: Option<Written>,
+    pub columns: Vec<Written>,
+    /// Field or enum variant, and the text shown for it.
+    pub labels: Vec<(Written, Written)>,
+    /// Who may change records: "members" or "admin".
+    pub write: Option<Written>,
 }
 
 #[derive(Debug, Clone)]

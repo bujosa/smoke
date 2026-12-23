@@ -418,7 +418,7 @@ fn starter_catalog_matches_dry_run_generated_files_and_build_targets() {
     let catalog = json(dir, &["new", "--list", "--json"]);
     let templates = catalog.get("templates").unwrap().as_arr().unwrap();
     assert_eq!(catalog.get("default").unwrap().as_str(), Some("fullstack"));
-    assert_eq!(templates.len(), 13);
+    assert_eq!(templates.len(), 14);
     assert_eq!(success(dir, &["new"]), success(dir, &["new", "--list"]));
     assert!(success(dir, &["new", "--list", "--es"]).contains("plantilla"));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
@@ -453,7 +453,7 @@ fn starter_catalog_matches_dry_run_generated_files_and_build_targets() {
             "routines" => vec!["console"],
             "animation" => vec!["html"],
             "api" | "endpoint" | "worker" => vec!["server"],
-            "fullstack" | "simple" | "minimal" => vec!["mobile", "server", "web"],
+            "fullstack" | "zarpa" | "simple" | "minimal" => vec!["mobile", "server", "web"],
             _ => vec![kind],
         };
         let build = json(&dest, &["build", "--json"]);
