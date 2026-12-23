@@ -22,6 +22,9 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 - A `DELETE` or other request without a body takes its parameters from the address, like the JavaScript server.
 - When a program cannot be compiled to C, the build names the file, line, and expression.
 
+### MongoDB
+- The schema accepts dates in milliseconds and other integers over 32 bits, which it rejected, so `@timestamps` models could not be stored. A `@unique` optional field accepts several records without a value. To update an existing collection, change its validator and create the index again.
+
 ### All servers
 - A write that points at a missing record, or a delete of a record still in use, answers `409` with `A linked record is missing or still in use`. It was a `500`.
 
