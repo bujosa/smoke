@@ -26,6 +26,21 @@ pub fn parse_with_offset(source: &str, base_offset: usize) -> (Program, Vec<Diag
     (program, diagnostics)
 }
 
+/// Reads a type written by `Ty::display`, or nothing when it has open parts.
+pub(crate) fn parse_type_text(text: &str) -> Option<TypeExpr> {
+    let (tokens, _) = Lexer::new(text).tokenize();
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        diagnostics: Vec::new(),
+        skipped: false,
+        source: String::new(),
+        base_offset: 0,
+    };
+    let ty = parser.parse_type()?;
+    parser.check(&TokenKind::Eof).then_some(ty)
+}
+
 /// The implicit entry point of a script: its top-level statements, in order.
 /// `start` is the first token, used as the name so diagnostics point at real text.
 pub(crate) fn script_main(stmts: Vec<Stmt>, start: Span, span: Span) -> FnDecl {

@@ -246,6 +246,7 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.mono_calls = checked.mono_calls.into();
     program.native_calls = checked.native_calls.into();
     program.inferred_lets = checked.inferred_lets.into();
+    program.transactions = checked.transactions.into();
     checked.diagnostics
 }
 
@@ -265,6 +266,7 @@ fn infer(program: &Program) -> TypeChecker {
         mono_calls: HashMap::new(),
         native_calls: HashMap::new(),
         inferred_lets: HashMap::new(),
+        transactions: HashMap::new(),
         local_calls: HashMap::new(),
         escaping: Default::default(),
         task_depth: 0,
@@ -305,6 +307,7 @@ struct TypeChecker {
     mono_calls: MonoCallsMap,
     native_calls: MonoCallsMap,
     inferred_lets: HashMap<Span, String>,
+    transactions: HashMap<Span, String>,
     lambda_returns: Option<Vec<(Ty, Span)>>,
     model_updates: HashMap<Span, String>,
     shown_parts: std::collections::HashSet<Span>,
@@ -3741,7 +3744,10 @@ impl TypeChecker {
         self.lambda_returns = outer_returns;
         self.current_fn_ret = prev_ret;
         match ret {
-            Ty::Result(_, _) => ret,
+            Ty::Result(_, _) => {
+                self.transactions.insert(arg0.value.span, ret.display());
+                ret
+            }
             Ty::Unknown => open(),
             other => {
                 self.diagnostics.push(
