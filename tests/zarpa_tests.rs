@@ -3,6 +3,7 @@
 
 #[cfg(unix)]
 #[path = "support/servers.rs"]
+#[allow(dead_code)] // These tests send a session with every request, through `call`.
 mod servers;
 
 use aether::{analyze, analyze_file, CompileOutput};
