@@ -15,6 +15,11 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 - `@ref` rules (`cascade`, `set_null`, `restrict`) are enforced and `@index` creates its index. **Existing SQLite files** keep the tables they have, so they stay without these rules until the table is created again. **Existing PostgreSQL tables** get the rule for new writes; older rows are not checked.
 - A background job whose write is rejected counts as a failed attempt instead of stopping the process.
 - Control characters in strings are escaped in JSON instead of being dropped.
+- **`where` and `@check` rules of a model are enforced** when a record is created, changed with `with` or `db.patch`, or read from a request. C11 binaries built by 1.9.0 or earlier accept any value, so check the data they stored. The JavaScript server always enforced them.
+- **`Float` values keep all their digits.** JSON answers, texts and `print` rounded them to six, so `12345.67` left the server as `12345.7`. What the database stored was not rounded.
+- `db.delete_where`, lists known only at run time in `field_in:`, and `reduce`, `join`, `concat`, `contains`, `index_of`, `find_index` and `unique` on lists.
+- Views of a full-stack binary can read `Option` fields. They stopped with "Non-exhaustive match".
+- A `DELETE` or other request without a body takes its parameters from the address, like the JavaScript server.
 - When a program cannot be compiled to C, the build names the file, line, and expression.
 
 ### All servers
