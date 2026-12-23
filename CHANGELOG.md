@@ -4,6 +4,11 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 
 ## [Unreleased]
 
+### Zarpa, the application framework
+- An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/zarpa.md](docs/zarpa.md).
+- `onza new zarpa <name>` starts a project and `onza eject [--write]` hands over the source Zarpa writes.
+- `app` and `resource` are only special at the start of the block. Existing programs that use them as names keep working.
+
 ### Views
 - `Modal` moves the focus into the dialog, keeps Tab inside it and returns the focus when it closes.
 - `Link(current: ...)`, `Input(autocomplete: ..., on_change: ...)` and `Select(labels: ...)`.

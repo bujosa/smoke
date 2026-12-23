@@ -62,6 +62,31 @@ La API de esta plantilla es pública. Cualquier cliente con acceso al servidor p
 
 `Button` acepta `accessibility_label` y `on_long_press`. La pulsación larga dura 500 ms. En la web también puedes usar Mayús+Enter. Ofrece un botón visible alternativo para cualquier acción importante. Consulta `examples/panel.oki`.
 
+## Zarpa, aplicaciones con cuentas y formularios
+
+El bloque `app` convierte modelos en una herramienta interna completa. La [guía de Zarpa](zarpa.md) explica cada opción y [`examples/taller.oz`](../examples/taller.oz) es una aplicación en español lista para ejecutar.
+
+```onza
+model Cliente {
+  id: String
+  nombre: String
+  correo: String = ""
+}
+
+app Taller {
+  title "Taller Norte"
+  lang "es"
+  accent "#B45309"
+  resource Cliente { title "Clientes" }
+}
+```
+
+- Un proyecto tiene un solo bloque `app`. Acepta `title`, `lang` (`"en"` o `"es"`), `accent` (`"#RRGGBB"`), `link "Texto" -> "/ruta"` y uno o más `resource Modelo { ... }`.
+- `resource` acepta `title` (plural, del que sale la dirección), `one` (singular), `named_by campo`, `columns a, b`, `label campo_o_valor "Texto"` y `write "members"` o `"admin"`.
+- El compilador lo sustituye por código Onza antes de comprobar el programa. `onza eject` muestra ese código y `onza eject --write` lo deja en tu archivo junto con `zarpa.css`.
+- `app` y `resource` siguen siendo nombres válidos fuera del bloque.
+- `E0050` señala una forma incorrecta del bloque. `E0054` señala un modelo, campo, color, idioma o dirección que Zarpa no puede usar.
+
 ## Consola y tipos genéricos
 
 `orkalio run hola.oki` ejecuta `print("Hello, world!")`. Las sentencias escritas fuera de una función se ejecutan en orden y forman el punto de entrada del programa. Se admiten `let`, `for`, `while`, `if`, `match`, `spawn`, asignaciones y llamadas. También puedes definir `fn main()` sin parámetros. Elige una de las dos formas. Si aparecen ambas, el compilador lo indica con `E0100`.
@@ -274,6 +299,7 @@ Usa `orkalio new --list --es` para ver las opciones. Ejecuta uno de estos comand
 |---|---|---|
 | Un programa de consola | `orkalio new console hola` | `app.oki` |
 | Una app de notas con API, web y móvil | `orkalio new notas` | `src/views.oki` |
+| Una herramienta interna con cuentas, listas y formularios | `onza new zarpa taller --es` | `app.oz` |
 | Una API REST con SQLite y OpenAPI | `orkalio new api tienda` | `src/services.oki` |
 | Una web con tareas guardadas en el navegador | `orkalio new web portada` | `app.oki` |
 | Una app móvil de Expo que funciona sin conexión | `orkalio new mobile movil` | `app.oki` |

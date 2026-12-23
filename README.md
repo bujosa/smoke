@@ -84,6 +84,41 @@ onza verify --minify
 
 ---
 
+## Build an Internal Tool with Zarpa
+
+**Zarpa** is Onza's application framework. Name the models people work with and get accounts, permissions, an HTTP API, lists and forms:
+
+```onza
+enum Status { Open, InProgress, Done }
+model Client { id: String name: String phone: String = "" }
+
+@timestamps
+model Job {
+  id: String
+  title: String
+  @ref(Client) @index client: String
+  status: Status = Status.Open
+  due: String = ""
+}
+
+app Workshop {
+  title "North Workshop"
+  accent "#0F766E"
+  resource Job { columns client, status, due }
+  resource Client
+}
+```
+
+```sh
+onza new zarpa workshop
+cd workshop
+onza dev
+```
+
+It writes ordinary Onza source before the program is checked, so the same app runs on Node, Bun or as a single native binary, and `onza eject` hands you the source whenever you want to change it by hand. Read the [guide](docs/zarpa.md) or open the [example](examples/taller.oz).
+
+---
+
 ## Choose a Backend Target
 
 Write one `.oz` service and target the runtime that fits your workload:
@@ -121,13 +156,14 @@ onza build api.oz --target edge --minify     # Cloudflare Workers / Deno / Web-S
 
 | Goal | Command |
 |---|---|
+| Create an internal tool with accounts, lists and forms | `onza new zarpa workshop` |
 | Create a GET endpoint with tests | `onza new endpoint hello` |
 | Create a SQLite REST API | `onza new api shop` |
 | Scaffold a CRUD resource | `onza generate crud Product --dry-run` |
 | Create a Web or Expo Mobile app | `onza new web landing` or `onza new mobile app` |
 | Create a background SQLite worker | `onza new worker articles` |
 | Create an interactive HTML animation | `onza new animation moon` |
-| List all 13 starter templates | `onza new --list` |
+| List all 14 starter templates | `onza new --list` |
 | Inspect a UI component's props | `onza help ui Button` |
 | Export a Canvas animation to MP4 | `onza video --out moon.mp4` |
 | Start an interactive Onza REPL | `onza repl` |

@@ -13,6 +13,7 @@ This roadmap tracks Onza's evolution from `v1.8.0` toward `v2.0.0`.
 
 ## Next (`v1.9.0`)
 
+- [x] **Zarpa**: application framework for internal tools (`app` block, `onza new zarpa`, `onza eject`).
 - [ ] **Public VS Code Marketplace & Open VSX Launch**: Automated publish pipeline (workflow ready in `onza-vscode`).
 - [ ] **Hosted Public Registry (`registry.onza.dev`)**: Public deployment of `apps/onza-registry` with Ed25519 publisher signing & verified pure-package badges.
 - [ ] **Step-Through Debugger (DAP)**: Debug Adapter Protocol integration in `onza` & `onza-vscode` for breakpoints and variable inspection.

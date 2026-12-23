@@ -37,6 +37,11 @@
     "prefix": "simple",
     "body": ["model ${1:Task} {","  title: String","  done: Bool = false","}","","api $1 { crud }","","page ${2:Home} {","  title \"${3:Mis tareas}\"","  input \"${4:Nueva tarea}\" -> $1.create","  for row in $1.all {","    checkbox row.done","    text row.title","  }","}"]
   },
+  "Zarpa application": {
+    "prefix": "app",
+    "description": "Accounts, API, lists and forms for your models",
+    "body": ["app ${1:Studio} {","  title \"${2:My studio}\"","  lang \"${3|en,es|}\"","  accent \"${4:#0F766E}\"","  resource ${5:Client}","}"]
+  },
   "Model": {
     "prefix": "model",
     "body": ["model ${1:Product} {","  id: String","  ${2:name}: String","}"]
