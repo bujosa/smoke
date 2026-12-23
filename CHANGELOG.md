@@ -4,6 +4,12 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 
 ## [Unreleased]
 
+### Views
+- `Modal` moves the focus into the dialog, keeps Tab inside it and returns the focus when it closes.
+- `Link(current: ...)`, `Input(autocomplete: ..., on_change: ...)` and `Select(labels: ...)`.
+- The static page takes its language and theme from a `Page` inside a layout view.
+- On mobile, top-level functions that use `ui` no longer fail with an undefined name.
+
 ### Security
 - **C11 session tokens**: `auth.issue_token(id, role)` copied `id` into the signed JSON without escaping it. When the id came from user input, a value containing quotes could add its own `role` and pass `auth.admin`. Builds made with `--target c` (or `--target auto` when it picks C) by 1.9.0 or earlier are affected; the JavaScript server is not. **Rebuild those binaries.** Tokens they already issued stay valid until they expire, so change `ONZA_AUTH_SECRET` if ids came from users.
 - C11 binaries stop at startup when the system has no random source, instead of signing tokens with a built-in secret.

@@ -405,7 +405,8 @@ async function __ae_rpc(service: string, method: string, args: any[], expectResu
   }
 }
 
-function AetherSelect({ value, options, onChange, label, disabled, theme, triggerRef }: any) {
+function AetherSelect({ value, options, labels, onChange, label, disabled, theme, triggerRef }: any) {
+  const shown = (opt: any) => String((labels || [])[(options || []).findIndex((o: any) => String(o) === String(opt))] ?? opt);
   const styles = theme.sheet ?? __ae_baseStyles;
   const [open, setOpen] = useState(false);
   return (
@@ -419,7 +420,7 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         style={[styles.selectBtn, { backgroundColor: theme.surface, borderColor: theme.borderStrong }, disabled && styles.disabled]}
         onPress={() => !disabled && setOpen(true)}
       >
-        <Text style={[styles.selectText, { color: theme.text }]}>{String(value)}</Text>
+        <Text style={[styles.selectText, { color: theme.text }]}>{shown(value)}</Text>
       </Pressable>
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setOpen(false)}>
@@ -433,7 +434,7 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
                   style={[styles.modalOption, selected && { backgroundColor: theme.accentSoft }]}
                   onPress={() => { onChange(String(opt)); setOpen(false); }}
                 >
-                  <Text style={[styles.modalOptionText, { color: selected ? theme.accent : theme.text }]}>{String(opt)}</Text>
+                  <Text style={[styles.modalOptionText, { color: selected ? theme.accent : theme.text }]}>{shown(opt)}</Text>
                 </Pressable>
               );
             })}
@@ -448,6 +449,13 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
 
     out.push_str(&emit_enums_js(program));
     out.push_str(&emit_models_ts(program, &base_ctx));
+    // Functions live outside `App`, where React creates `ui`: it lends it to them.
+    let shares_ui = program.items.iter().any(
+        |item| matches!(item, Item::Fn(f) if f.uses.iter().any(|e| e.name.split('.').next() == Some("ui"))),
+    );
+    if shares_ui {
+        out.push_str("let ui: any = null;\nfunction __ae_lendUi(value: any) { ui = value; }\n\n");
+    }
     out.push_str(&emit_client_fns_js(program, &base_ctx));
 
     for item in &program.items {
@@ -535,6 +543,9 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         out.push_str("      }, 0);\n");
         out.push_str("    },\n");
         out.push_str("  };\n");
+        if shares_ui {
+            out.push_str("  __ae_lendUi(ui);\n");
+        }
         out.push_str("  const __env = { isCompact, focusRefs, ui, theme: DARK_THEME };\n");
         out.push_str("  const currentPath = routeStack[routeStack.length - 1] || \"/\";\n");
         out.push_str("  const matched = __ae_matchRoute(__ae_routes, currentPath);\n");
@@ -609,6 +620,9 @@ function AetherSelect({ value, options, onChange, label, disabled, theme, trigge
         out.push_str("      }, 0);\n");
         out.push_str("    },\n");
         out.push_str("  };\n");
+        if shares_ui {
+            out.push_str("  __ae_lendUi(ui);\n");
+        }
 
         let mut render_ctx = ctx.clone();
         render_ctx.state_prefix = "snap".to_string();
@@ -1334,6 +1348,9 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                     let disabled = opt_rn(props, "disabled", ctx, "false");
                     let focus = focus_ref(props, ctx, "ref");
                     let grow = opt_rn(props, "grow", ctx, "true");
+                    let fill = get_prop(props, "autocomplete")
+                        .map(|e| format!(" autoComplete={{({}) as any}}", emit_expr(e, ctx)))
+                        .unwrap_or_default();
                     let on_submit = opt_rn(props, "on_submit", &handler_ctx, "undefined");
                     let user_on_change =
                         get_prop(props, "on_change").map(|e| emit_expr(e, &handler_ctx));
@@ -1373,12 +1390,15 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         (None, None) => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
-                        "{}<TextInput{}{} style={{[__ae_styles.input, ({}) && {{ flex: 1 }}, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong, color: __ae_palette.text }}, ({}) && __ae_styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{__ae_palette.muted}} accessibilityLabel={{{}}} secureTextEntry={{({}) === \"password\"}} keyboardType={{({}) === \"email\" ? \"email-address\" : ({}) === \"number\" ? \"numeric\" : ({}) === \"tel\" ? \"phone-pad\" : ({}) === \"url\" ? \"url\" : \"default\"}} autoCapitalize={{(({}) === \"email\" || ({}) === \"password\" || ({}) === \"url\") ? \"none\" : \"sentences\"}} editable={{!Boolean({})}} onSubmitEditing={{{}}} />\n",
+                        "{}<TextInput{}{} style={{[__ae_styles.input, ({}) && {{ flex: 1 }}, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong, color: __ae_palette.text }}, ({}) && __ae_styles.disabled]}} value={{String({})}} onChangeText={{{}}} placeholder={{{}}} placeholderTextColor={{__ae_palette.muted}} accessibilityLabel={{{}}} secureTextEntry={{({}) === \"password\"}} keyboardType={{({}) === \"email\" ? \"email-address\" : ({}) === \"number\" ? \"numeric\" : ({}) === \"tel\" ? \"phone-pad\" : ({}) === \"url\" ? \"url\" : \"default\"}} autoCapitalize={{(({}) === \"email\" || ({}) === \"password\" || ({}) === \"url\") ? \"none\" : \"sentences\"}} editable={{!Boolean({})}} onSubmitEditing={{{}}}{fill} />\n",
                         indent, key_attr, focus, grow, disabled, val, onchange, placeholder, label, kind, kind, kind, kind, kind, kind, kind, kind, disabled, on_submit
                     )
                 }
                 "Select" => {
                     let options = opt_rn(props, "options", ctx, "[]");
+                    let labels = get_prop(props, "labels")
+                        .map(|e| format!(" labels={{{}}}", emit_expr(e, ctx)))
+                        .unwrap_or_default();
                     let label = opt_rn(props, "label", ctx, "undefined");
                     let disabled = opt_rn(props, "disabled", ctx, "false");
                     let focus = focus_ref(props, ctx, "triggerRef");
@@ -1420,7 +1440,7 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         (None, None) => ("\"\"".to_string(), "() => {}".to_string()),
                     };
                     format!(
-                        "{}<AetherSelect{}{} value={{{}}} options={{{}}} onChange={{{}}} label={{{}}} disabled={{Boolean({})}} theme={{__ae_palette}} />\n",
+                        "{}<AetherSelect{}{} value={{{}}} options={{{}}} onChange={{{}}} label={{{}}} disabled={{Boolean({})}} theme={{__ae_palette}}{labels} />\n",
                         indent, key_attr, focus, val, options, onchange, label, disabled
                     )
                 }
@@ -1500,8 +1520,16 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                         .map(|e| emit_expr(e, ctx))
                         .unwrap_or_else(|| "\"\"".to_string());
                     let variant = style_choice(props, "variant", ctx, "\"default\"");
+                    let current = get_prop(props, "current")
+                        .map(|e| {
+                            format!(
+                                " accessibilityState={{{{ selected: Boolean({}) }}}}",
+                                emit_expr(e, ctx)
+                            )
+                        })
+                        .unwrap_or_default();
                     let mut out = format!(
-                        "{}<Pressable{} accessibilityRole=\"link\" style={{({}) === \"button\" ? [__ae_styles.linkBtn, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong }}] : __ae_styles.link}} onPress={{() => {{ const __ae_href = {}; const __t = String(__ae_href || \"/\"); if (__t.startsWith(\"/\")) ui.navigate(__t); else if (/^https?:\\/\\//i.test(__t)) Linking.openURL(__t); }}}}>\n",
+                        "{}<Pressable{} accessibilityRole=\"link\"{current} style={{({}) === \"button\" ? [__ae_styles.linkBtn, {{ backgroundColor: __ae_palette.surface, borderColor: __ae_palette.borderStrong }}] : __ae_styles.link}} onPress={{() => {{ const __ae_href = {}; const __t = String(__ae_href || \"/\"); if (__t.startsWith(\"/\")) ui.navigate(__t); else if (/^https?:\\/\\//i.test(__t)) Linking.openURL(__t); }}}}>\n",
                         indent, key_attr, variant, to
                     );
                     if children.is_empty() {

@@ -206,6 +206,11 @@ impl Emitter<'_> {
                 get("on_click", "{}")?
             ),
             "Input" | "Textarea" => {
+                if prop("on_change").is_some() {
+                    return Err(
+                        "AppKit Input does not support on_change yet. Read the bound value.".into(),
+                    );
+                }
                 let value = binding("value", "\"\"")?;
                 let multi = tag == "Textarea";
                 let submit = get("on_submit", "{}")?;
@@ -230,6 +235,11 @@ impl Emitter<'_> {
             ),
             "Select" => {
                 let value = binding("value", "\"\"")?;
+                if prop("labels").is_some() {
+                    return Err(
+                        "AppKit Select does not support labels yet. Show the option values.".into(),
+                    );
+                }
                 let options = get("options", "[]")?;
                 if ["class", "control_id", "on_change", "on_cancel"]
                     .iter()

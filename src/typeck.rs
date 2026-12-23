@@ -1201,7 +1201,7 @@ impl TypeChecker {
                         }
                         let action = match (tag.as_str(), prop.name.as_deref()) {
                             ("Checkbox", Some("on_change")) => Some(Ty::Action(vec![Ty::Bool])),
-                            ("Tabs" | "Select", Some("on_change"))
+                            ("Tabs" | "Select" | "Input", Some("on_change"))
                             | ("FileUpload", Some("on_upload" | "on_error")) => {
                                 Some(Ty::Action(vec![Ty::Str]))
                             }
@@ -1597,7 +1597,7 @@ impl TypeChecker {
             | ("Button", "on_cancel") => {
                 self.expect_type(&Ty::Action(vec![]), actual, prop.value.span, &ctx_label);
             }
-            ("Tabs", "items") | ("Table", "columns") | ("Chart", "labels") => {
+            ("Tabs", "items") | ("Table", "columns") | ("Chart" | "Select", "labels") => {
                 self.expect_type(
                     &Ty::List(Box::new(Ty::Str)),
                     actual,
@@ -1630,8 +1630,8 @@ impl TypeChecker {
             }
             (
                 _,
-                "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible"
-                | "open" | "copyable",
+                "disabled" | "active" | "current" | "strike" | "muted" | "checked" | "grow"
+                | "visible" | "open" | "copyable",
             ) => {
                 self.expect_type(&Ty::Bool, actual, prop.value.span, &ctx_label);
             }
@@ -1661,6 +1661,7 @@ impl TypeChecker {
                 | "sky"
                 | "terrain"
                 | "kind"
+                | "autocomplete"
                 | "name"
                 | "empty_text"
                 | "code"
