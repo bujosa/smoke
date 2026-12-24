@@ -1711,6 +1711,20 @@ impl TypeChecker {
             ("SpecRow", "value") => {
                 self.expect_type(&Ty::Str, actual, prop.value.span, &ctx_label);
             }
+            ("Heading", "level") => {
+                self.expect_type(&Ty::Int, actual, prop.value.span, &ctx_label);
+                if matches!(prop.value.kind, ExprKind::Int(n) if !(1..=6).contains(&n)) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0137",
+                            "ui",
+                            "'Heading.level' goes from 1 to 6",
+                            prop.value.span,
+                        )
+                        .with_hint("Use 1 for the title of the page, 2 for its sections and 3 for their parts."),
+                    );
+                }
+            }
             _ => {}
         }
     }

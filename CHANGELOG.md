@@ -24,9 +24,12 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 ### Smokestack, the application framework
 - An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/smokestack.md](docs/smokestack.md).
 - `smoke new smokestack <name>` starts a project and `smoke eject [--write]` hands over the source Smokestack writes.
+- `CodeBlock` colors `app` and `resource`.
 - `app` and `resource` are only special at the start of the block. Existing programs that use them as names keep working.
 
 ### Views
+- `Heading(level: 2)`, from 1 to 6. Every heading was the title of the page before, which left screen readers without an outline.
+- `Link(to: "#install")` goes to the `Heading` with that `control_id` and keeps the state of the page.
 - `Modal` moves the focus into the dialog, keeps Tab inside it and returns the focus when it closes.
 - `Link(current: ...)`, `Input(autocomplete: ..., on_change: ...)` and `Select(labels: ...)`.
 - The static page takes its language and theme from a `Page` inside a layout view.

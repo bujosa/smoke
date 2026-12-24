@@ -284,7 +284,8 @@ smoke dev
 Abre [localhost:3000](http://localhost:3000), crea una nota y cambia el título en `src/views.smoke`. Al guardar verás el cambio. Pulsa **Ctrl+C** para detener el servidor.
 
 - Prueba `smoke help --es` para explorar los comandos por tarea o `smoke help build --es` para consultar un ejemplo concreto.
-- Consulta las propiedades de cada componente con `smoke help ui` y `smoke help ui Button --es`. Usa `Heading("Mis notas", control_id: "titulo")` con `ui.focus("titulo")` para enfocar el título al cambiar de sección.
+- Consulta las propiedades de cada componente con `smoke help ui` y `smoke help ui Button --es`. Usa `Heading("Mis notas", control_id: "titulo")` con `ui.focus("titulo")` para enfocar el título al cambiar de sección. `Link(to: "#titulo", label: "Ir a mis notas")` lleva hasta él sin recargar la página.
+- Un `Heading` es el título de la página. Usa `level: 2` para sus secciones y `level: 3` para las partes de una sección, hasta 6. Un lector de pantalla recorre la página con esos niveles.
 - Usa `smoke check` para revisar el código y `smoke test` para ejecutar las pruebas. Los agentes pueden consultar `smoke help --json` y `smoke test --json`.
 - Ejecuta `smoke build` para compilar en `dist/`. En un proyecto usa el campo opcional `target` de `smoke.json`. Sin ese campo, o si indicas el archivo, el destino es `all` (servidor, web y móvil). La opción `--target` tiene prioridad.
 - Si quieres empezar con un único archivo, usa `smoke new demo --template minimal`.

@@ -1219,9 +1219,17 @@ fn emit_rn_node(node: &UiNode, ctx: &EmitCtx, indent: &str) -> String {
                             emit_expr(id, ctx)
                         ))
                         .unwrap_or_default();
+                    let title = "(__ae_palette.titleSize ?? (isCompact ? 26 : 32))";
+                    let size = match get_prop(props, "level") {
+                        None => title.to_string(),
+                        Some(level) => format!(
+                            "{title} * ([1, 0.75, 0.6][{} - 1] ?? 0.5)",
+                            emit_expr(level, ctx)
+                        ),
+                    };
                     format!(
-                        "{}<Text{}{} accessibilityRole=\"header\" style={{[__ae_styles.heading, {{ color: __ae_palette.text, fontSize: __ae_palette.titleSize ?? (isCompact ? 26 : 32) }}, __ae_palette === OCEAN_THEME && __ae_styles.oceanTitle]}}>{{{}}}</Text>\n",
-                        indent, key_attr, focus, text
+                        "{}<Text{}{} accessibilityRole=\"header\" style={{[__ae_styles.heading, {{ color: __ae_palette.text, fontSize: {} }}, __ae_palette === OCEAN_THEME && __ae_styles.oceanTitle]}}>{{{}}}</Text>\n",
+                        indent, key_attr, focus, size, text
                     )
                 }
                 "Subheading" => {

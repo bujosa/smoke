@@ -648,6 +648,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>, mark: bool) -> S
         }
         body.push_str("]);\n");
         body.push_str("let __ae_cleanup = null;\n");
+        body.push_str("let __ae_mountedPath = null;\n");
         body.push_str("function __ae_mountCurrentRoute() {\n");
         body.push_str("  const root = document.getElementById(\"app\");\n");
         body.push_str("  if (!root) return;\n");
@@ -657,6 +658,7 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>, mark: bool) -> S
             "  if (!(root.getAttribute && root.getAttribute(\"data-ae-ssr\"))) root.innerHTML = \"\";\n",
         );
         body.push_str("  const pathname = typeof window !== \"undefined\" ? window.location.pathname : \"/\";\n");
+        body.push_str("  __ae_mountedPath = pathname;\n");
         body.push_str("  const matched = __ae_matchRoute(__ae_routes, pathname);\n");
         body.push_str("  if (matched) {\n");
         body.push_str("    __ae_cleanup = matched.route.mount(root, matched.params);\n");
@@ -664,7 +666,8 @@ fn emit_web_js(program: &Program, root_view: Option<&ViewDecl>, mark: bool) -> S
         body.push_str("}\n");
         body.push_str("__ae_onRouteChange = __ae_mountCurrentRoute;\n");
         body.push_str("if (typeof window !== \"undefined\") {\n");
-        body.push_str("  window.addEventListener(\"popstate\", __ae_mountCurrentRoute);\n");
+        // A link to "#id" also ends here, and stays on the same page.
+        body.push_str("  window.addEventListener(\"popstate\", () => { if (window.location.pathname !== __ae_mountedPath) __ae_mountCurrentRoute(); });\n");
         body.push_str("}\n");
         body.push_str("__ae_mountCurrentRoute();\n");
     } else if let Some(view) = root_view {
@@ -2141,11 +2144,25 @@ fn emit_element_web(
                 .map(|e| emit_expr(e, ctx))
                 .unwrap_or_else(|| "\"\"".to_string());
             let focus = get_prop(props, "control_id")
-                .map(|id| format!(", \"data-ae-id\": {}, tabindex: -1", emit_expr(id, ctx)))
+                // The id is what a Link to "#id" looks for.
+                .map(|id| {
+                    let id = emit_expr(id, ctx);
+                    format!(", id: {id}, \"data-ae-id\": {id}, tabindex: -1")
+                })
                 .unwrap_or_default();
+            let (tag, class) = match get_prop(props, "level") {
+                None => ("\"h1\"".to_string(), "\"ae-heading\"".to_string()),
+                Some(level) => {
+                    let level = emit_expr(level, ctx);
+                    let level = format!("Math.min(6, Math.max(1, {level}))");
+                    (
+                        format!("\"h\" + {level}"),
+                        format!("\"ae-heading ae-heading-\" + {level}"),
+                    )
+                }
+            };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"h1\", {{ className: \"ae-heading\"{} }}, [String({})], {}));\n",
-                indent, target, focus, text, node_args
+                "{indent}{target}.push(__ae_h({tag}, {{ className: {class}{focus} }}, [String({text})], {node_args}));\n"
             ));
         }
         "Subheading" => {
@@ -3755,7 +3772,7 @@ function __ae_hlCode(code, lang) {
   const l = String(lang || "ae").toLowerCase();
   if (!["ae", "aether", "toco", "oki", "orkalio", "oz", "onza", "smoke"].includes(l)) return [src];
   const re = new RegExp(
-    "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|api|crud|page|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Motion|Scene|Shape|Solid|Landscape|Canvas|Circle|Rect|Line|Particles|Shader|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
+    "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|(?:app|resource)(?=\\s+[A-Z])|api|crud|page|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Motion|Scene|Shape|Solid|Landscape|Canvas|Circle|Rect|Line|Particles|Shader|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
     "g"
   );
   const out = [];
@@ -3880,6 +3897,9 @@ body {
   line-height: 1.15;
   color: var(--text);
 }
+.ae-heading-2 { font-size: calc(var(--title-size, 32px) * 0.75); }
+.ae-heading-3 { font-size: calc(var(--title-size, 32px) * 0.6); }
+.ae-heading-4, .ae-heading-5, .ae-heading-6 { font-size: var(--font-size, 16px); letter-spacing: 0; }
 .ae-subheading {
   margin: 0;
   font-size: 13px;
