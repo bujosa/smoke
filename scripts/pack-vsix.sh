@@ -10,7 +10,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/extension"
-cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/binary.js" "$EXT_DIR/snippets.json" "$EXT_DIR/smoke.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$STAGE/extension/"
+cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/binary.js" "$EXT_DIR/snippets.json" "$EXT_DIR/smoke.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$EXT_DIR/themes" "$STAGE/extension/"
 
 cat > "$STAGE/[Content_Types].xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
@@ -29,8 +29,8 @@ cat > "$STAGE/extension.vsixmanifest" <<XML
   <Metadata>
     <Identity Language="en-US" Id="smoke-lang" Version="${VERSION}" Publisher="smoke-lang" />
     <DisplayName>Smoke · Full-stack language</DisplayName>
-    <Description xml:space="preserve">Zero-dependency syntax highlighting, diagnostics, hover, go-to-definition, completion, document outline, formatting, and autofix for Smoke (.smoke).</Description>
-    <Categories>Programming Languages,Linters,Formatters</Categories>
+    <Description xml:space="preserve">Zero-dependency syntax highlighting, diagnostics, hover, go-to-definition, completion, document outline, formatting, autofix and two color themes for Smoke (.smoke).</Description>
+    <Categories>Programming Languages,Linters,Formatters,Themes</Categories>
     <Icon>extension/smoke.png</Icon>
     <Tags>smoke,oz,full-stack,ai-agent,lsp</Tags>
   </Metadata>

@@ -1,7 +1,7 @@
 {
   "name": "smoke-lang",
   "displayName": "Smoke · Full-stack language",
-  "description": "Create, run, test, and verify Smoke projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, and syntax highlighting for .smoke files.",
+  "description": "Create, run, test, and verify Smoke projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, syntax highlighting for .smoke files, and two color themes.",
   "version": "1.8.0",
   "publisher": "smoke-lang",
   "license": "MIT",
@@ -25,7 +25,8 @@
     "Programming Languages",
     "Linters",
     "Formatters",
-    "Snippets"
+    "Snippets",
+    "Themes"
   ],
   "keywords": [
     "smoke",
@@ -64,6 +65,18 @@
           "light": "./smoke.png",
           "dark": "./smoke.png"
         }
+      }
+    ],
+    "themes": [
+      {
+        "label": "Smoke Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/smoke-dark.json"
+      },
+      {
+        "label": "Smoke Light",
+        "uiTheme": "vs",
+        "path": "./themes/smoke-light.json"
       }
     ],
     "grammars": [
