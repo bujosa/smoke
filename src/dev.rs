@@ -20,10 +20,11 @@ use crate::analyze_file;
 use crate::ast::{Item, Program};
 use crate::checker::{effect_realm, EffectRealm};
 use crate::codegen::{build_program_with_files, BuildTarget};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{print_diagnostics, Diagnostic};
 use crate::json::Json;
 use crate::lsp::path_to_uri;
 use crate::span::FileMap;
+use crate::style::Style;
 
 pub fn parse_dotenv(content: &str) -> Vec<(String, String)> {
     let mut vars = Vec::new();
@@ -462,9 +463,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         }
     };
     if initial.has_errors() {
-        for d in &initial.diagnostics {
-            eprint!("{}", d.render_human_with_map(&initial.files));
-        }
+        print_diagnostics(&initial.files, &initial.diagnostics);
         return 1;
     }
 
@@ -510,20 +509,30 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     } else {
         "server only"
     };
-    println!(
-        "[{bin}] Ready '{}' ({} file(s), {mode_label}) in {}ms",
-        file_path,
-        initial.files.entries.len() + initial.program.stylesheets.len(),
-        start.elapsed().as_millis()
-    );
+    let files = initial.files.entries.len() + initial.program.stylesheets.len();
+    let ms = start.elapsed().as_millis();
     let preview = if has_web {
         String::new()
     } else {
         format!("{}docs", brand.routes())
     };
-    println!(
-        "[{bin}] Watching for changes — live dev server ({runtime}) at http://localhost:{port}{preview}"
-    );
+    let url = format!("http://localhost:{port}{preview}");
+    let style = Style::stdout();
+    if style.is_plain() || brand != crate::brand::Brand::Smoke {
+        println!("[{bin}] Ready '{file_path}' ({files} file(s), {mode_label}) in {ms}ms");
+        println!("[{bin}] Watching for changes — live dev server ({runtime}) at {url}");
+    } else {
+        let title = format!("{} {}", brand.title(), env!("CARGO_PKG_VERSION"));
+        let lines = [
+            style.strong(&title),
+            style.ember(&url),
+            style.faint(&format!(
+                "{file_path}, {files} file(s), {mode_label}, {runtime}, {ms}ms"
+            )),
+            style.faint("Watching for changes. Stop with Ctrl+C."),
+        ];
+        println!("{}", style.mark(&lines));
+    }
 
     if !preview.is_empty() {
         if let Some(path) = single_get(&initial.program) {
@@ -590,9 +599,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
 
                 if res.has_errors() {
                     eprintln!("\n[{bin}] Compile error(s) detected:");
-                    for d in &res.diagnostics {
-                        eprint!("{}", d.render_human_with_map(&res.files));
-                    }
+                    print_diagnostics(&res.files, &res.diagnostics);
                     let _ = write_hmr_state_with_kind(
                         &out_dir,
                         build_id,

@@ -237,6 +237,111 @@ fn failed_and_empty_test_reports_are_readable_and_json_is_preserved() {
 }
 
 #[test]
+fn a_failed_test_says_where_it_is() {
+    let w = Workspace::new();
+    let dir = &w.0;
+    fs::write(
+        dir.join("cart.ae"),
+        "fn before(n: Int) -> Int {\n  assert n > 0\n  n - 1\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.ae"),
+        r#"import "./cart.ae"
+
+test "in the test" {
+  let n = before(2)
+  assert n == 2
+}
+
+test "in another file" {
+  let n = before(0)
+}
+
+test "outside an assertion" {
+  let none: Option<Int> = None
+  let n = none.unwrap()
+}
+"#,
+    )
+    .unwrap();
+    let raw = run(dir, &["test", "--json"]);
+    let report = parse_json(&String::from_utf8(raw.stdout).unwrap()).unwrap();
+    let places: Vec<_> = report
+        .get("results")
+        .unwrap()
+        .as_arr()
+        .unwrap()
+        .iter()
+        .map(|test| {
+            let file = test.get("file").unwrap().as_str().unwrap();
+            (
+                Path::new(file).file_name().unwrap().to_str().unwrap(),
+                test.get("line").unwrap().as_i64().unwrap(),
+                test.get("column").unwrap().as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [("app.ae", 5, 3), ("cart.ae", 2, 3), ("app.ae", 12, 1)]
+    );
+
+    let text = String::from_utf8(run(dir, &["test"]).stdout).unwrap();
+    assert!(text.contains("app.ae:5:3\n"), "{text}");
+    assert!(
+        text.ends_with("\nBlack smoke. 0 passed, 3 failed\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn verify_explains_failures_to_people() {
+    let w = Workspace::new();
+    let dir = &w.0;
+    let app = dir.join("app.ae");
+    let explain = |source: &str| {
+        fs::write(&app, source).unwrap();
+        let output = run(dir, &["verify"]);
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let failed = explain(r#"test "sum" { assert 1 + 1 == 3 }"#);
+    assert!(
+        failed.contains("FAIL  sum") && !failed.contains('{'),
+        "{failed}"
+    );
+    let wrong = explain(r#"fn main() { let n: Int = "one" }"#);
+    assert!(
+        wrong.starts_with("error[") && wrong.contains("^^^"),
+        "{wrong}"
+    );
+}
+
+#[test]
+fn color_is_only_for_terminals_unless_asked() {
+    let w = Workspace::new();
+    let dir = &w.0;
+    fs::write(dir.join("app.ae"), r#"test "sum" { assert 1 + 1 == 3 }"#).unwrap();
+    let out = |force: bool, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aether"));
+        command
+            .args(args)
+            .current_dir(dir)
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("FORCE_COLOR");
+        if force {
+            command.env("FORCE_COLOR", "1");
+        }
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    };
+    assert!(!out(false, &["test"]).contains('\x1b'));
+    assert!(out(true, &["test"]).contains("\x1b[1;38;5;202mFAIL"));
+    assert!(!out(true, &["test", "--json"]).contains('\x1b'));
+}
+
+#[test]
 fn doctor_and_version_use_the_manifest_version() {
     let w = Workspace::new();
     assert_eq!(

@@ -1011,7 +1011,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
     const backup = tableExists("aether_records_v04") ? `aether_records_v04_${Date.now()}` : "aether_records_v04";
     conn.exec("DROP INDEX IF EXISTS idx_aether_table_seq");
     conn.exec(`ALTER TABLE aether_records RENAME TO ${q(backup)}`);
-    console.log(`[aether] Migrated ${moved} legacy record(s) into per-model tables (backup kept in '${backup}')`);
+    console.log(`[smoke] Migrated ${moved} legacy record(s) into per-model tables (backup kept in '${backup}')`);
   }
   // Schema evolution at boot: create tables, ADD COLUMN + backfill for new fields.
   function migrate(nextSchema) {
@@ -1044,7 +1044,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
       for (const [t, info] of existingTables) {
         const existing = new Map(info.map((c) => [String(c.name), String(c.type || "").toUpperCase()]));
         if (!existing.has("id") || !existing.has("_seq")) {
-          throw new Error(`table '${t.sqlName}' already exists but was not created by Aether`);
+          throw new Error(`table '${t.sqlName}' already exists but was not created by Smoke`);
         }
         const changed = t.cols.find((f) => existing.has(f.name) && existing.get(f.name) !== SQL_TYPE[f.kind]);
         const added = t.cols.filter((f) => !existing.has(f.name));
@@ -1080,7 +1080,7 @@ function createSqliteDb(SqliteCtor, dbPath) {
       conn.exec("COMMIT");
     } catch (e) {
       try { conn.exec("ROLLBACK"); } catch (_) {}
-      throw new Error("Aether schema migration failed: " + (e && e.message ? e.message : e));
+      throw new Error("Smoke schema migration failed: " + (e && e.message ? e.message : e));
     }
     stmtCache.clear();
     seq = 0;
@@ -2678,7 +2678,7 @@ fn emit_server_with(program: &Program, ctx: EmitCtx, driver: ServerDbDriver, mar
             r#"try {
   await db.__init(__aetherSchema);
 } catch (e) {
-  console.error("[aether] " + (e && e.message ? e.message : e));
+  console.error("[smoke] " + (e && e.message ? e.message : e));
   process.exit(1);
 }
 
@@ -2764,7 +2764,7 @@ if (process.env.AETHER_DEV_HOOK) {
     const mod = await import(process.env.AETHER_DEV_HOOK);
     __aeDevHook = mod && (mod.default || mod);
   } catch (e) {
-    console.error("[aether] Failed to load AETHER_DEV_HOOK:", e);
+    console.error("[smoke] Failed to load AETHER_DEV_HOOK:", e);
   }
 }
 
@@ -2988,7 +2988,7 @@ async function __ae_ssrPage(doc, pathname) {
   } catch (e) {
     if (!__aeSsr.warned) {
       __aeSsr.warned = true;
-      console.error("[aether] Server rendering is off, pages fall back to the static shell:", e && e.message ? e.message : e);
+      console.error("[smoke] Server rendering is off, pages fall back to the static shell:", e && e.message ? e.message : e);
     }
     return null;
   }
@@ -3301,7 +3301,7 @@ const __aeCloudSync = (() => {
           }
         } catch (e) {
           errors += 1;
-          console.error("[aether] cloud DB hydrate warning:", e && e.message ? e.message : e);
+          console.error("[smoke] cloud DB hydrate warning:", e && e.message ? e.message : e);
         } finally {
           hydrating = false;
           readyPromise = null;
@@ -3329,7 +3329,7 @@ const __aeCloudSync = (() => {
           pushed += 1;
         } catch (e) {
           errors += 1;
-          console.error("[aether] cloud DB sync error:", e && e.message ? e.message : e);
+          console.error("[smoke] cloud DB sync error:", e && e.message ? e.message : e);
         }
       });
     },
@@ -3815,7 +3815,7 @@ const __aeHandleHttp = async (req, res) => {
       else {
         const failure = __ae_dataFailure(e);
         if (failure) { errStatus = failure.status; errMsg = failure.message; }
-        else console.error("[aether] RPC error:", e);
+        else console.error("[smoke] RPC error:", e);
       }
       if (__aeHasHooks) {
         const errCtx = __ae_reqCtx(req, pathname);
@@ -3972,7 +3972,7 @@ const __aeHandleHttp = async (req, res) => {
           await sendRestErr(failure.status, failure.message);
           return;
         }
-        console.error("[aether] HTTP route error:", e);
+        console.error("[smoke] HTTP route error:", e);
         await sendRestErr(500, "Internal server error");
       }
       return;
@@ -4241,7 +4241,7 @@ if (__useBunNative) {
     if (e && (e.statusCode === 401 || e.statusCode === 403)) return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, e.statusCode, { error: e.message || "Unauthorized" }, null);
     const failure = __ae_dataFailure(e);
     if (failure) return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, failure.status, { error: failure.message }, null);
-    console.error("[aether] HTTP route error:", e);
+    console.error("[smoke] HTTP route error:", e);
     return __aeBunJson(webReq, pathname, method, reqHrStart, reqId, 500, { error: "Internal server error" }, null);
   };
   const __aeBunInvoke = (webReq, rawUrl, pathname, method, reqHrStart, reqId, r, params, reqUser, reqCtx, cacheKey, extraHdrs, rawBody, parsedJson) => {
@@ -4534,7 +4534,7 @@ if (__useBunNative) {
     if (e && (e.statusCode === 401 || e.statusCode === 403)) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, e.statusCode, JSON.stringify({ error: e.message || "Unauthorized" }), null); return; }
     const failure = __ae_dataFailure(e);
     if (failure) { __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, failure.status, JSON.stringify({ error: failure.message }), null); return; }
-    console.error("[aether] HTTP route error:", e);
+    console.error("[smoke] HTTP route error:", e);
     __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, 500, '{"error":"Internal server error"}', null);
   };
 
@@ -4651,7 +4651,7 @@ if (process.env.AETHER_DISABLE_JOBS !== "1" && __aetherJobs.length > 0) {
         const svc = __aetherServices[job.service];
         await __aeAuthStore.run({ user: null }, () => svc[job.fnName]());
       } catch (e) {
-        console.error(`[aether] job '${job.name}' error:`, e);
+        console.error(`[smoke] job '${job.name}' error:`, e);
       } finally {
         running = false;
       }
@@ -4695,7 +4695,7 @@ Promise.resolve(__aeCloudSync.hydrate()).finally(() => {
   server.listen(PORT, __aeHost, () => {
     const addr = server.address();
     const boundPort = addr && typeof addr === "object" ? addr.port : PORT;
-    console.log(`[aether] Full-stack server running at http://localhost:${boundPort} (db=${db.driver}, sync=${__aeCloudSync.mode})`);
+    console.log(`[smoke] Full-stack server running at http://localhost:${boundPort} (db=${db.driver}, sync=${__aeCloudSync.mode})`);
   });
 });
 "#,

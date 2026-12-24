@@ -13,7 +13,7 @@ fn brand() -> Brand {
 
 use cli::Args;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -21,7 +21,7 @@ use aether::bench::{format_bench_human, format_bench_json, run_benchmark};
 use aether::context::{build_context_json, build_context_markdown_for};
 use aether::deploy::{format_deploy_json, generate_deploy_bundle_with_options};
 use aether::dev::run_dev;
-use aether::diagnostic::diagnostics_to_json_with_map;
+use aether::diagnostic::{diagnostics_to_json_with_map, print_diagnostics};
 use aether::fixer::apply_fixes_file;
 use aether::fmt::format_file;
 use aether::json::Json;
@@ -37,6 +37,7 @@ use aether::package::{
 use aether::scaffold::{plan_project_for, templates_json, ProjectTemplate};
 use aether::sdk::{emit_sdk, SdkLang};
 use aether::spec::AETHER_AGENT_SPEC;
+use aether::style::Style;
 use aether::{
     analyze_file,
     codegen::{build_program_with_options, test_runner, BuildOptions},
@@ -145,13 +146,13 @@ fn cmd_check(args: &Args) -> i32 {
         );
     } else if res.diagnostics.is_empty() {
         println!(
-            "OK: '{}' passed type, effect, and boundary checks in {}ms.",
-            file_path, elapsed_ms
+            "{} '{}' passed type, effect, and boundary checks in {}ms.",
+            Style::stdout().strong("OK:"),
+            file_path,
+            elapsed_ms
         );
     } else {
-        for d in &res.diagnostics {
-            eprint!("{}", d.render_human_with_map(&res.files));
-        }
+        print_diagnostics(&res.files, &res.diagnostics);
     }
 
     if res.has_errors() {
@@ -207,9 +208,7 @@ fn cmd_fix(args: &Args) -> i32 {
         // Show what is left, so that no second command is needed to read it.
         if report.remaining_errors > 0 {
             if let Ok(left) = aether::analyze_file(file_path) {
-                for d in &left.diagnostics {
-                    eprint!("{}", d.render_human_with_map(&left.files));
-                }
+                print_diagnostics(&left.files, &left.diagnostics);
             }
         }
     }
@@ -297,7 +296,12 @@ fn cmd_workflow(args: &Args) -> i32 {
                     .and_then(|v| v.as_u32())
                     .unwrap_or(0);
                 let label = if n == 1 { "test" } else { "tests" };
-                println!("Checks passed. {n} {label} passed.");
+                let mood = if n > 0 {
+                    Style::stdout().smoke(true) + " "
+                } else {
+                    String::new()
+                };
+                println!("{mood}Checks passed. {n} {label} passed.");
                 for artifact in value
                     .get("artifacts")
                     .and_then(|v| v.as_arr())
@@ -322,12 +326,30 @@ fn cmd_workflow(args: &Args) -> i32 {
                     Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::s(e))]).to_compact()
                 );
             } else {
-                eprintln!("{e}");
+                explain_failure(args, &e);
             }
             return 1;
         }
     }
     0
+}
+
+/// `verify` answers with the report an agent would read. A person gets the
+/// same text as from `check` or `test`.
+fn explain_failure(args: &Args, report: &str) {
+    if let Some(results) = cli::human_results(report, Style::stderr()) {
+        eprintln!("{results}");
+        return;
+    }
+    let is_report = aether::json_parse::parse_json(report)
+        .is_ok_and(|report| report.get("diagnostics").is_some());
+    if is_report {
+        let checked = aether::analyze_file_with_mode(Path::new(&args.input), args.has("--strict"));
+        if let Ok(res) = checked {
+            return print_diagnostics(&res.files, &res.diagnostics);
+        }
+    }
+    eprintln!("{report}");
 }
 
 fn cmd_build(args: &Args) -> i32 {
@@ -347,9 +369,7 @@ fn cmd_build(args: &Args) -> i32 {
                 diagnostics_to_json_with_map(&res.files, &res.diagnostics)
             );
         } else {
-            for d in &res.diagnostics {
-                eprint!("{}", d.render_human_with_map(&res.files));
-            }
+            print_diagnostics(&res.files, &res.diagnostics);
         }
         return 1;
     }
@@ -400,9 +420,11 @@ fn cmd_build(args: &Args) -> i32 {
                     .to_pretty()
                 );
             } else {
-                println!("Built '{}' in {}ms:", file_path, ms);
+                let style = Style::stdout();
+                println!("{} '{}' in {}ms:", style.strong("Built"), file_path, ms);
                 for a in &artifacts {
-                    println!("  [{}] {}", a.target, a.path.display());
+                    let target = style.faint(&format!("[{}]", a.target));
+                    println!("  {target} {}", a.path.display());
                 }
             }
             0
@@ -449,19 +471,17 @@ fn run_test_once(
                 diagnostics_to_json_with_map(&res.files, &res.diagnostics)
             );
         } else {
-            for d in &res.diagnostics {
-                eprint!("{}", d.render_human_with_map(&res.files));
-            }
+            print_diagnostics(&res.files, &res.diagnostics);
         }
         return (1, tracked);
     }
 
-    let code = match test_runner::run_for_target(&res.program, Some(target), filter) {
+    let code = match test_runner::run_for_target(&res.program, &res.files, Some(target), filter) {
         Ok((ok, output)) => {
             let summary = if json_mode {
                 None
             } else {
-                cli::human_results(output.trim())
+                cli::human_results(output.trim(), Style::stdout())
             };
             println!("{}", summary.as_deref().unwrap_or(output.trim()));
             if ok {
@@ -664,9 +684,7 @@ fn cmd_repl() -> i32 {
             let source = repl_assemble(&next_decls, &stmts, None);
             let res = aether::analyze("<repl>", &source);
             if res.has_errors() {
-                for d in &res.diagnostics {
-                    eprint!("{}", d.render_human_with_map(&res.files));
-                }
+                print_diagnostics(&res.files, &res.diagnostics);
             } else {
                 decls = next_decls;
             }
@@ -679,9 +697,7 @@ fn cmd_repl() -> i32 {
             let source = repl_assemble(&decls, &next_stmts, None);
             let res = aether::analyze("<repl>", &source);
             if res.has_errors() {
-                for d in &res.diagnostics {
-                    eprint!("{}", d.render_human_with_map(&res.files));
-                }
+                print_diagnostics(&res.files, &res.diagnostics);
             } else {
                 stmts = next_stmts;
             }
@@ -712,9 +728,7 @@ fn cmd_repl() -> i32 {
         }
         let _ = source;
         if res.has_errors() {
-            for d in &res.diagnostics {
-                eprint!("{}", d.render_human_with_map(&res.files));
-            }
+            print_diagnostics(&res.files, &res.diagnostics);
             continue;
         }
         if aether::codegen::console::entry(&res.program).is_some() {
@@ -735,9 +749,7 @@ fn cmd_run(args: &Args) -> i32 {
         }
     };
     if checked.has_errors() {
-        for d in &checked.diagnostics {
-            eprint!("{}", d.render_human_with_map(&checked.files));
-        }
+        print_diagnostics(&checked.files, &checked.diagnostics);
         return 1;
     }
     let p = &checked.program;

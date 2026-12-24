@@ -48,4 +48,9 @@ The letters of the wordmark start from Unbounded, which has the [SIL Open Font L
 
 - The language is **Smoke**, the framework is **Smokestack**, libraries are called `smoke-*`.
 - "See it before it burns." is the line under the name.
-- The joke stays on the name and on the first line of an output. Commands are plain words (`check`, `test`, `build`) and errors are always serious.
+- Tests end in white smoke or in black smoke.
+- The joke stays there. Commands are plain words (`check`, `test`, `build`) and errors are always serious.
+
+## In the terminal and the editor
+
+Grey for everything, orange for what is wrong. A warning is not orange. The [editor themes](../editors/vscode/themes) follow the same rule, so a mistake is the only color on the screen.

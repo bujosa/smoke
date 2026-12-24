@@ -32,6 +32,7 @@ pub mod sdk;
 pub mod smokestack;
 pub mod span;
 pub mod spec;
+pub mod style;
 pub mod svg_path;
 pub mod symbols;
 mod tasks;

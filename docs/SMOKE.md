@@ -492,7 +492,7 @@ Todas las comprobaciones están siempre activas. Por ejemplo, `fn paginas() -> I
 
 En MCP, usa `smoke_check`, `smoke_test`, `smoke_build` y `smoke_verify`. Con un proyecto existente, llama a `smoke_verify` con `{"dir":"notas","minify":true}`.
 
-En una prueba puedes usar `print(...)` o llamar a un servicio que use `log.info(...)`. El comando `smoke test --json` y la herramienta `smoke_test` conservan la salida en el campo opcional `logs` de cada caso. Una verificación correcta devuelve `tests_passed` y `artifacts`. Si falla una prueba, `verify` se detiene antes de compilar. Para diagnosticarlo, revisa `results` y el código de salida.
+En una prueba puedes usar `print(...)` o llamar a un servicio que use `log.info(...)`. El comando `smoke test --json` y la herramienta `smoke_test` conservan la salida en el campo opcional `logs` de cada caso. Una verificación correcta devuelve `tests_passed` y `artifacts`. Si falla una prueba, `verify` se detiene antes de compilar. Para diagnosticarlo, revisa `results` y el código de salida: cada caso con `ok: false` indica en `file`, `line` y `column` dónde está el fallo.
 
 ## Cambia la pantalla de notas
 

@@ -13,6 +13,14 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - New projects ignore their data directory in Git. The `.gitignore` of earlier starters only named `.aether-data`, so check that `.onza-data` is not in your repository.
 - C11 binaries store uploads next to the database when the data directory has an earlier name.
 
+### In the terminal and the editor
+- `smoke test` ends in white smoke when everything passed and in black smoke when something failed. **A failed test says its file, line and column**, also when the assertion is in a function of another file. `smoke test --json` and the `smoke_test` tool add `file`, `line` and `column` to each failure.
+- Errors have color in a terminal: greys, and orange for what is wrong. Pipes and files get plain text. `NO_COLOR` turns it off and `FORCE_COLOR` turns it on.
+- `smoke verify` explains errors and failed tests in words. It printed the JSON report before, also without `--json`.
+- VS Code: `Smoke Dark` and `Smoke Light`, two themes where the code is grey and a mistake is the only color on the screen.
+- VS Code: **Run Tests** and **Verify Project** list failed tests with a link to the line. They showed raw JSON when a test failed. Field names such as `client` are no longer colored as keywords.
+- Server logs start with `[smoke]` instead of `[aether]`. Update filters that look for the earlier label.
+
 ### Smokestack, the application framework
 - An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/smokestack.md](docs/smokestack.md).
 - `smoke new smokestack <name>` starts a project and `smoke eject [--write]` hands over the source Smokestack writes.

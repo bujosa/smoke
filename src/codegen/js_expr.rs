@@ -211,9 +211,9 @@ const time = {
   iso() { return new Date().toISOString(); },
 };
 const log = {
-  info: (...a) => console.log("[aether]", ...a),
-  warn: (...a) => console.warn("[aether]", ...a),
-  error: (...a) => console.error("[aether]", ...a),
+  info: (...a) => console.log("[smoke]", ...a),
+  warn: (...a) => console.warn("[smoke]", ...a),
+  error: (...a) => console.error("[smoke]", ...a),
 };
 
 // ---- Typed decoders (RPC arguments, json.decode, extern return values) ----
@@ -1421,7 +1421,7 @@ const CORE_HELPER_DEFS: &[(&str, &[&str], &str)] = &[
     (
         "log",
         &[],
-        "const log = {\n  info: (...a) => console.log(\"[aether]\", ...a),\n  warn: (...a) => console.warn(\"[aether]\", ...a),\n  error: (...a) => console.error(\"[aether]\", ...a),\n};\n",
+        "const log = {\n  info: (...a) => console.log(\"[smoke]\", ...a),\n  warn: (...a) => console.warn(\"[smoke]\", ...a),\n  error: (...a) => console.error(\"[smoke]\", ...a),\n};\n",
     ),
     (
         "__ae_kind",
@@ -1653,6 +1653,8 @@ pub struct EmitCtx {
     pub extern_fns: HashSet<String>,
     /// Test harness mode: import extern modules by absolute `file://` URL.
     pub extern_file_urls: bool,
+    /// Sources of a test run, so that a failed assertion says where it is.
+    pub places: Option<std::sync::Arc<crate::span::FileMap>>,
     pub state_prefix: String,
     pub schedule_fn: String,
     pub state_setter_mode: StateMode,
@@ -1677,6 +1679,13 @@ pub enum StateMode {
 }
 
 impl EmitCtx {
+    /// File (as a string literal), line and column of a span, in a test run.
+    pub fn place(&self, span: crate::span::Span) -> Option<(String, usize, usize)> {
+        let (file, local) = self.places.as_ref()?.resolve(span);
+        let at = file.line_col(local.start);
+        Some((escape_str(&file.name), at.line, at.col))
+    }
+
     pub fn for_async_db(program: &Program) -> Self {
         let mut ctx = Self::from_program(program);
         ctx.postgres = true;
@@ -3085,12 +3094,12 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             cond,
             message,
             text,
-            ..
+            span,
         } => {
             let c = emit_expr(cond, ctx);
             let shown = if text.is_empty() { &c } else { text };
             let label = escape_str(&format!("Assertion failed: {}", shown));
-            match (message, &cond.kind) {
+            let check = match (message, &cond.kind) {
                 (Some(m), _) => format!(
                     "{}if (!({})) throw new __ae$Panic({});\n",
                     indent,
@@ -3114,6 +3123,12 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
                     label
                 ),
                 (None, _) => format!("{}if (!({})) throw new __ae$Panic({});\n", indent, c, label),
+            };
+            match ctx.place(*span) {
+                Some((file, line, column)) => format!(
+                    "{indent}try {{\n{check}{indent}}} catch (e) {{ throw __ae_at(e, {file}, {line}, {column}); }}\n"
+                ),
+                None => check,
             }
         }
         Stmt::For {
