@@ -310,16 +310,16 @@ fn definitions(program: &Program, known: &HashSet<String>, prefix: &str) -> Vec<
                     ("properties", Json::Obj(props)),
                 ];
                 if let Some(db) = &m.db {
-                    fields.push(("x-onza-db", Json::s(db)));
+                    fields.push(("x-smoke-db", Json::s(db)));
                 }
                 if let Some(tbl) = &m.table {
-                    fields.push(("x-onza-table", Json::s(tbl)));
+                    fields.push(("x-smoke-table", Json::s(tbl)));
                 }
                 if m.timestamps {
-                    fields.push(("x-onza-timestamps", Json::Bool(true)));
+                    fields.push(("x-smoke-timestamps", Json::Bool(true)));
                 }
                 if m.soft_delete {
-                    fields.push(("x-onza-soft-delete", Json::Bool(true)));
+                    fields.push(("x-smoke-soft-delete", Json::Bool(true)));
                 }
                 if !required.is_empty() {
                     fields.push(("required", Json::Arr(required)));

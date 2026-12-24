@@ -263,7 +263,7 @@ fn endpoint_starter_matches_the_first_lesson_and_has_a_single_server_target() {
     let dir = root.0.join("saludo");
     assert_eq!(
         fs::read_to_string(dir.join("app.oki")).unwrap(),
-        include_str!("../examples/hello.oz")
+        include_str!("../examples/hello.smoke")
     );
     let readme = fs::read_to_string(dir.join("README.md")).unwrap();
     assert!(readme.contains("curl -i http://localhost:3000/hello") && readme.contains("200 OK"));
@@ -343,6 +343,9 @@ fn verification_stops_before_building_on_failed_tests() {
     assert!(!root.0.join("dist").exists());
 }
 
+fn smoke(dir: &Path, args: &[&str]) -> String {
+    run_with(env!("CARGO_BIN_EXE_smoke"), dir, args)
+}
 fn orkalio(dir: &Path, args: &[&str]) -> String {
     run_with(env!("CARGO_BIN_EXE_orkalio"), dir, args)
 }
@@ -438,7 +441,7 @@ test "uses matching source" {{ assert clamp(pick(), low(), high()) == {value} }}
 }
 
 #[test]
-fn orkalio_markdown_examples_check_and_run() {
+fn markdown_examples_check_and_run() {
     let workspace = Workspace::new();
     let dir = &workspace.0;
     for doc in [
@@ -446,14 +449,18 @@ fn orkalio_markdown_examples_check_and_run() {
         include_str!("../docs/LANGUAGE_SPEC.md"),
     ] {
         let mut examples = 0;
-        for (fence, ext) in [("```onza\n", "oz"), ("```oz\n", "oz"), ("```oki\n", "oki")] {
+        for (fence, ext) in [
+            ("```smoke\n", "smoke"),
+            ("```oz\n", "oz"),
+            ("```oki\n", "oki"),
+        ] {
             for block in doc.split(fence).skip(1) {
                 let (code, _) = block.split_once("\n```").expect("unclosed code example");
                 let demo = format!("demo.{ext}");
                 fs::write(dir.join(&demo), code).unwrap();
-                orkalio(dir, &["check", &demo]);
+                smoke(dir, &["check", &demo]);
                 if code.lines().any(|line| line.starts_with("test ")) {
-                    orkalio(dir, &["test", &demo]);
+                    smoke(dir, &["test", &demo]);
                 }
                 examples += 1;
             }
@@ -463,41 +470,41 @@ fn orkalio_markdown_examples_check_and_run() {
 
     // Each snippet belongs to its own walkthrough and insertion point.
     let snippet = |heading: &str| {
-        include_str!("../docs/ONZA.md")
+        include_str!("../docs/SMOKE.md")
             .split_once(heading)
             .unwrap()
             .1
             .split("\n## ")
             .next()
             .unwrap()
-            .split_once("```oki\n")
+            .split_once("```smoke\n")
             .unwrap()
             .1
             .split_once("\n```")
             .unwrap()
             .0
     };
-    fs::write(dir.join("theme.oki"), snippet("## Temas compartidos")).unwrap();
-    orkalio(dir, &["check", "theme.oki", "--strict"]);
+    fs::write(dir.join("theme.smoke"), snippet("## Temas compartidos")).unwrap();
+    smoke(dir, &["check", "theme.smoke", "--strict"]);
 
     let motion = snippet("## Anima una escena");
     fs::write(
-        dir.join("scene.oki"),
+        dir.join("scene.smoke"),
         format!("view Demo() uses [ui] {{ render {{ {motion} }} }}"),
     )
     .unwrap();
-    orkalio(dir, &["check", "scene.oki", "--strict"]);
+    smoke(dir, &["check", "scene.smoke", "--strict"]);
 
     let example = snippet("## Comparte una función entre proyectos");
-    orkalio(dir, &["new", "package", "utils", "--es"]);
-    orkalio(dir, &["new", "web", "portada", "--es"]);
+    smoke(dir, &["new", "package", "utils", "--es"]);
+    smoke(dir, &["new", "web", "portada", "--es"]);
     let site = dir.join("portada");
-    orkalio(&site, &["add", "utils", "--path", "../utils"]);
-    orkalio(&site, &["pkg", "audit"]);
-    let entry = site.join("app.oki");
+    smoke(&site, &["add", "utils", "--path", "../utils"]);
+    smoke(&site, &["pkg", "audit"]);
+    let entry = site.join("app.smoke");
     let code = fs::read_to_string(&entry).unwrap();
     fs::write(entry, format!("import \"utils\"\n{code}\n{example}\n")).unwrap();
-    orkalio(&site, &["verify"]);
+    smoke(&site, &["verify"]);
 }
 
 #[test]
@@ -623,7 +630,7 @@ fn spanish_examples_match_the_starter_sources_on_disk() {
         let guide = fs::read_to_string(parent.join("demo/README.md")).unwrap();
         assert!(guide.contains("SDK 52") && guide.contains("npm run typecheck"));
         if template == "fullstack" {
-            assert!(guide.contains("EXPO_PUBLIC_ORKALIO_API_URL"));
+            assert!(guide.contains("EXPO_PUBLIC_SMOKE_API_URL"));
             assert!(guide.contains("10.0.2.2:3000"));
             assert!(guide.contains("src/views.oki"));
             assert!(spanish.contains("Escribe un título") && spanish.contains("Actualizar lista"));
@@ -789,13 +796,13 @@ view Ui() uses [ui, net] {
 fn console_entry_runs_once_and_builds_a_standalone_module() {
     let root = Workspace::new();
     let dir = &root.0;
-    fs::write(dir.join("hola.oki"), include_str!("../examples/hola.oz")).unwrap();
+    fs::write(dir.join("hola.oki"), include_str!("../examples/hola.smoke")).unwrap();
     assert_eq!(
         orkalio(dir, &["run", "hola.oki", "--strict"]),
         "Hello, world!\n"
     );
     assert!(!dir.join("dist").exists());
-    assert!(!dir.join(".onza-data").exists() && !dir.join(".aether-data").exists());
+    assert!(!dir.join(".smoke-data").exists() && !dir.join(".aether-data").exists());
     orkalio(dir, &["build", "hola.oki", "--minify"]);
     assert!(!dir.join("dist/server").exists());
     let runtime = std::env::var("AETHER_TEST_RUNTIME").unwrap_or_else(|_| "node".to_owned());
@@ -813,7 +820,7 @@ fn inferred_generics_are_local_to_each_call() {
     let dir = &root.0;
     fs::write(
         dir.join("app.oki"),
-        include_str!("../examples/genericos.oz"),
+        include_str!("../examples/genericos.smoke"),
     )
     .unwrap();
     assert_eq!(orkalio(dir, &["run", "--strict"]), "Luna\n42\n");
@@ -964,9 +971,12 @@ fn generic_models_and_ordered_task_groups() {
     let root = Workspace::new();
     let dir = &root.0;
     for (src, expected) in [
-        (include_str!("../examples/cajas.oz"), "Hello, world!\n42\n"),
         (
-            include_str!("../examples/paralelo.oz"),
+            include_str!("../examples/cajas.smoke"),
+            "Hello, world!\n42\n",
+        ),
+        (
+            include_str!("../examples/paralelo.smoke"),
             "primero, segundo\n",
         ),
     ] {

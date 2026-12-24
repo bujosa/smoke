@@ -122,19 +122,19 @@ pub(super) fn build(
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let name = if name.is_empty() { "Onza" } else { &name };
+    let name = if name.is_empty() { "Smoke" } else { &name };
     let mut flags = Vec::new();
     let mut plist = String::new();
     if declares("desktop.menubar") {
-        flags.push("-D ONZA_MENUBAR");
+        flags.push("-D SMOKE_MENUBAR");
         plist.push_str("<key>LSUIElement</key><true/>\n");
     }
     if declares("clipboard.read") {
-        flags.push("-D ONZA_CLIPBOARD_READ");
+        flags.push("-D SMOKE_CLIPBOARD_READ");
         plist.push_str("<key>NSPasteboardUsageDescription</key><string>This app reads clipboard text when requested.</string>\n");
     }
     if declares("clipboard.write") {
-        flags.push("-D ONZA_CLIPBOARD_WRITE");
+        flags.push("-D SMOKE_CLIPBOARD_WRITE");
     }
     let mut entries = String::new();
     let mut copies = String::new();

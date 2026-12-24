@@ -130,7 +130,7 @@ fn every_path_literal_in_the_examples_is_valid() {
             } else if path
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e, "oz" | "oki" | "ae"))
+                .is_some_and(|e| matches!(e, "smoke" | "oki" | "ae"))
             {
                 found.push(path);
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency benchmark suite for Orkalio compile speed, bundle/binary sizes,
+// Zero-dependency benchmark suite for Smoke compile speed, bundle/binary sizes,
 // and live HTTP/1.1 keep-alive throughput across C11 native, Node.js, and Bun.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -12,7 +12,7 @@ import { compilerPath, root } from "./local-compiler.mjs";
 const bin = compilerPath();
 const wantJson = process.argv.includes("--json");
 const skipLive = process.argv.includes("--sizes-only");
-const durationMs = Number(process.env.ORKALIO_BENCH_MS || 1200);
+const durationMs = Number(process.env.SMOKE_BENCH_MS || 1200);
 
 function kb(bytes) {
   return `${(bytes / 1024).toFixed(1)} KB`;
@@ -111,7 +111,7 @@ function benchKeepAlive(port, reqPath, { connections = 16, pipeline = 8, ms = 12
 async function benchServer(label, cmd, args, reqPath, opts) {
   const port = await findFreePort();
   const proc = spawn(cmd, args, {
-    env: { ...process.env, PORT: String(port), ORKALIO_HOST: "127.0.0.1", AETHER_DB_MEMORY: "1" },
+    env: { ...process.env, PORT: String(port), SMOKE_HOST: "127.0.0.1", AETHER_DB_MEMORY: "1" },
     stdio: "ignore",
   });
   try {
@@ -124,14 +124,14 @@ async function benchServer(label, cmd, args, reqPath, opts) {
   }
 }
 
-const tmp = mkdtempSync(path.join(os.tmpdir(), "orkalio-bench-"));
+const tmp = mkdtempSync(path.join(os.tmpdir(), "smoke-bench-"));
 try {
   const projects = [
-    { name: "hello", file: "examples/hello.oz", route: "/hello" },
-    { name: "tareas", file: "examples/tareas.oz", route: "/_aether/health" },
+    { name: "hello", file: "examples/hello.smoke", route: "/hello" },
+    { name: "tareas", file: "examples/tareas.smoke", route: "/_aether/health" },
   ];
-  if (existsSync(path.join(root, "repos/onza-todo/todo.oz"))) {
-    projects.push({ name: "todo", file: "repos/onza-todo/todo.oz", route: "/_onza/health" });
+  if (existsSync(path.join(root, "repos/smoke-todo/todo.smoke"))) {
+    projects.push({ name: "todo", file: "repos/smoke-todo/todo.smoke", route: "/_smoke/health" });
   }
 
   const report = {
@@ -199,7 +199,7 @@ try {
   if (wantJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    console.log(`Orkalio Compiler: ${kb(report.compiler.bytes)} (${report.compiler.path})\n`);
+    console.log(`Smoke Compiler: ${kb(report.compiler.bytes)} (${report.compiler.path})\n`);
     console.log("| Project | app.js (raw / gz) | styles.css (raw / gz) | server.mjs | worker.mjs | C11 Binary | C11 main.c |");
     console.log("|---|---:|---:|---:|---:|---:|---:|");
     for (const [name, p] of Object.entries(report.projects)) {

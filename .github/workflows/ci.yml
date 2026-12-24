@@ -1,4 +1,4 @@
-name: Onza CI
+name: Smoke CI
 
 on:
   push:
@@ -49,13 +49,13 @@ jobs:
           node scripts/check-hello.mjs 250 8 bun
       - name: Check & test example Aether apps
         run: |
-          ./target/release/aether check examples/tasks.oz
-          ./target/release/aether test examples/tasks.oz
+          ./target/release/aether check examples/tasks.smoke
+          ./target/release/aether test examples/tasks.smoke
           ./target/release/aether check apps/todo.ae
           ./target/release/aether test apps/todo.ae
           ./target/release/aether check apps/shop.ae --json
           ./target/release/aether test apps/shop.ae
-          ./target/release/aether fmt examples/tasks.oz >/dev/null
+          ./target/release/aether fmt examples/tasks.smoke >/dev/null
           ./target/release/aether openapi apps/shop.ae | grep -q '"3.1.0"'
           ./target/release/aether migrate apps/shop.ae | grep -q 'ON DELETE CASCADE'
           ./target/release/aether context apps/shop.ae --json | grep -q '"ok": true'
@@ -73,14 +73,14 @@ jobs:
           ./target/release/aether build apps/shop.ae --target edge --out dist-shop-edge --minify
           node --check dist-shop-edge/edge/worker.mjs
           ! grep -q "node:" dist-shop-edge/edge/worker.mjs
-          bash scripts/pack-vsix.sh /tmp/onza-ci.vsix
+          bash scripts/pack-vsix.sh /tmp/smoke-ci.vsix
           node --check editors/vscode/binary.js
           node --check editors/vscode/extension.js
           node --check editors/vscode/commands.js
           node --test tests/editor_commands.cjs
-          ./target/release/onza help new --es
-          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/onza mcp | grep -q onza_generate
-          compiler="$PWD/target/release/onza"
+          ./target/release/smoke help new --es
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./target/release/smoke mcp | grep -q smoke_generate
+          compiler="$PWD/target/release/smoke"
           starters="$(mktemp -d)"
           "$compiler" build apps/ai-studio.ae --target mobile --strict --minify --out "$starters/studio"
           (
@@ -89,9 +89,9 @@ jobs:
             npm run typecheck
           )
           for tmpl in fullstack zarpa simple endpoint api web mobile edge worker minimal console routines package; do
-            "$compiler" new "$tmpl" "$starters/ci-onza-$tmpl"
+            "$compiler" new "$tmpl" "$starters/ci-smoke-$tmpl"
             (
-              cd "$starters/ci-onza-$tmpl"
+              cd "$starters/ci-smoke-$tmpl"
               "$compiler" check
               "$compiler" test
               if [ "$tmpl" = package ]; then

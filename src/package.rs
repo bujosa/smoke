@@ -444,7 +444,7 @@ pub fn resolve_package_import(
     let dep_dir = resolve_dep_dir(&manifest.dir, pkg_name, dep_spec);
     if !dep_dir.is_dir() {
         let cli = Brand::from_manifest(&manifest_path)
-            .unwrap_or(Brand::Orkalio)
+            .unwrap_or(Brand::Smoke)
             .binary();
         return Err(format!(
             "Package '{}' is not installed at '{}'. Run '{} install' first.",
@@ -1163,6 +1163,7 @@ fn walk_pkg_dir(root: &Path, cur: &Path, out: &mut Vec<String>) -> Result<(), St
                 | ".aether"
                 | ".aether-data"
                 | ".onza-data"
+                | ".smoke-data"
                 | "dist"
                 | "target"
                 | "node_modules"

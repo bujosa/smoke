@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-fn onza_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_onza")
+fn smoke_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_smoke")
 }
 
 fn serve_dir_http(root: PathBuf) -> u16 {
@@ -50,17 +50,17 @@ fn serve_dir_http(root: PathBuf) -> u16 {
 }
 
 fn run_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
-    let mut cmd = Command::new(onza_bin());
+    let mut cmd = Command::new(smoke_bin());
     cmd.current_dir(dir).args(args);
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    cmd.output().expect("run onza")
+    cmd.output().expect("run smoke")
 }
 
 #[test]
 fn http_registry_publish_search_info_install_and_tamper_rejection() {
-    let root = std::env::temp_dir().join(format!("onza_v180_reg_{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("smoke_v180_reg_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let pkg_dir = root.join("mathkit");
     let reg_dir = root.join("registry");
@@ -71,13 +71,13 @@ fn http_registry_publish_search_info_install_and_tamper_rejection() {
     std::fs::create_dir_all(&app_dir).unwrap();
 
     std::fs::write(
-        pkg_dir.join("onza.json"),
+        pkg_dir.join("smoke.json"),
         r#"{
   "name": "mathkit",
   "version": "1.0.0",
-  "description": "Pure integer math helpers for Onza",
+  "description": "Pure integer math helpers for Smoke",
   "kind": "package",
-  "entry": "src/lib.oz",
+  "entry": "src/lib.smoke",
   "license": "MIT",
   "permissions": []
 }
@@ -85,7 +85,7 @@ fn http_registry_publish_search_info_install_and_tamper_rejection() {
     )
     .unwrap();
     std::fs::write(
-        pkg_dir.join("src/lib.oz"),
+        pkg_dir.join("src/lib.smoke"),
         r#"
 fn square(n: Int) -> Int {
   n * n
@@ -160,12 +160,12 @@ fn square(n: Int) -> Int {
     assert!(String::from_utf8_lossy(&search_http.stdout).contains("mathkit@1.0.0"));
 
     std::fs::write(
-        app_dir.join("onza.json"),
-        r#"{ "name": "consumer", "version": "0.1.0", "entry": "app.oz" }"#,
+        app_dir.join("smoke.json"),
+        r#"{ "name": "consumer", "version": "0.1.0", "entry": "app.smoke" }"#,
     )
     .unwrap();
     std::fs::write(
-        app_dir.join("app.oz"),
+        app_dir.join("app.smoke"),
         r#"
 import "mathkit"
 
@@ -188,7 +188,7 @@ test "uses remote registry package" {
             "--dir",
             app_dir.to_str().unwrap(),
         ],
-        &[("ONZA_REGISTRY_CACHE", cache_dir.to_str().unwrap())],
+        &[("SMOKE_REGISTRY_CACHE", cache_dir.to_str().unwrap())],
     );
     assert!(
         add_http.status.success(),
@@ -218,8 +218,8 @@ test "uses remote registry package" {
     let tamper_app = root.join("consumer_tamper");
     std::fs::create_dir_all(&tamper_app).unwrap();
     std::fs::write(
-        tamper_app.join("onza.json"),
-        r#"{ "name": "consumer_tamper", "version": "0.1.0", "entry": "app.oz" }"#,
+        tamper_app.join("smoke.json"),
+        r#"{ "name": "consumer_tamper", "version": "0.1.0", "entry": "app.smoke" }"#,
     )
     .unwrap();
     std::fs::write(
@@ -239,7 +239,7 @@ test "uses remote registry package" {
             "--dir",
             tamper_app.to_str().unwrap(),
         ],
-        &[("ONZA_REGISTRY_CACHE", fresh_cache.to_str().unwrap())],
+        &[("SMOKE_REGISTRY_CACHE", fresh_cache.to_str().unwrap())],
     );
     assert!(!bad_add.status.success(), "tampered package must fail");
     assert!(

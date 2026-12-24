@@ -1,5 +1,5 @@
 // This runs on the model connection so that jobs participate in the caller's
-// transaction and savepoints. A colon cannot occur in an Orkalio model name.
+// transaction and savepoints. A colon cannot occur in a Smoke model name.
 function __ae_sqlite_queue(conn, prep, persistent) {
   conn.exec(`
     CREATE TABLE IF NOT EXISTS "onza:jobs" (

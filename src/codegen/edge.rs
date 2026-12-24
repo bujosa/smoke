@@ -509,8 +509,7 @@ export default {
   async fetch(request, cfEnv = {}, _ctx = null) {
     const __t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
-    else if (url.pathname.startsWith("/_onza/")) url.pathname = "/_aether/" + url.pathname.slice(7);
+    url.pathname = url.pathname.replace(/^\/_(smoke|onza|orkalio)\//, "/_aether/");
     const headers = {};
     request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
     const __reqId = (headers["x-request-id"] || "").trim()
@@ -655,10 +654,10 @@ export default {
           __aeEdgeMetrics.restCalls += 1;
           if (__ae_hooks) await __ae_hooks.after(url.pathname, hit.status);
           return done(typeof hit.body === "string"
-            ? __aeEdgeRawJson(hit.status, hit.body, { ...extraHdrs, "X-Onza-Cache": "HIT" })
-            : __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Onza-Cache": "HIT" }));
+            ? __aeEdgeRawJson(hit.status, hit.body, { ...extraHdrs, "X-Smoke-Cache": "HIT" })
+            : __aeEdgeJson(hit.status, hit.body, { ...extraHdrs, "X-Smoke-Cache": "HIT" }));
         }
-        extraHdrs["X-Onza-Cache"] = "MISS";
+        extraHdrs["X-Smoke-Cache"] = "MISS";
       }
       let rawBody = "";
       if (["POST", "PUT", "PATCH"].includes(request.method)) {
@@ -761,7 +760,7 @@ export default {
           "Cache-Control": "no-cache",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "strict-origin-when-cross-origin",
-          "X-Onza-Render": html == null ? "shell" : "server",
+          "X-Smoke-Render": html == null ? "shell" : "server",
         },
       }));
     }

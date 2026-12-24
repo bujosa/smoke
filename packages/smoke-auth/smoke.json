@@ -1,0 +1,9 @@
+{
+  "name": "smoke-auth",
+  "version": "1.0.0",
+  "description": "Role-based access control (RBAC) policy checks, role hierarchy, and safe principal helpers for Smoke",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": []
+}

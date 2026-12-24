@@ -12,7 +12,7 @@ const MAX_PACKAGES = 64;
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PART = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$/;
 const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
-const MANIFEST = /^(onza|orkalio|aether|toco|orca)\.json$/;
+const MANIFEST = /^(smoke|onza|orkalio|aether|toco|orca)\.json$/;
 
 function requireThat(ok, reason) {
   if (!ok) throw new Error(reason);
@@ -30,7 +30,7 @@ function checkPath(rel) {
     PART.test(p) && !DEVICE.test(p) && !p.endsWith(".")), "Ruta de paquete inválida");
   const base = parts.at(-1);
   requireThat(MANIFEST.test(base) || ["README.md","LICENSE"].includes(base) ||
-    /\.(oz|onza|oki|ae|toco|orca|mjs)$/.test(base), "Archivo fuera del formato de biblioteca");
+    /\.(smoke|oz|onza|oki|ae|toco|orca|mjs)$/.test(base), "Archivo fuera del formato de biblioteca");
 }
 function unpack(data, id) {
   const {name,version} = coordinate(id);
@@ -266,7 +266,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await traer(source,id,createPublicKey(pem),output);
       const {name,version} = coordinate(id);
       console.log("Firma verificada",id);
-      console.log("orkalio add",name,"--version",version,"--registry",JSON.stringify(output));
+      console.log("smoke add",name,"--version",version,"--registry",JSON.stringify(output));
     } else throw new Error("Usa firmar <registro> nombre@1.2.3 <privada.pem> <catalogo>, servir <catalogo> [puerto] o traer <URL> nombre@1.2.3 <publica.pem> <cache>");
   } catch (e) {
     console.error(e instanceof SyntaxError ? "Respuesta o manifiesto inválido" : e.message);

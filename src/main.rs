@@ -3,6 +3,7 @@ mod cli;
 use aether::brand::Brand;
 fn brand() -> Brand {
     match env!("CARGO_BIN_NAME") {
+        "smoke" => Brand::Smoke,
         "onza" => Brand::Onza,
         "orkalio" => Brand::Orkalio,
         "toco" => Brand::Toco,
@@ -42,21 +43,18 @@ use aether::{
 };
 
 fn main() {
-    // Settings written `ONZA_*` or `ORKALIO_*` also count under `AETHER_*` (and `ORKALIO_*`).
-    for (name, value) in env::vars() {
-        if let Some(rest) = name.strip_prefix("ONZA_") {
-            let mid = format!("ORKALIO_{rest}");
-            if env::var_os(&mid).is_none() {
-                env::set_var(&mid, &value);
-            }
-            let old = format!("AETHER_{rest}");
-            if env::var_os(&old).is_none() {
-                env::set_var(old, value);
-            }
-        } else if let Some(rest) = name.strip_prefix("ORKALIO_") {
-            let old = format!("AETHER_{rest}");
-            if env::var_os(&old).is_none() {
-                env::set_var(old, value);
+    // Settings written under a newer name also count under every earlier one.
+    const NAMES: [&str; 4] = ["SMOKE_", "ONZA_", "ORKALIO_", "AETHER_"];
+    for (index, prefix) in NAMES.iter().enumerate() {
+        for (name, value) in env::vars() {
+            let Some(rest) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            for earlier in &NAMES[index + 1..] {
+                let old = format!("{earlier}{rest}");
+                if env::var_os(&old).is_none() {
+                    env::set_var(old, &value);
+                }
             }
         }
     }
@@ -1323,7 +1321,7 @@ fn cmd_pkg(args: &Args) -> i32 {
                             println!("  Deps:        {}", p.dependencies.join(", "));
                         }
                         println!(
-                            "  Install:     onza add {} --registry {} --version {}",
+                            "  Install:     smoke add {} --registry {} --version {}",
                             p.name, registry, p.version
                         );
                     }

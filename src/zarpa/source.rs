@@ -1,9 +1,9 @@
-//! Writes the Onza source of a Zarpa application.
+//! Writes the Smoke source of a Zarpa application.
 use super::words::{self, Lang};
 use super::{App, Field, Kind, Resource};
 
-const ACCOUNTS: &str = include_str!("accounts.oz");
-const RESOURCE: &str = include_str!("resource.oz");
+const ACCOUNTS: &str = include_str!("accounts.smoke");
+const RESOURCE: &str = include_str!("resource.smoke");
 /// Most options a selector loads. Above this it also offers a search.
 const OPTIONS: usize = 200;
 

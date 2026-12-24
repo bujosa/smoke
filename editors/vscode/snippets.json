@@ -56,7 +56,7 @@
   },
   "View": {
     "prefix": "view",
-    "body": ["view ${1:Welcome}() uses [ui] {","  render {","    Page(title: \"$1\", theme: \"focus\") {","      Heading(\"${2:Hello, Onza!}\")","    }","  }","}","","route \"/${3:welcome}\" -> $1"]
+    "body": ["view ${1:Welcome}() uses [ui] {","  render {","    Page(title: \"$1\", theme: \"focus\") {","      Heading(\"${2:Hello, Smoke!}\")","    }","  }","}","","route \"/${3:welcome}\" -> $1"]
   },
   "Test": {
     "prefix": "test",
@@ -128,7 +128,7 @@
   },
   "Typed AI extraction": {
     "prefix": "aiextract",
-    "description": "Extract a validated Onza model from an LLM prompt",
+    "description": "Extract a validated Smoke model from an LLM prompt",
     "body": [
       "ai.extract(\"${1:Ticket}\", ${2:prompt}, model: \"${3:gpt-4o-mini}\")"
     ]

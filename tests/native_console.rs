@@ -51,8 +51,8 @@ impl Drop for Project {
 #[test]
 fn hello_and_string_functions_are_standalone_executables() {
     let app = Project::new();
-    app.expect(include_str!("../examples/hola.oz"), "Hello, world!\n");
-    app.expect(include_str!("../examples/nativo.oz"), "¡Hola, David!\n");
+    app.expect(include_str!("../examples/hola.smoke"), "Hello, world!\n");
+    app.expect(include_str!("../examples/nativo.smoke"), "¡Hola, David!\n");
 }
 #[test]
 fn braces_quotes_unicode_and_reused_values_are_data() {
@@ -71,7 +71,7 @@ fn main() {
 #[test]
 fn unsupported_programs_do_not_fall_back_or_replace_a_previous_binary() {
     let app = Project::new();
-    app.expect(include_str!("../examples/hola.oz"), "Hello, world!\n");
+    app.expect(include_str!("../examples/hola.smoke"), "Hello, world!\n");
     let before = fs::read(app.executable()).unwrap();
     for src in [
         "view Home() uses [ui] {\n  render {\n    Page(title: \"Hi\") { Heading(\"Hi\") }\n  }\n}\nroute \"/\" -> Home\n",
@@ -99,9 +99,9 @@ fn main() {
         "10 5\n",
     );
 
-    // Compile examples/hello.oz (HTTP service) straight to native Rust executable
+    // Compile examples/hello.smoke (HTTP service) straight to native Rust executable
     let app = Project::new();
-    let build = app.build(include_str!("../examples/hello.oz"));
+    let build = app.build(include_str!("../examples/hello.smoke"));
     assert!(build.status.success(), "{build:?}");
     assert!(app.executable().is_file());
 }
@@ -138,7 +138,7 @@ fn main() {
 #[test]
 fn specializes_list_helpers_without_a_script_runtime() {
     let p = Project::new();
-    let example = include_str!("../examples/genericos.oz");
+    let example = include_str!("../examples/genericos.smoke");
     p.expect(example, "Luna\n42\n");
     p.expect(
         r#"
@@ -151,7 +151,7 @@ fn main() {
 }"#,
         "missing\n3\n",
     );
-    fs::write(p.0.join("app.oz"), example).unwrap();
+    fs::write(p.0.join("app.smoke"), example).unwrap();
     let mut targets: Vec<&[&str]> = vec![&[], &["--target", "native"]];
     if cfg!(unix)
         && ["clang", "cc"].iter().any(|cc| {
@@ -164,9 +164,9 @@ fn main() {
         targets.push(&["--target", "c"]);
     }
     for flags in targets {
-        let output = Command::new(env!("CARGO_BIN_EXE_onza"))
+        let output = Command::new(env!("CARGO_BIN_EXE_smoke"))
             .current_dir(&p.0)
-            .args(["run", "app.oz"])
+            .args(["run", "app.smoke"])
             .args(flags)
             .output()
             .unwrap();
@@ -185,26 +185,26 @@ fn direct_scalar_generic_run_does_not_require_any_tool_on_path() {
     }
     let p = Project::new();
     fs::write(
-        p.0.join("scalar.oz"),
+        p.0.join("scalar.smoke"),
         "fn identity<T>(v: T) -> T { v }\nfn main() { print(identity(42)) }",
     )
     .unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_onza"))
+    let result = Command::new(env!("CARGO_BIN_EXE_smoke"))
         .current_dir(&p.0)
         .env("PATH", "")
-        .args(["run", "scalar.oz", "--target", "bin"])
+        .args(["run", "scalar.smoke", "--target", "bin"])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "42");
     fs::write(
-        p.0.join("list.oz"),
-        include_str!("../examples/genericos.oz"),
+        p.0.join("list.smoke"),
+        include_str!("../examples/genericos.smoke"),
     )
     .unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_onza"))
+    let rejected = Command::new(env!("CARGO_BIN_EXE_smoke"))
         .current_dir(&p.0)
-        .args(["run", "list.oz", "--target", "bin"])
+        .args(["run", "list.smoke", "--target", "bin"])
         .output()
         .unwrap();
     assert!(!rejected.status.success(), "{rejected:?}");

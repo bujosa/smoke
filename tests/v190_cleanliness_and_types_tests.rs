@@ -11,7 +11,7 @@ use aether::codegen::web::emit_web;
 use aether::openapi::build_openapi_compact_json;
 
 fn run_node_tests(src: &str) {
-    let out = analyze("test.oz", src);
+    let out = analyze("test.smoke", src);
     assert!(
         !out.has_errors(),
         "Expected 0 errors, got: {:#?}",
@@ -19,7 +19,7 @@ fn run_node_tests(src: &str) {
     );
     let js = emit_test_harness(&out.program);
     let dir = std::env::temp_dir().join(format!(
-        "onza_v190_node_{}_{}",
+        "smoke_v190_node_{}_{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -131,8 +131,8 @@ test "v1.9 type aliases, default params, snake_case stdlib, append, and http.moc
   assert(format_line("a-b", fill: ".") == "...a_b")
 
   // snake_case stdlib + immutable append
-  let s = "hello-world-onza"
-  assert(s.replace_all("-", " ") == "hello world onza")
+  let s = "hello-world-smoke"
+  assert(s.replace_all("-", " ") == "hello world smoke")
   assert(s.index_of("world") == 6)
   assert(s.char_at(0) == "h")
   assert("42".pad_start(5, "0") == "00042")
@@ -164,7 +164,7 @@ test "v1.9 type aliases, default params, snake_case stdlib, append, and http.moc
     run_node_tests(src);
 
     // Also verify OpenAPI reflects @prefix AND optional default params!
-    let out = analyze("test.oz", src);
+    let out = analyze("test.smoke", src);
     let openapi = build_openapi_compact_json(&out.program);
     assert!(
         openapi.contains("\"/api/v1/items\"") && openapi.contains("\"/api/v1/items/{id}\""),
@@ -241,7 +241,7 @@ view SearchCard uses [ui] {
 
 route "/" -> SearchCard
 "#;
-    let out = analyze("ui_clean.oz", src);
+    let out = analyze("ui_clean.smoke", src);
     assert!(
         !out.has_errors(),
         "Expected 0 errors for Column(align, justify) and bind(query), got: {:#?}",
@@ -265,7 +265,7 @@ type A = B
 type B = A
 fn f(x: A) -> Int { 1 }
 "#;
-    let out = analyze("cyclic.oz", cyclic);
+    let out = analyze("cyclic.smoke", cyclic);
     assert!(
         out.diagnostics.iter().any(|d| d.code == "E0156"),
         "Expected E0156 for cyclic type alias, got: {:#?}",
@@ -276,7 +276,7 @@ fn f(x: A) -> Int { 1 }
 type Boxed<T> = Option<T>
 fn f(x: Boxed<Int, String>) -> Int { 1 }
 "#;
-    let out2 = analyze("arity.oz", bad_arity);
+    let out2 = analyze("arity.smoke", bad_arity);
     assert!(
         out2.diagnostics.iter().any(|d| d.code == "E0157"),
         "Expected E0157 for wrong type alias arity, got: {:#?}",
@@ -286,7 +286,7 @@ fn f(x: Boxed<Int, String>) -> Int { 1 }
     let bad_default_order = r#"
 fn f(a: Int = 1, b: Int) -> Int { a + b }
 "#;
-    let out3 = analyze("order.oz", bad_default_order);
+    let out3 = analyze("order.smoke", bad_default_order);
     assert!(
         out3.diagnostics.iter().any(|d| d.code == "E0023"),
         "Expected E0023 when required param follows defaulted param, got: {:#?}",
@@ -300,7 +300,7 @@ fn hdr() -> Result<Bool, String> uses [net] {
   ok(true)
 }
 "#;
-    let out4 = analyze("http_hint.oz", http_footgun);
+    let out4 = analyze("http_hint.smoke", http_footgun);
     let e = out4
         .diagnostics
         .iter()
@@ -372,7 +372,7 @@ service TasksApi {
   }
 }
 "#;
-    let out = analyze("v190_c11.oz", src);
+    let out = analyze("v190_c11.smoke", src);
     assert!(
         !out.has_errors(),
         "Expected 0 errors, got: {:#?}",
@@ -381,7 +381,7 @@ service TasksApi {
     let c_code = emit_c(&out.program).expect("C11 codegen must succeed");
 
     let dir = std::env::temp_dir().join(format!(
-        "onza_v190_c11_{}_{}",
+        "smoke_v190_c11_{}_{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -427,7 +427,7 @@ service TasksApi {
         .current_dir(&dir)
         .env("PORT", port.to_string())
         .env("AETHER_DB", db_file.to_str().unwrap())
-        .env("ONZA_DB", db_file.to_str().unwrap())
+        .env("SMOKE_DB", db_file.to_str().unwrap())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -578,7 +578,7 @@ test "generic enums work with type aliases, if-joins, and exhaustive match" {
     run_node_tests(src);
 
     // Verify OpenAPI specializes generic enums cleanly!
-    let out = analyze("gen_enum.oz", src);
+    let out = analyze("gen_enum.smoke", src);
     let oa = build_openapi_compact_json(&out.program);
     assert!(
         oa.contains("Remote.1.Profile"),
@@ -587,7 +587,7 @@ test "generic enums work with type aliases, if-joins, and exhaustive match" {
 
     // Verify diagnostics: wrong type arg arity (E0101), non-exhaustive match (E0120), type mismatch (E0111)
     let bad_arity = analyze(
-        "bad_enum_arity.oz",
+        "bad_enum_arity.smoke",
         "enum Boxed<T> { One(T) }\nfn f(x: Boxed<Int, String>) -> Int { 1 }",
     );
     assert!(
@@ -597,7 +597,7 @@ test "generic enums work with type aliases, if-joins, and exhaustive match" {
     );
 
     let non_exhaustive = analyze(
-        "bad_enum_match.oz",
+        "bad_enum_match.smoke",
         "enum Remote<T> { Loading, Ready(T) }\nfn f(r: Remote<Int>) -> Int { match r { Remote.Ready(n) => n } }",
     );
     assert!(
@@ -607,7 +607,7 @@ test "generic enums work with type aliases, if-joins, and exhaustive match" {
     );
 
     let bad_payload = analyze(
-        "bad_enum_payload.oz",
+        "bad_enum_payload.smoke",
         "enum Remote<T> { Loading, Ready(T) }\nfn f() -> Remote<Int> { Remote.Ready(\"wrong\") }",
     );
     assert!(
@@ -723,7 +723,7 @@ service ComplexApi {
 }
 "#;
 
-    let out = analyze("v190_complex_c11.oz", src);
+    let out = analyze("v190_complex_c11.smoke", src);
     assert!(
         !out.has_errors(),
         "Expected 0 errors, got: {:#?}",
@@ -732,7 +732,7 @@ service ComplexApi {
     let c_code = emit_c(&out.program).expect("C11 codegen for complex types must succeed");
 
     let dir = std::env::temp_dir().join(format!(
-        "onza_v190_complex_c11_{}_{}",
+        "smoke_v190_complex_c11_{}_{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -1,17 +1,33 @@
-# Onza Brand Identity
+# Smoke brand
 
-The **Jaguar** (*Panthera onca* / *onça*) identifies the **Onza** programming language. Source files use `.oz` (or `.onza`), the manifest is `onza.json`, and the CLI command is `onza`.
+The stem of the `k` turns into smoke. The same stem on its own, with the ember lit under it, is the icon.
+
+Source files use `.smoke`, the manifest is `smoke.json` and the command is `smoke`.
 
 | Usage | Light surface | Dark surface |
 |---|---|---|
-| Wordmark + Jaguar mark | [onza.svg](onza.svg) | [onza-dark.svg](onza-dark.svg) |
-| Square Jaguar icon | [onza-symbol.svg](onza-symbol.svg) | [onza-symbol-dark.svg](onza-symbol-dark.svg) |
+| Wordmark | [smoke.svg](smoke.svg) | [smoke-dark.svg](smoke-dark.svg) |
+| Icon | [smoke-symbol.svg](smoke-symbol.svg) | [smoke-symbol-dark.svg](smoke-symbol-dark.svg) |
+| App, favicon and avatar | [smoke-app.svg](smoke-app.svg) | [smoke-app.svg](smoke-app.svg) |
 
-Keep SVG proportions intact and leave clear space around the rounded badge. Alt text is `Onza`.
+- Every shape is flat: no gradients, no shadows.
+- The wordmark has one color. The ember is only in the icon.
+- On the brand grey the icon is all white, because the ember does not stand out there (1.45:1).
+- Leave clear space around the logo equal to the width of the `k` stem. Alt text is `Smoke`.
 
 ## Palette
 
-- **Obsidian**: `#0B0D12`
-- **Jaguar Amber**: `#F59E0B`
-- **Sunlit Gold**: `#FFD46B`
-- **Warm Ivory**: `#FAF8F2`
+| Name | Value | Use |
+|---|---|---|
+| Smoke | `#72777D` | Brand surfaces, with white on top (4.5:1) |
+| Soot | `#0B0C0D` | Text, and dark surfaces |
+| White | `#FFFFFF` | Text on dark, and light surfaces |
+| Ember | `#FF5A1F` | Failures, the cursor and the main action. Not for small text on white (3.1:1) |
+| Dark ember | `#BF3A08` | Links and code on light surfaces |
+
+## Type
+
+- Headings: Unbounded, semibold.
+- Text: IBM Plex Sans. Code: IBM Plex Mono.
+
+The letters of the wordmark start from Unbounded, which has the [SIL Open Font License](https://openfontlicense.org).

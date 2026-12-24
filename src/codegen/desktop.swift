@@ -11,7 +11,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUR
         "/app.js": "text/javascript",
         // __MODULES__
     ]
-    #if ONZA_MENUBAR
+    #if SMOKE_MENUBAR
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel = NSPopover()
     #else
@@ -22,7 +22,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUR
     private lazy var page: WKWebView = {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(self, forURLScheme: "onza")
-        #if ONZA_CLIPBOARD_READ || ONZA_CLIPBOARD_WRITE
+        #if SMOKE_CLIPBOARD_READ || SMOKE_CLIPBOARD_WRITE
         ClipboardHandler(board: .general).install(in: config.userContentController)
         #endif
         let view = WKWebView(frame: .zero, configuration: config)
@@ -32,7 +32,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUR
     }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        #if ONZA_MENUBAR
+        #if SMOKE_MENUBAR
         item.button?.title = name
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
@@ -49,7 +49,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUR
         #endif
     }
 
-    #if ONZA_MENUBAR
+    #if SMOKE_MENUBAR
     @objc private func togglePanel() {
         guard let button = item.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {

@@ -143,7 +143,7 @@ fn program() -> aether::ast::Program {
 fn postgres_queries_use_the_pool_and_bound_pagination() {
     let c = emit_c(&program()).unwrap();
     for needle in [
-        "ORKALIO_PG_POOL",
+        "ae_setting(\"PG_POOL\")",
         "AE_PG_POOL_SIZE 8",
         "ae_pg_checkout(",
         "ae_pg_checkin(",
@@ -302,7 +302,7 @@ fn native_hooks_enums_crud_and_try_work_on_live_http() {
 
 #[test]
 fn folder_imports_and_service_middleware_boot_as_one_native_app() {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.oz");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.smoke");
     let result = analyze_file(&source).unwrap();
     assert!(!result.has_errors(), "{:#?}", result.diagnostics);
     let server = Server::start(&result.program, "modules");

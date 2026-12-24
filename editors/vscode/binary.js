@@ -1,4 +1,4 @@
-// Zero-dependency compiler path & runtime environment resolver for Onza (and Orkalio/Toco/Aether)
+// Zero-dependency compiler path & runtime environment resolver for Smoke and its earlier names
 // (handles GUI launches on macOS/Linux/Windows where PATH omits ~/.local/bin, ~/.bun/bin, nvm, homebrew).
 const fs = require("node:fs");
 const os = require("node:os");
@@ -105,29 +105,16 @@ function buildCompilerEnv(baseEnv = process.env, opts = {}) {
   };
 }
 
-function getConfiguredBinary(vscode) {
-  const onzaCfg = vscode.workspace.getConfiguration("onza");
-  const onzaInspected = onzaCfg.inspect ? onzaCfg.inspect("binaryPath") : null;
-  const cfg = vscode.workspace.getConfiguration("orkalio");
-  const orkalioInspected = cfg.inspect ? cfg.inspect("binaryPath") : null;
-  const tocoInspected = vscode.workspace.getConfiguration("toco").inspect?.("binaryPath");
-  const legacyInspected = vscode.workspace.getConfiguration("aether").inspect?.("binaryPath");
+// The current name first, then the earlier ones, so settings written before a rename still count.
+const NAMES = ["smoke", "onza", "orkalio", "toco", "aether"];
 
-  return (
-    onzaInspected?.workspaceFolderValue ||
-    onzaInspected?.workspaceValue ||
-    onzaInspected?.globalValue ||
-    orkalioInspected?.workspaceFolderValue ||
-    orkalioInspected?.workspaceValue ||
-    orkalioInspected?.globalValue ||
-    tocoInspected?.workspaceFolderValue ||
-    tocoInspected?.workspaceValue ||
-    tocoInspected?.globalValue ||
-    legacyInspected?.workspaceFolderValue ||
-    legacyInspected?.workspaceValue ||
-    legacyInspected?.globalValue ||
-    onzaCfg.get("binaryPath", "onza")
-  );
+function getConfiguredBinary(vscode) {
+  for (const name of NAMES) {
+    const set = vscode.workspace.getConfiguration(name).inspect?.("binaryPath");
+    const value = set?.workspaceFolderValue || set?.workspaceValue || set?.globalValue;
+    if (value) return value;
+  }
+  return vscode.workspace.getConfiguration("smoke").get("binaryPath", "smoke");
 }
 
 function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
@@ -145,7 +132,7 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
       }
     });
 
-  const configured = getConfiguredBinary(vscode) || "onza";
+  const configured = getConfiguredBinary(vscode) || "smoke";
   if (!isBareCommand(configured)) {
     if (configured.startsWith("~/")) {
       return path.join(homeDir, configured.slice(2));
@@ -169,7 +156,7 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
           workspaceRoot ? path.join(workspaceRoot, "target", "release") : "",
         ];
 
-  const candidates = configured === "onza" ? ["onza", "orkalio"] : [configured];
+  const candidates = configured === "smoke" ? ["smoke", "onza", "orkalio"] : [configured];
   for (const name of candidates) {
     const fromPath = findInDirs(name, pathDirs, platform, existsFn);
     if (fromPath) return fromPath;
@@ -180,4 +167,4 @@ function resolveBinaryPath(vscode, workspaceRoot, opts = {}) {
   return configured;
 }
 
-module.exports = { resolveBinaryPath, getConfiguredBinary, buildCompilerEnv };
+module.exports = { NAMES, resolveBinaryPath, getConfiguredBinary, buildCompilerEnv };

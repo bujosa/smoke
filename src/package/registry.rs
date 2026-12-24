@@ -289,12 +289,13 @@ pub fn resolve_any(registry: &str, name: &str, version: &str) -> Result<DepSourc
 fn resolve_http(base_url: &str, name: &str, version: &str) -> Result<DepSource, String> {
     let _ = version_path(Path::new("."), name, version)?;
     let base = base_url.trim_end_matches('/');
-    let cache_root = std::env::var_os("ONZA_REGISTRY_CACHE")
+    let cache_root = std::env::var_os("SMOKE_REGISTRY_CACHE")
+        .or_else(|| std::env::var_os("ONZA_REGISTRY_CACHE"))
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".onza").join("registry-cache"))
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".smoke").join("registry-cache"))
         })
-        .unwrap_or_else(|| PathBuf::from(".onza-cache/registry"));
+        .unwrap_or_else(|| PathBuf::from(".smoke-cache/registry"));
     let dest = cache_root.join(name).join(version);
     if dest.join("integrity.sha256").is_file() {
         let stored = fs::read_to_string(dest.join("integrity.sha256"))
@@ -412,7 +413,7 @@ pub fn write_registry_index(root: &Path) -> Result<(), String> {
     let pkgs = list_local_packages(root)?;
     let arr: Vec<crate::json::Json> = pkgs.iter().map(package_info_to_json).collect();
     let doc = crate::json::Json::obj(vec![
-        ("schema", crate::json::Json::s("onza.registry.v1")),
+        ("schema", crate::json::Json::s("smoke.registry.v1")),
         ("packages", crate::json::Json::Arr(arr)),
     ]);
     fs::write(root.join("index.json"), doc.to_pretty() + "\n").map_err(|e| e.to_string())
@@ -462,7 +463,7 @@ fn list_local_packages(root: &Path) -> Result<Vec<RegistryPackageInfo>, String> 
         if dir_name.starts_with('.') {
             continue;
         }
-        // Mode A: Direct package folder (e.g. `packages/onza-money/onza.json`)
+        // Mode A: Direct package folder (e.g. `packages/smoke-money/smoke.json`)
         let direct_manifest = manifest_path(&dir);
         if direct_manifest.is_file() {
             if let Ok(m) = load_manifest(&direct_manifest) {
@@ -482,7 +483,7 @@ fn list_local_packages(root: &Path) -> Result<Vec<RegistryPackageInfo>, String> 
                 }
             }
         }
-        // Mode B: Versioned registry directory (`<root>/<name>/<version>/onza.json`)
+        // Mode B: Versioned registry directory (`<root>/<name>/<version>/smoke.json`)
         let mut versions: Vec<(String, PathBuf)> = fs::read_dir(&dir)
             .ok()
             .into_iter()
@@ -616,9 +617,10 @@ fn list_http_packages(base_url: &str) -> Result<Vec<RegistryPackageInfo>, String
 
 /// Resolve the default registry location when `--registry` is omitted.
 pub fn default_registry_source() -> String {
-    if let Ok(env_reg) = std::env::var("ONZA_REGISTRY") {
-        if !env_reg.trim().is_empty() {
-            return env_reg;
+    for name in ["SMOKE_REGISTRY", "ONZA_REGISTRY"] {
+        match std::env::var(name) {
+            Ok(registry) if !registry.trim().is_empty() => return registry,
+            _ => {}
         }
     }
     if Path::new("registry").is_dir() {

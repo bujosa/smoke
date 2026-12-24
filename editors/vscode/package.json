@@ -1,9 +1,9 @@
 {
-  "name": "onza-lang",
-  "displayName": "Onza · Full-stack language",
-  "description": "Create, run, test, and verify Onza projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, and syntax highlighting for .oz and .onza.",
+  "name": "smoke-lang",
+  "displayName": "Smoke · Full-stack language",
+  "description": "Create, run, test, and verify Smoke projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, and syntax highlighting for .smoke files.",
   "version": "1.8.0",
-  "publisher": "onza-lang",
+  "publisher": "smoke-lang",
   "license": "MIT",
   "homepage": "https://github.com/bujosa/onza#readme",
   "bugs": {
@@ -11,7 +11,7 @@
   },
   "qna": "marketplace",
   "galleryBanner": {
-    "color": "#090b12",
+    "color": "#0B0C0D",
     "theme": "dark"
   },
   "repository": {
@@ -28,8 +28,7 @@
     "Snippets"
   ],
   "keywords": [
-    "onza",
-    "oz",
+    "smoke",
     "full-stack",
     "lsp",
     "ai-agent",
@@ -37,10 +36,11 @@
   ],
   "activationEvents": [
     "onLanguage:aether",
-    "onCommand:onza.newProject",
-    "onCommand:onza.doctor",
+    "onCommand:smoke.newProject",
+    "onCommand:smoke.doctor",
+    "workspaceContains:**/*.smoke",
+    "workspaceContains:**/smoke.json",
     "workspaceContains:**/*.oz",
-    "workspaceContains:**/*.onza",
     "workspaceContains:**/onza.json"
   ],
   "main": "./extension.js",
@@ -49,11 +49,11 @@
       {
         "id": "aether",
         "aliases": [
-          "Onza",
-          "onza",
-          "oz"
+          "Smoke",
+          "smoke"
         ],
         "extensions": [
+          ".smoke",
           ".oz",
           ".onza",
           ".oki",
@@ -61,8 +61,8 @@
         ],
         "configuration": "./language-configuration.json",
         "icon": {
-          "light": "./onza.png",
-          "dark": "./onza.png"
+          "light": "./smoke.png",
+          "dark": "./smoke.png"
         }
       }
     ],
@@ -74,13 +74,13 @@
       }
     ],
     "configuration": {
-      "title": "Onza",
+      "title": "Smoke",
       "properties": {
-        "onza.binaryPath": {
+        "smoke.binaryPath": {
           "type": "string",
-          "default": "onza",
+          "default": "smoke",
           "scope": "machine",
-          "description": "Absolute path to the Onza compiler. Defaults to 'onza' on PATH or ~/.local/bin/onza."
+          "description": "Absolute path to the Smoke compiler. Defaults to 'smoke' on PATH or ~/.local/bin/smoke."
         }
       }
     },
@@ -92,87 +92,87 @@
     ],
     "commands": [
       {
-        "command": "onza.newProject",
-        "category": "Onza",
+        "command": "smoke.newProject",
+        "category": "Smoke",
         "title": "New Project",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.generate",
-        "category": "Onza",
+        "command": "smoke.generate",
+        "category": "Smoke",
         "title": "Generate Module",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.verify",
-        "category": "Onza",
+        "command": "smoke.verify",
+        "category": "Smoke",
         "title": "Verify Project",
         "icon": "$(check-all)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.runFile",
-        "category": "Onza",
+        "command": "smoke.runFile",
+        "category": "Smoke",
         "title": "Run Current File",
         "icon": "$(play)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.devServer",
-        "category": "Onza",
+        "command": "smoke.devServer",
+        "category": "Smoke",
         "title": "Start Dev Server",
         "icon": "$(radio-tower)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.openRepl",
-        "category": "Onza",
+        "command": "smoke.openRepl",
+        "category": "Smoke",
         "title": "Open Interactive REPL",
         "icon": "$(terminal)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.pkgAudit",
-        "category": "Onza",
+        "command": "smoke.pkgAudit",
+        "category": "Smoke",
         "title": "Audit Package Dependencies",
         "icon": "$(shield)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.runTests",
-        "category": "Onza",
+        "command": "smoke.runTests",
+        "category": "Smoke",
         "title": "Run Tests",
         "icon": "$(beaker)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.fixFile",
-        "category": "Onza",
+        "command": "smoke.fixFile",
+        "category": "Smoke",
         "title": "Auto-Fix Current File",
         "icon": "$(wrench)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.doctor",
-        "category": "Onza",
+        "command": "smoke.doctor",
+        "category": "Smoke",
         "title": "Check Runtimes (Doctor)",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.restartLsp",
-        "category": "Onza",
+        "command": "smoke.restartLsp",
+        "category": "Smoke",
         "title": "Restart Language Server",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.showOutput",
-        "category": "Onza",
+        "command": "smoke.showOutput",
+        "category": "Smoke",
         "title": "Show Output",
         "enablement": "isWorkspaceTrusted"
       },
       {
-        "command": "onza.menu",
-        "category": "Onza",
+        "command": "smoke.menu",
+        "category": "Smoke",
         "title": "Quick Actions",
         "enablement": "isWorkspaceTrusted"
       }
@@ -180,30 +180,30 @@
     "menus": {
       "editor/title": [
         {
-          "command": "onza.runFile",
+          "command": "smoke.runFile",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@1"
         },
         {
-          "command": "onza.runTests",
+          "command": "smoke.runTests",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@2"
         },
         {
-          "command": "onza.verify",
+          "command": "smoke.verify",
           "when": "resourceLangId == aether && isWorkspaceTrusted",
           "group": "navigation@3"
         }
       ]
     }
   },
-  "icon": "onza.png",
+  "icon": "smoke.png",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
       "description": "Syntax and snippets are available. Project commands and the compiler require workspace trust.",
       "restrictedConfigurations": [
-        "onza.binaryPath"
+        "smoke.binaryPath"
       ]
     }
   }

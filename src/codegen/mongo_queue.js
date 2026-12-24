@@ -5,8 +5,8 @@ function __ae_queue_register(workers) {
   __mongoWorkers = new Map(workers.map(w => [w.topic, w]));
 }
 async function __ae_queue_stats() {
-  const coll = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
-  const totals = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_queue_totals");
+  const coll = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
+  const totals = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_queue_totals");
   const [pending, running, dead, tot] = await Promise.all([
     coll.countDocuments({ status: "pending" }),
     coll.countDocuments({ status: "running" }),
@@ -17,14 +17,14 @@ async function __ae_queue_stats() {
   return { pending, running, dead, completed, total: pending + running + dead + completed, storage: "mongodb", workers: [...__mongoWorkers.keys()] };
 }
 async function __mongoCount(status, topic) {
-  const coll = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
+  const coll = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
   return coll.countDocuments(topic ? { status, topic } : { status });
 }
 const queue = {
   async enqueue(topic, payload) {
     const name = String(topic || "default");
     const id = "job-" + uid();
-    const coll = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
+    const coll = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
     await coll.insertOne({
       _id: id,
       topic: name,
@@ -39,7 +39,7 @@ const queue = {
     return id;
   },
   async retry(id) {
-    const coll = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
+    const coll = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined).collection("onza_jobs");
     const r = await coll.updateOne(
       { _id: id, status: "dead" },
       { $set: { status: "pending", attempts: 0, owner: null, lease_until: null } }
@@ -53,7 +53,7 @@ const queue = {
     __mongoDraining = true;
     let processed = 0;
     try {
-      const mdb = __mongoClient.db(process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined);
+      const mdb = __mongoClient.db(process.env.SMOKE_MONGO_DB || process.env.ONZA_MONGO_DB || process.env.ORKALIO_MONGO_DB || undefined);
       const coll = mdb.collection("onza_jobs");
       const totals = mdb.collection("onza_queue_totals");
       const topics = [...__mongoWorkers.keys()];

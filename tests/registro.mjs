@@ -33,8 +33,8 @@ test("firma, descarga, instalación exacta y rechazo de cambios", async t => {
   await traer(url,id,publicKey,cache);
   await assert.rejects(traer(url,id,publicKey,cache),/ya existe/);
   cli("add","utiles","--dir","demo","--registry",cache,"--version","0.1.0");
-  await fs.writeFile(path.join(tmp,"demo/app.oz"),'import "utiles"\nprint(slugify("Sol Azul"))');
-  assert.equal(cli("run","demo/app.oz","--strict"),"sol-azul\n");
+  await fs.writeFile(path.join(tmp,"demo/app.smoke"),'import "utiles"\nprint(slugify("Sol Azul"))');
+  assert.equal(cli("run","demo/app.smoke","--strict"),"sol-azul\n");
   cli("pkg","audit","demo","--locked");
   const file=path.join(catalog,id+".json");
   const envelope=JSON.parse(await fs.readFile(file,"utf8"));
@@ -43,11 +43,11 @@ test("firma, descarga, instalación exacta y rechazo de cambios", async t => {
   await fs.writeFile(file,JSON.stringify({...envelope,body:envelope.body+" "}));
   await assert.rejects(traer(url,id,publicKey,cache),/Firma/);
   const payload=JSON.parse(envelope.body);
-  payload.files.unshift(["../escape.oz",""]);
+  payload.files.unshift(["../escape.smoke",""]);
   const body=JSON.stringify(payload);
   await fs.writeFile(file,JSON.stringify({body,signature:sign(null,Buffer.from(body),privateKey).toString("base64")}));
   await assert.rejects(traer(url,id,publicKey,cache),/Ruta/);
-  await fs.appendFile(path.join(local,"utiles/0.1.0/src/lib.oz")," ");
+  await fs.appendFile(path.join(local,"utiles/0.1.0/src/lib.smoke")," ");
   await assert.rejects(firmar(local,id,privateKey,catalog),/integridad/);
 });
 
@@ -64,7 +64,7 @@ test("una biblioteca firmada trae sus dependencias fijadas y rechaza sustitucion
   };
   const biblioteca = async (name, source) => {
     cli("new","package",name);
-    await fs.writeFile(path.join(tmp,name,"src/lib.oz"),source);
+    await fs.writeFile(path.join(tmp,name,"src/lib.smoke"),source);
   };
   await biblioteca("base","fn limpia(text: String) -> String {\n  text.trim().to_lower()\n}\n");
   await biblioteca("medio",'import "base"\n\nfn marca(text: String) -> String {\n  "<" + limpia(text) + ">"\n}\n');
@@ -81,12 +81,12 @@ test("una biblioteca firmada trae sus dependencias fijadas y rechaza sustitucion
 
   const cache=path.join(tmp,"cache");
   await traer(url,id,publicKey,cache);
-  const pinned=JSON.parse(await fs.readFile(path.join(cache,"medio/0.1.0/onza.json"),"utf8")).dependencies.base;
+  const pinned=JSON.parse(await fs.readFile(path.join(cache,"medio/0.1.0/smoke.json"),"utf8")).dependencies.base;
   assert.equal(pinned.integrity,await fs.readFile(path.join(cache,"base/0.1.0/integrity.sha256"),"utf8"));
   cli("new","minimal","demo");
   cli("add","medio","--dir","demo","--registry",cache,"--version","0.1.0");
-  await fs.writeFile(path.join(tmp,"demo/app.oz"),'import "medio"\nprint(marca(" Sol Azul "))');
-  assert.equal(cli("run","demo/app.oz","--strict"),"<sol azul>\n");
+  await fs.writeFile(path.join(tmp,"demo/app.smoke"),'import "medio"\nprint(marca(" Sol Azul "))');
+  assert.equal(cli("run","demo/app.smoke","--strict"),"<sol azul>\n");
   cli("pkg","audit","demo","--locked");
 
   // Una dependencia ya descargada se vuelve a leer y debe coincidir con la huella fijada.
@@ -95,12 +95,12 @@ test("una biblioteca firmada trae sus dependencias fijadas y rechaza sustitucion
   await traer(url,id,publicKey,previa);
   const sucia=path.join(tmp,"sucia");
   await traer(url,dep,publicKey,sucia);
-  await fs.appendFile(path.join(sucia,"base/0.1.0/src/lib.oz")," ");
+  await fs.appendFile(path.join(sucia,"base/0.1.0/src/lib.smoke")," ");
   await assert.rejects(traer(url,id,publicKey,sucia),/integridad/);
   await assert.rejects(fs.stat(path.join(sucia,"medio")),/ENOENT/);
 
   // Otra base 0.1.0 con firma válida no sustituye a la que fijó medio.
-  await fs.writeFile(path.join(tmp,"base/src/lib.oz"),"fn limpia(text: String) -> String {\n  text\n}\n");
+  await fs.writeFile(path.join(tmp,"base/src/lib.smoke"),"fn limpia(text: String) -> String {\n  text\n}\n");
   const otro=path.join(tmp,"otro"),ajeno=path.join(tmp,"ajeno");
   cli("pkg","publish","base","--registry",otro);
   await firmar(otro,dep,privateKey,ajeno);
@@ -133,7 +133,7 @@ test("una biblioteca firmada trae sus dependencias fijadas y rechaza sustitucion
   };
   const cambia = async edit => {
     const files=payload.files.map(([rel,text]) => {
-      if (rel!=="onza.json") return [rel,text];
+      if (rel!=="smoke.json") return [rel,text];
       const manifest=JSON.parse(Buffer.from(text,"base64"));
       edit(manifest);
       return [rel,Buffer.from(JSON.stringify(manifest)).toString("base64")];
@@ -151,6 +151,6 @@ test("una biblioteca firmada trae sus dependencias fijadas y rechaza sustitucion
   assert.deepEqual(await fs.readdir(vacia),[]);
 
   // Tras instalar, un cambio en la dependencia indirecta aparece en la auditoría.
-  await fs.appendFile(path.join(cache,"base/0.1.0/src/lib.oz")," ");
+  await fs.appendFile(path.join(cache,"base/0.1.0/src/lib.smoke")," ");
   assert.throws(() => cli("pkg","audit","demo","--locked"),error => /pinned by 'medio'/.test(error.stdout));
 });

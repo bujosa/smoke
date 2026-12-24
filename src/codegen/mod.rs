@@ -1,16 +1,16 @@
 pub mod backend;
-/// Server settings were first named `AETHER_*`. The same setting written `ONZA_*`
-/// or `ORKALIO_*` is copied over at startup, unless an earlier name is already set.
-pub(crate) const ENV_ALIAS_JS: &str = r#"for (const __k of Object.keys(process.env)) {
-  if (__k.startsWith("ONZA_")) {
-    const __rest = __k.slice(5);
-    if (process.env["ORKALIO_" + __rest] === undefined) process.env["ORKALIO_" + __rest] = process.env[__k];
-    if (process.env["AETHER_" + __rest] === undefined) process.env["AETHER_" + __rest] = process.env[__k];
-  } else if (__k.startsWith("ORKALIO_")) {
-    const __old = "AETHER_" + __k.slice(8);
-    if (process.env[__old] === undefined) process.env[__old] = process.env[__k];
+/// A setting written `SMOKE_*` also counts under the names the project had before,
+/// unless that earlier name is already set. Generated code may read any of them.
+pub(crate) const ENV_ALIAS_JS: &str = r#"const __envNames = ["SMOKE_", "ONZA_", "ORKALIO_", "AETHER_"];
+__envNames.forEach((__prefix, __i) => {
+  for (const __k of Object.keys(process.env)) {
+    if (!__k.startsWith(__prefix)) continue;
+    for (const __old of __envNames.slice(__i + 1)) {
+      const __name = __old + __k.slice(__prefix.length);
+      if (process.env[__name] === undefined) process.env[__name] = process.env[__k];
+    }
   }
-}
+});
 "#;
 
 mod appkit;
@@ -538,7 +538,7 @@ fn build_program_inner(
             code = minify::minify_js(&code);
         }
         fs::write(&app_path, code).map_err(|e| e.to_string())?;
-        let runtime_path = mobile_dir.join("onza-runtime.js");
+        let runtime_path = mobile_dir.join("smoke-runtime.js");
         let mut runtime = mobile::emit_mobile_runtime();
         if options.minify {
             runtime = minify::minify_js(&runtime);

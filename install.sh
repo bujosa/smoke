@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Install Onza (.oz) — downloads a prebuilt GitHub Release binary in ~1s, or builds from source.
+# Install Smoke (.smoke) — downloads a prebuilt GitHub Release binary in ~1s, or builds from source.
 set -euo pipefail
 
-REPO="${ONZA_REPO:-bujosa/onza}"
-INSTALL_DIR="${ONZA_INSTALL_DIR:-$HOME/.local/bin}"
-FROM_SOURCE="${ONZA_FROM_SOURCE:-0}"
+REPO="${SMOKE_REPO:-bujosa/onza}"
+INSTALL_DIR="${SMOKE_INSTALL_DIR:-$HOME/.local/bin}"
+FROM_SOURCE="${SMOKE_FROM_SOURCE:-0}"
 for arg in "$@"; do
   if [ "$arg" = "--source" ]; then
     FROM_SOURCE="1"
@@ -32,15 +32,15 @@ install_prebuilt() {
   command -v tar >/dev/null 2>&1 || return 1
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
-  echo "Downloading prebuilt Onza (${target})…"
-  url="https://github.com/${REPO}/releases/latest/download/onza-${target}.tar.gz"
-  if ! curl -fsSL "$url" -o "$tmp/onza.tar.gz" 2>/dev/null; then
+  echo "Downloading prebuilt Smoke (${target})…"
+  url="https://github.com/${REPO}/releases/latest/download/smoke-${target}.tar.gz"
+  if ! curl -fsSL "$url" -o "$tmp/smoke.tar.gz" 2>/dev/null; then
     return 1
   fi
-  tar -xzf "$tmp/onza.tar.gz" -C "$tmp"
-  [ -x "$tmp/onza" ] || return 1
+  tar -xzf "$tmp/smoke.tar.gz" -C "$tmp"
+  [ -x "$tmp/smoke" ] || return 1
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "$tmp/onza" "$INSTALL_DIR/onza"
+  install -m 755 "$tmp/smoke" "$INSTALL_DIR/smoke"
   return 0
 }
 
@@ -59,26 +59,26 @@ if [ "$INSTALLED" != "1" ]; then
   if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
     TMP_SRC="$(mktemp -d)"
     trap 'rm -rf "$TMP_SRC"' EXIT
-    git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_SRC/onza"
-    SCRIPT_DIR="$TMP_SRC/onza"
+    git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_SRC/smoke"
+    SCRIPT_DIR="$TMP_SRC/smoke"
   fi
-  echo "Building Onza from source (0 external crates)…"
-  (cd "$SCRIPT_DIR" && cargo build --release --bin onza --quiet)
+  echo "Building Smoke from source (0 external crates)…"
+  (cd "$SCRIPT_DIR" && cargo build --release --bin smoke --quiet)
   BIN_DIR="$SCRIPT_DIR/target/release"
-  if [ ! -x "$BIN_DIR/onza" ]; then
-    echo "Build failed: expected '$BIN_DIR/onza'." >&2
+  if [ ! -x "$BIN_DIR/smoke" ]; then
+    echo "Build failed: expected '$BIN_DIR/smoke'." >&2
     exit 1
   fi
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "$BIN_DIR/onza" "$INSTALL_DIR/onza"
+  install -m 755 "$BIN_DIR/smoke" "$INSTALL_DIR/smoke"
 fi
 
-"$INSTALL_DIR/onza" --version
-"$INSTALL_DIR/onza" doctor || true
+"$INSTALL_DIR/smoke" --version
+"$INSTALL_DIR/smoke" doctor || true
 
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) printf '\nAdd Onza to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;;
+  *) printf '\nAdd Smoke to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;;
 esac
-printf '\nCreate your first app:\n  onza new simple hello\n  cd hello\n  onza dev\n'
-printf '\nDocs & help:  onza help   |   Español: onza help --es\n'
+printf '\nCreate your first app:\n  smoke new simple hello\n  cd hello\n  smoke dev\n'
+printf '\nDocs & help:  smoke help   |   Español: smoke help --es\n'

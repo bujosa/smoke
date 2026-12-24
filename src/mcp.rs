@@ -312,7 +312,7 @@ fn tools_manifest(brand: Brand) -> Json {
             "aether_deploy",
             "Generate a complete zero-dependency production deployment bundle (Dockerfile, docker-compose.yml, fly.toml, render.yaml, wrangler.toml, SQLite+PostgreSQL migrations, and minified builds). Set native=true for a ~10 MB single-binary Alpine C11 container.",
             vec![
-                ("file", str_prop("Path to the entry .oz/.oki/.ae file")),
+                ("file", str_prop("Path to the entry .smoke file (.oz, .oki and .ae also work)")),
                 ("out", str_prop("Output directory (default: 'deploy')")),
                 ("name", str_prop("Optional application slug override")),
                 ("native", bool_prop("Build a ~10 MB single-binary Alpine native C11 container instead of Bun/JS (default false)")),

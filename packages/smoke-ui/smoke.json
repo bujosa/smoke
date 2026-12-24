@@ -1,0 +1,9 @@
+{
+  "name": "smoke-ui",
+  "version": "1.0.0",
+  "description": "Capability-sandboxed SaaS UI views (KpiTile, EmptyNotice, StatusChip, PricingTier) for Web and Mobile",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": ["ui"]
+}

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const PROGRAM: &str = "tests/fixtures/c11_accounts.oz";
+const PROGRAM: &str = "tests/fixtures/c11_accounts.smoke";
 /// `crypto.scryptSync` with Node's defaults, as the JavaScript server stores it.
 const NODE_HASH: &str = "scrypt$000102030405060708090a0b0c0d0e0f$de80d2d851931c72340c8d4c3f0a89dfc12b4713fb6a951ac04be530d1b2d02d94b40092fd69131ec69abdc8787823bba859f6fc71e3bf26ce2f0dbb8db05654";
 
@@ -185,17 +185,17 @@ fn parallel_transactions_do_not_mix() {
 #[test]
 fn a_build_names_the_expression_c_cannot_compile() {
     let source = "service Api {\n  @get \"/a\" fn a(x: String) -> List<String> {\n    [x].flat_map((n) => [n])\n  }\n}\n";
-    let analysis = analyze("gap.oz", source);
+    let analysis = analyze("gap.smoke", source);
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     assert!(emit_c(&analysis.program).is_err());
     let span = take_unsupported().expect("the place where the C backend stopped");
     assert!(source[span.start..span.end].contains("flat_map"));
 
     let dir = temp_dir("gap");
-    let file: &Path = &dir.join("gap.oz");
+    let file: &Path = &dir.join("gap.smoke");
     std::fs::write(file, source).unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_onza"))
-        .args(["build", "gap.oz", "--target", "c"])
+    let build = Command::new(env!("CARGO_BIN_EXE_smoke"))
+        .args(["build", "gap.smoke", "--target", "c"])
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -203,7 +203,7 @@ fn a_build_names_the_expression_c_cannot_compile() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!build.status.success());
     assert!(
-        message.contains("gap.oz:3:") && message.contains("flat_map"),
+        message.contains("gap.smoke:3:") && message.contains("flat_map"),
         "{message}"
     );
 }

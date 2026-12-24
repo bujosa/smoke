@@ -982,7 +982,7 @@ await new Promise((resolve, reject) => {{
     let client = client.expect("the server printed its address");
     assert!(client.status.success(), "{client:?}");
     assert!(
-        !w.0.join(".onza-data").exists() && !w.0.join(".aether-data").exists(),
+        !w.0.join(".smoke-data").exists() && !w.0.join(".aether-data").exists(),
         "ORKALIO_DB_MEMORY=1 keeps the data in memory"
     );
 }

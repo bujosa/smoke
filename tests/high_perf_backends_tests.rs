@@ -203,7 +203,7 @@ async function waitUp() {{
   throw new Error("C server timeout");
 }}
 const health = await waitUp();
-if (!health.ok || health.runtime !== "onza-native-c11") throw new Error(JSON.stringify(health));
+if (!health.ok || health.runtime !== "smoke-native-c11") throw new Error(JSON.stringify(health));
 const hi = await (await fetch(base + "/hello")).json();
 if (hi !== "Hola C11") throw new Error("unexpected hi: " + hi);
 const calc = await (await fetch(base + "/calc/10")).json();
@@ -284,7 +284,7 @@ async function waitUp() {{
   throw new Error("Rust native server timeout");
 }}
 const health = await waitUp();
-if (!health.ok || health.runtime !== "onza-native-rust") throw new Error(JSON.stringify(health));
+if (!health.ok || health.runtime !== "smoke-native-rust") throw new Error(JSON.stringify(health));
 const s = await (await fetch(base + "/sum/10")).json();
 if (s.n !== 10 || s.total !== 55 || s.ok_flag !== true) throw new Error(JSON.stringify(s));
 console.log("RS_HTTP_OK");
@@ -488,7 +488,7 @@ async function waitUp() {{
   throw new Error("C SQLite server timeout");
 }}
 const h = await waitUp();
-if (!h.ok || h.runtime !== "onza-native-c11" || h.db !== "sqlite") throw new Error(JSON.stringify(h));
+if (!h.ok || h.runtime !== "smoke-native-c11" || h.db !== "sqlite") throw new Error(JSON.stringify(h));
 
 // Validation error -> 400
 const bad = await fetch(base + "/items", {{
@@ -781,17 +781,17 @@ if (admRes.status !== 200 || (await admRes.json()) !== "ok-admin") throw new Err
 
 // 2. DB-invalidated @cache
 const c1 = await fetch(base + "/notes");
-if (c1.headers.get("x-onza-cache") !== "MISS" || (await c1.json()).length !== 0) throw new Error("expected MISS []");
+if (c1.headers.get("x-smoke-cache") !== "MISS" || (await c1.json()).length !== 0) throw new Error("expected MISS []");
 const c2 = await fetch(base + "/notes");
-if (c2.headers.get("x-onza-cache") !== "HIT") throw new Error("expected HIT");
+if (c2.headers.get("x-smoke-cache") !== "HIT") throw new Error("expected HIT");
 await fetch(base + "/notes", {{
   method: "POST", headers: {{ "Content-Type": "application/json" }},
   body: JSON.stringify({{ id: "n1", body: "hello" }})
 }});
 const c3 = await fetch(base + "/notes");
 const c3Body = await c3.json();
-if (c3.headers.get("x-onza-cache") !== "MISS" || c3Body.length !== 1 || c3Body[0].body !== "hello") {{
-  throw new Error("cache did not invalidate on DB write: " + c3.headers.get("x-onza-cache") + " " + JSON.stringify(c3Body));
+if (c3.headers.get("x-smoke-cache") !== "MISS" || c3Body.length !== 1 || c3Body[0].body !== "hello") {{
+  throw new Error("cache did not invalidate on DB write: " + c3.headers.get("x-smoke-cache") + " " + JSON.stringify(c3Body));
 }}
 
 // 3. @rate_limit 2
@@ -805,7 +805,7 @@ if (rl1.headers.get("x-ratelimit-limit") !== "2") throw new Error("missing X-Rat
 
 // 4. Atomic metrics
 const m = await (await fetch(base + "/_aether/metrics")).json();
-if (m.runtime !== "onza-native-c11" || m.cache_hits_total < 1 || m.rate_limited_total < 1 || m.db_writes_total < 1) {{
+if (m.runtime !== "smoke-native-c11" || m.cache_hits_total < 1 || m.rate_limited_total < 1 || m.db_writes_total < 1) {{
   throw new Error("unexpected metrics: " + JSON.stringify(m));
 }}
 console.log("C_MIDDLEWARE_OK");
@@ -902,7 +902,7 @@ service Brain {
 
     // 4. Service using JS-only host interop (`node:os`) -> falls back seamlessly to JS server
     let js_api = analyze(
-        "js_api.oz",
+        "js_api.smoke",
         r#"
 extern fn platform() -> String from "node:os" uses [env]
 

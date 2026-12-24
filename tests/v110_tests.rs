@@ -236,10 +236,10 @@ if (hj.metrics !== "/_aether/metrics") throw new Error("health missing metrics l
 
 // 2. Drive REST cache MISS -> HIT, DB write invalidation, and RPC call
 const r1 = await fetch(base + "/api/items");
-if (r1.headers.get("x-onza-cache") !== "MISS") throw new Error("expected MISS");
+if (r1.headers.get("x-smoke-cache") !== "MISS") throw new Error("expected MISS");
 if (!r1.headers.get("x-request-id")) throw new Error("missing auto X-Request-Id");
 const r2 = await fetch(base + "/api/items");
-if (r2.headers.get("x-onza-cache") !== "HIT") throw new Error("expected HIT");
+if (r2.headers.get("x-smoke-cache") !== "HIT") throw new Error("expected HIT");
 await fetch(base + "/api/items", {{
   method: "POST",
   headers: {{ "Content-Type": "application/json" }},

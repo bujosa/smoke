@@ -11,7 +11,7 @@ const compiler = process.env.ORKALIO_BIN || path.resolve("target/release/orkalio
 test("private uploads isolate owners, including after a server restart", { timeout: 20000 }, async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-private-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  fs.copyFileSync(path.resolve("examples/archivos.oz"), path.join(cwd, "app.oki"));
+  fs.copyFileSync(path.resolve("examples/archivos.smoke"), path.join(cwd, "app.oki"));
   execFileSync(compiler, ["build", "--strict", "--target", "server", "--minify"], { cwd });
   const secret = randomBytes(32).toString("hex");
   const auth = (id, lifetime = 60000) => {

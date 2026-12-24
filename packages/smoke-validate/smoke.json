@@ -1,0 +1,9 @@
+{
+  "name": "smoke-validate",
+  "version": "1.0.0",
+  "description": "Pure zero-effect input validation, sanitization, slugs, emails, URLs, and password scoring for Smoke",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": []
+}

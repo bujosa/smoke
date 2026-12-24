@@ -4,7 +4,7 @@
 //! (JS Web/Node/Edge/Mobile, WASM, Native C11, Native Rust, and Zig) receives full
 //! positional argument lists at direct calls (`fn`, `Service.method`, `impl` methods,
 //! and `view` methods). Also supports skipping defaulted params with named arguments
-//! (e.g. `search("onza", offset: 10)` -> `search("onza", 20, 10)`).
+//! (e.g. `search("smoke", offset: 10)` -> `search("smoke", 20, 10)`).
 
 use std::collections::{HashMap, HashSet};
 

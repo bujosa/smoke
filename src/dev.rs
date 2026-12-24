@@ -227,7 +227,7 @@ fn collect_watch_paths(
 #[cfg(test)]
 #[test]
 fn watches_local_stylesheets_alongside_the_entry_point() {
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luna/app.oz");
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luna/app.smoke");
     let app = analyze_file(&entry).unwrap();
     assert!(!app.has_errors(), "{:?}", app.diagnostics);
     let watched = collect_watch_paths(&app.program, &app.files, None, &entry);
@@ -413,7 +413,7 @@ fn single_get(program: &Program) -> Option<&str> {
 
 #[test]
 fn dev_links_only_unambiguous_get_examples() {
-    let greeting = crate::analyze("hello.oki", include_str!("../examples/hello.oz"));
+    let greeting = crate::analyze("hello.oki", include_str!("../examples/hello.smoke"));
     assert_eq!(single_get(&greeting.program), Some("/hello"));
     for method in [
         r#"@get "/hello/:name" fn hi(name: String) -> String { name }"#,
@@ -428,9 +428,9 @@ fn dev_links_only_unambiguous_get_examples() {
 }
 
 pub fn run_dev(file_path: &str, port: &str) -> i32 {
-    let bin = crate::brand::Brand::from_source(std::path::Path::new(file_path))
-        .unwrap_or_default()
-        .binary();
+    let brand =
+        crate::brand::Brand::from_source(std::path::Path::new(file_path)).unwrap_or_default();
+    let bin = brand.binary();
     let entry_path = PathBuf::from(file_path);
     let out_dir = PathBuf::from(".aether-dev");
 
@@ -516,14 +516,10 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
         initial.files.entries.len() + initial.program.stylesheets.len(),
         start.elapsed().as_millis()
     );
-    let preview = if !has_web {
-        if bin == "onza" {
-            "/_onza/docs"
-        } else {
-            "/_orkalio/docs"
-        }
+    let preview = if has_web {
+        String::new()
     } else {
-        ""
+        format!("{}docs", brand.routes())
     };
     println!(
         "[{bin}] Watching for changes — live dev server ({runtime}) at http://localhost:{port}{preview}"
@@ -694,7 +690,7 @@ pub fn run_dev(file_path: &str, port: &str) -> i32 {
     }
 }
 
-const DEV_HOOK_MJS: &str = r##"// Onza Ultralight Dev HMR Hook (only loaded by `onza dev`, never in production builds)
+const DEV_HOOK_MJS: &str = r##"// Smoke Ultralight Dev HMR Hook (only loaded by `smoke dev`, never in production builds)
 import fs from "node:fs";
 import path from "node:path";
 
@@ -755,7 +751,7 @@ const CLIENT_SNIPPET = `
       (d.hint ? '<div style="color:#93c5fd;margin-top:6px;font-size:13px;">Hint: ' + String(d.hint).replace(/</g, "&lt;") + '</div>' : '') +
       '</div>'
     ).join("");
-    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Onza Compile Error</h2>' + items + '</div>';
+    overlay.innerHTML = '<div style="max-width:860px;margin:0 auto;"><h2 style="color:#f87171;margin:0 0 16px;">Smoke Compile Error</h2>' + items + '</div>';
   }
   function clearOverlay() { if (overlay) { overlay.remove(); overlay = null; } }
   function swapCss(buildId) {

@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS orkalio_trabajos (
+CREATE TABLE IF NOT EXISTS smoke_trabajos (
   clave text PRIMARY KEY,
   carga text NOT NULL,
   creado timestamptz NOT NULL DEFAULT now(),
@@ -8,5 +8,5 @@ CREATE TABLE IF NOT EXISTS orkalio_trabajos (
     CHECK (estado IN ('pendiente', 'reservado', 'hecho', 'agotado')),
   reserva uuid
 );
-CREATE INDEX IF NOT EXISTS orkalio_pendientes
-  ON orkalio_trabajos (creado, clave) WHERE estado IN ('pendiente', 'reservado');
+CREATE INDEX IF NOT EXISTS smoke_pendientes
+  ON smoke_trabajos (creado, clave) WHERE estado IN ('pendiente', 'reservado');

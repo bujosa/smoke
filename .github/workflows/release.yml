@@ -1,4 +1,4 @@
-name: Release Onza Binaries
+name: Release Smoke Binaries
 
 on:
   push:
@@ -44,28 +44,28 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --bin onza --target ${{ matrix.target }}
+        run: cargo build --release --bin smoke --target ${{ matrix.target }}
 
       - name: Package Unix tarball
         if: matrix.ext == 'tar.gz'
         shell: bash
         run: |
           mkdir -p release-dist
-          cp "target/${{ matrix.target }}/release/onza" release-dist/
-          tar -C release-dist -czf "onza-${{ matrix.target }}.tar.gz" onza
+          cp "target/${{ matrix.target }}/release/smoke" release-dist/
+          tar -C release-dist -czf "smoke-${{ matrix.target }}.tar.gz" smoke
 
       - name: Package Windows zip
         if: matrix.ext == 'zip'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/onza.exe" release-dist/
-          Compress-Archive -Path release-dist/* -DestinationPath "onza-${{ matrix.target }}.zip"
+          Copy-Item "target/${{ matrix.target }}/release/smoke.exe" release-dist/
+          Compress-Archive -Path release-dist/* -DestinationPath "smoke-${{ matrix.target }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: onza-${{ matrix.target }}
-          path: onza-${{ matrix.target }}.${{ matrix.ext }}
+          name: smoke-${{ matrix.target }}
+          path: smoke-${{ matrix.target }}.${{ matrix.ext }}
 
   publish:
     needs: build
@@ -79,7 +79,7 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd artifacts
-          sha256sum onza-* > SHA256SUMS.txt
+          sha256sum smoke-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -92,6 +92,6 @@ jobs:
           else
             gh release create "$TAG" artifacts/* \
               --repo "${{ github.repository }}" \
-              --title "Onza $TAG" \
+              --title "Smoke $TAG" \
               --generate-notes
           fi

@@ -1,4 +1,4 @@
-// Run pure Onza tests without launching the application or mounting any views.
+// Run pure Smoke tests without launching the application or mounting any views.
 // Reports go to a separate file so print() cannot corrupt the CLI's JSON.
 private struct OzAssertion: Error, CustomStringConvertible {
   let description: String

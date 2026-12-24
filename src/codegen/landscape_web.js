@@ -1,6 +1,6 @@
-if (typeof customElements !== "undefined" && !customElements.get("onza-landscape")) {
+if (typeof customElements !== "undefined" && !customElements.get("smoke-landscape")) {
   customElements.define(
-    "onza-landscape",
+    "smoke-landscape",
     class extends HTMLElement {
       static get observedAttributes() {
         return ["data-scene"];
@@ -27,7 +27,7 @@ if (typeof customElements !== "undefined" && !customElements.get("onza-landscape
 }
 function __ae_landscape({ alt, ...options }, children, key, cssClass) {
   return __ae_h(
-    "onza-landscape",
+    "smoke-landscape",
     {
       role: "img",
       "aria-label": alt || "Landscape",

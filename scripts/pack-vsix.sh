@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Zero-dependency VS Code / Cursor .vsix packager for Onza (0 npm / 0 vsce required)
+# Zero-dependency VS Code / Cursor .vsix packager for Smoke (0 npm / 0 vsce required)
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 EXT_DIR="$ROOT_DIR/editors/vscode"
 VERSION="$(node -p 'require(process.argv[1]).version' "$EXT_DIR/package.json")"
-OUT_VSIX="${1:-$EXT_DIR/onza-vscode-${VERSION}.vsix}"
+OUT_VSIX="${1:-$EXT_DIR/smoke-vscode-${VERSION}.vsix}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/extension"
-cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/binary.js" "$EXT_DIR/snippets.json" "$EXT_DIR/onza.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$STAGE/extension/"
+cp -R "$EXT_DIR/package.json" "$EXT_DIR/extension.js" "$EXT_DIR/commands.js" "$EXT_DIR/binary.js" "$EXT_DIR/snippets.json" "$EXT_DIR/smoke.png" "$EXT_DIR/language-configuration.json" "$EXT_DIR/README.md" "$EXT_DIR/syntaxes" "$STAGE/extension/"
 
 cat > "$STAGE/[Content_Types].xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
@@ -27,19 +27,19 @@ cat > "$STAGE/extension.vsixmanifest" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Language="en-US" Id="onza-lang" Version="${VERSION}" Publisher="onza-lang" />
-    <DisplayName>Onza · Full-stack language</DisplayName>
-    <Description xml:space="preserve">Zero-dependency syntax highlighting, diagnostics, hover, go-to-definition, completion, document outline, formatting, and autofix for Onza (.oz, .onza).</Description>
+    <Identity Language="en-US" Id="smoke-lang" Version="${VERSION}" Publisher="smoke-lang" />
+    <DisplayName>Smoke · Full-stack language</DisplayName>
+    <Description xml:space="preserve">Zero-dependency syntax highlighting, diagnostics, hover, go-to-definition, completion, document outline, formatting, and autofix for Smoke (.smoke).</Description>
     <Categories>Programming Languages,Linters,Formatters</Categories>
-    <Icon>extension/onza.png</Icon>
-    <Tags>onza,oz,full-stack,ai-agent,lsp</Tags>
+    <Icon>extension/smoke.png</Icon>
+    <Tags>smoke,oz,full-stack,ai-agent,lsp</Tags>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Code" />
   </Installation>
   <Dependencies />
   <Assets>
-    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/onza.png" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/smoke.png" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
   </Assets>

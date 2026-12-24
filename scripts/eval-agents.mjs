@@ -21,12 +21,12 @@ const tasks = [
   ["service", "Crea un service Echo con fn greet(name: String) -> String que devuelva Hola, seguido de un espacio y del nombre sin espacios en los extremos.",
    'service Echo { fn greet(name: String) -> String { "Hola, {name.trim()}" } }',
    'assert Echo.greet("  Ada ") == "Hola, Ada"\n assert Echo.greet("Leo") == "Hola, Leo"'],
-  ["endpoint", "Crea un endpoint REST GET /hello que devuelva la cadena Hello, world! y una prueba automática en Orkalio de la función.",
-   readFileSync(new URL("../examples/hello.oz",import.meta.url),"utf8"), null]
+  ["endpoint", "Crea un endpoint REST GET /hello que devuelva la cadena Hello, world! y una prueba automática en Smoke de la función.",
+   readFileSync(new URL("../examples/hello.smoke",import.meta.url),"utf8"), null]
 ];
 const [mode, directory] = process.argv.slice(2);
 if (!mode || mode === "--prompts") {
-  console.log(JSON.stringify(tasks.map(([task,prompt]) => ({ file: task + ".oki", prompt })), null, 2));
+  console.log(JSON.stringify(tasks.map(([task,prompt]) => ({ file: task + ".smoke", prompt })), null, 2));
   process.exit(0);
 }
 if (mode !== "--reference" && !(mode === "--reviewed" && directory)) {
@@ -34,13 +34,13 @@ if (mode !== "--reference" && !(mode === "--reviewed" && directory)) {
 }
 
 const compiler = compilerPath();
-const workspace = mkdtempSync(join(tmpdir(), "orkalio-eval-"));
+const workspace = mkdtempSync(join(tmpdir(), "smoke-eval-"));
 const results = [];
 try {
   for (const [task, , reference, assertions] of tasks) {
     const cwd = join(workspace, task);
     mkdirSync(cwd);
-    const file = task + ".oki";
+    const file = task + ".smoke";
     if (mode === "--reviewed" && !existsSync(join(directory, file))) {
       results.push({ task, compiled: false, passed: false, reason: "missing" });
       continue;

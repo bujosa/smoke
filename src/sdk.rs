@@ -151,6 +151,7 @@ pub fn emit_sdk(program: &Program, lang: SdkLang) -> String {
     };
     // Keep existing imports and avoid masking a user-defined type.
     let alias = match brand {
+        crate::brand::Brand::Smoke => Some("SmokeClient"),
         crate::brand::Brand::Onza => Some("OnzaClient"),
         crate::brand::Brand::Orkalio => Some("OrkalioClient"),
         _ => None,

@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 const compiler = compilerPath(process.argv[2]);
-const isOnza = basename(compiler).toLowerCase().startsWith("onza");
-const brand = isOnza ? "onza" : "orkalio";
-const brandTitle = isOnza ? "Onza" : "Orkalio";
-const ext = isOnza ? "oz" : "oki";
-const clientAlias = isOnza ? "OnzaClient" : "OrkalioClient";
+const isSmoke = basename(compiler).toLowerCase().startsWith("smoke");
+const brand = isSmoke ? "smoke" : "orkalio";
+const brandTitle = isSmoke ? "Smoke" : "Orkalio";
+const ext = isSmoke ? "smoke" : "oki";
+const clientAlias = isSmoke ? "SmokeClient" : "OrkalioClient";
 const workspace = mkdtempSync(join(tmpdir(), `${brand}-mcp-`));
 const requests = [];
 const checks = new Map();
@@ -111,7 +111,7 @@ for (const template of starters) {
     call("context", {file: `${dir}/app.${ext}`}, r => {
       assert.equal(r.http_routes, 1);
       assert.equal(r.tests, 1);
-      assert.equal(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), readFileSync(join(root, "examples/hello.oz"), "utf8"));
+      assert.equal(readFileSync(join(workspace, dir, `app.${ext}`), "utf8"), readFileSync(join(root, "examples/hello.smoke"), "utf8"));
     });
   }
   if (template === "simple") {

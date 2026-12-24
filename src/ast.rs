@@ -46,7 +46,7 @@ pub struct Program {
     /// qualified names to canonical symbols.
     pub modules: Vec<ModuleInfo>,
     /// Local CSS, in first-import order. Kept out of the source map used for
-    /// Orkalio diagnostics, formatting and fixes.
+    /// Smoke diagnostics, formatting and fixes.
     pub stylesheets: Vec<Stylesheet>,
     /// Application-wide named themes, collected across source modules.
     pub themes: Vec<crate::theme::Theme>,

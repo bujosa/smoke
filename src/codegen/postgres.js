@@ -1,9 +1,9 @@
 
 // The generated server never creates tables. Apply the reviewed schema.sql first.
 import pg from "pg";
-const __pgUrl = process.env.ONZA_POSTGRES_URL || process.env.ORKALIO_POSTGRES_URL;
+const __pgUrl = process.env.SMOKE_POSTGRES_URL || process.env.ONZA_POSTGRES_URL || process.env.ORKALIO_POSTGRES_URL;
 if (!__pgUrl && !process.env.PGHOST?.startsWith("/")) {
-  throw new Error("Configure ONZA_POSTGRES_URL or a local PostgreSQL socket in PGHOST.");
+  throw new Error("Configure SMOKE_POSTGRES_URL or a local PostgreSQL socket in PGHOST.");
 }
 const __pgPool = new pg.Pool({ connectionString: __pgUrl, connectionTimeoutMillis: 5000 });
 __pgPool.on("error", () => console.error("PostgreSQL connection lost"));

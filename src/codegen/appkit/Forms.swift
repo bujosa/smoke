@@ -34,7 +34,7 @@ private struct OzField: View {
   private var standardField: some View {
     Group {
       if multi && Style(classes)["source"] {
-        OzSourceEditor(text: $value, highlight: Style(classes)["onza"], label: label, id: id)
+        OzSourceEditor(text: $value, highlight: Style(classes)["smoke"], label: label, id: id)
           .frame(minHeight: 170)
           .overlay(alignment: .topLeading) {
             if value.isEmpty {

@@ -1,9 +1,9 @@
 const execFile = require("node:util").promisify(require("node:child_process").execFile);
 const path = require("node:path");
-const { buildCompilerEnv } = require("./binary");
+const { NAMES, buildCompilerEnv } = require("./binary");
 
 function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
-  const output = vscode.window.createOutputChannel("Onza");
+  const output = vscode.window.createOutputChannel("Smoke");
   context.subscriptions.push(output);
 
   const getBinary =
@@ -26,18 +26,18 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     } catch (err) {
       output.appendLine(err.stdout || err.stderr || err.message);
       output.show(true);
-      throw new Error("Check the Onza output for details.");
+      throw new Error("Check the Smoke output for details.");
     }
   }
 
   function register(name, handler) {
     context.subscriptions.push(
-      vscode.commands.registerCommand("onza." + name, async () => {
+      vscode.commands.registerCommand("smoke." + name, async () => {
         if (!vscode.workspace.isTrusted) return;
         try {
           await handler();
         } catch (error) {
-          vscode.window.showErrorMessage("Onza · " + error.message);
+          vscode.window.showErrorMessage("Smoke · " + error.message);
         }
       })
     );
@@ -64,10 +64,10 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     return folder.uri.fsPath;
   }
 
-  async function activeOnzaFile() {
+  async function activeSmokeFile() {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !editor.document) {
-      throw new Error("Open an Onza (.oz or .onza) file first.");
+      throw new Error("Open a Smoke (.smoke) file first.");
     }
     const doc = editor.document;
     if (doc.isDirty && typeof doc.save === "function") {
@@ -81,7 +81,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     if (terminal && terminal.exitStatus === undefined) {
       return terminal;
     }
-    terminal = vscode.window.createTerminal({ name: "Onza", cwd });
+    terminal = vscode.window.createTerminal({ name: "Smoke", cwd });
     context.subscriptions.push(terminal);
     return terminal;
   }
@@ -90,7 +90,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     const catalog = await run(undefined, "new", "--list");
     const item = await vscode.window.showQuickPick(
       catalog.templates.map((t) => ({ label: t.name, description: t.summary })),
-      { title: "Onza · Choose a starter", matchOnDescription: true }
+      { title: "Smoke · Choose a starter", matchOnDescription: true }
     );
     if (!item) return;
     const folders = await vscode.window.showOpenDialog({
@@ -101,7 +101,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     });
     if (!folders?.length) return;
     const name = await vscode.window.showInputBox({
-      title: "Onza · Project folder name",
+      title: "Smoke · Project folder name",
       placeHolder: "my-app",
       validateInput: (s) =>
         /^[a-z0-9][a-z0-9_-]{0,63}$/.test(s)
@@ -121,11 +121,11 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     const cwd = await project();
     if (!cwd) return;
     const kind = await vscode.window.showQuickPick(["model", "service", "view", "crud"], {
-      title: "Onza · Add a module",
+      title: "Smoke · Add a module",
     });
     if (!kind) return;
     const name = await vscode.window.showInputBox({
-      title: "Onza · Module name",
+      title: "Smoke · Module name",
       placeHolder: "Product",
       validateInput: (s) =>
         /^[A-Z][a-zA-Z0-9]{0,63}$/.test(s) ? undefined : "Use a name such as Product.",
@@ -152,7 +152,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: "Onza · Checking, testing and building",
+        title: "Smoke · Checking, testing and building",
       },
       async () => {
         const report = await run(cwd, "verify");
@@ -160,13 +160,13 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
           report.tests_passed + " tests passed · " + report.artifacts.length + " build files";
         output.appendLine(message);
         for (const file of report.artifacts) output.appendLine(file.path);
-        vscode.window.showInformationMessage("Onza · " + message);
+        vscode.window.showInformationMessage("Smoke · " + message);
       }
     );
   });
 
   register("runFile", async () => {
-    const filePath = await activeOnzaFile();
+    const filePath = await activeSmokeFile();
     const cwd = path.dirname(filePath);
     const term = getTerminal(cwd);
     term.show(true);
@@ -183,10 +183,10 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
 
   register("runTests", async () => {
     const activeUri = vscode.window.activeTextEditor?.document?.uri;
-    const isOnzaDoc = vscode.window.activeTextEditor?.document?.languageId === "aether";
+    const isSmokeDoc = vscode.window.activeTextEditor?.document?.languageId === "aether";
     let cwd;
     let args = ["test"];
-    if (isOnzaDoc && activeUri?.fsPath) {
+    if (isSmokeDoc && activeUri?.fsPath) {
       if (
         vscode.window.activeTextEditor.document.isDirty &&
         typeof vscode.window.activeTextEditor.document.save === "function"
@@ -202,7 +202,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: "Onza · Running tests",
+        title: "Smoke · Running tests",
       },
       async () => {
         const report = await run(cwd, ...args);
@@ -214,13 +214,13 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
         const summary = `${report.passed ?? 0} passed, ${report.failed ?? 0} failed`;
         output.appendLine("\n" + summary);
         output.show(true);
-        vscode.window.showInformationMessage("Onza · " + summary);
+        vscode.window.showInformationMessage("Smoke · " + summary);
       }
     );
   });
 
   register("fixFile", async () => {
-    const filePath = await activeOnzaFile();
+    const filePath = await activeSmokeFile();
     const cwd = path.dirname(filePath);
     const report = await run(cwd, "fix", filePath);
     const count = report.fixes_applied ?? 0;
@@ -230,19 +230,14 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
         ? `Applied ${count} fix(es). Remaining errors: ${remaining}.`
         : `No auto-fixes needed. Remaining errors: ${remaining}.`;
     output.appendLine(`[fix] ${filePath}: ${message}`);
-    vscode.window.showInformationMessage("Onza · " + message);
+    vscode.window.showInformationMessage("Smoke · " + message);
   });
 
   register("doctor", async () => {
     const report = await run(undefined, "doctor");
     const binName = path.basename(getBinary()).toLowerCase();
-    const label = binName.startsWith("orkalio")
-      ? "Orkalio"
-      : binName.startsWith("toco")
-        ? "Toco"
-        : binName.startsWith("aether")
-          ? "Aether"
-          : "Onza";
+    const name = NAMES.find((n) => binName.startsWith(n)) || "smoke";
+    const label = name[0].toUpperCase() + name.slice(1);
     output.clear();
     output.appendLine(`${label} Doctor (${report.compiler_version || "unknown"})`);
     output.appendLine(`  Binary:        ${getBinary()}`);
@@ -259,13 +254,13 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
 
   register("openRepl", async () => {
     const cwd = workspaceRoot();
-    runInTerminal("Onza REPL", cwd, "repl");
+    runInTerminal("Smoke REPL", cwd, "repl");
   });
 
   register("pkgAudit", async () => {
     const cwd = workspaceRoot();
     if (!cwd) {
-      vscode.window.showWarningMessage("Open a workspace folder to audit Onza packages.");
+      vscode.window.showWarningMessage("Open a workspace folder to audit Smoke packages.");
       return;
     }
     const report = await run(cwd, "pkg", "audit");
@@ -273,13 +268,13 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
     output.appendLine(JSON.stringify(report, null, 2));
     output.show(true);
     const status = report.ok ? "All package permissions & digests verified" : "Audit found violations — see Output";
-    vscode.window.showInformationMessage("Onza Package Audit · " + status);
+    vscode.window.showInformationMessage("Smoke Package Audit · " + status);
   });
 
   register("restartLsp", async () => {
     if (typeof hooks.restartLsp === "function") {
       await hooks.restartLsp();
-      vscode.window.showInformationMessage("Onza · Language server restarted.");
+      vscode.window.showInformationMessage("Smoke · Language server restarted.");
     }
   });
 
@@ -289,21 +284,21 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
 
   register("menu", async () => {
     const actions = [
-      { label: "$(play) Run Current File", command: "onza.runFile" },
-      { label: "$(radio-tower) Start Dev Server (Live Reload)", command: "onza.devServer" },
-      { label: "$(terminal) Open Interactive REPL", command: "onza.openRepl" },
-      { label: "$(beaker) Run Tests", command: "onza.runTests" },
-      { label: "$(check-all) Verify Project (Check, Test & Build)", command: "onza.verify" },
-      { label: "$(shield) Audit Package Dependencies", command: "onza.pkgAudit" },
-      { label: "$(wrench) Auto-Fix Current File", command: "onza.fixFile" },
-      { label: "$(add) Generate Module", command: "onza.generate" },
-      { label: "$(folder-opened) New Project", command: "onza.newProject" },
-      { label: "$(pulse) Check Runtimes (Doctor)", command: "onza.doctor" },
-      { label: "$(refresh) Restart Language Server", command: "onza.restartLsp" },
-      { label: "$(output) Show Onza Output", command: "onza.showOutput" },
+      { label: "$(play) Run Current File", command: "smoke.runFile" },
+      { label: "$(radio-tower) Start Dev Server (Live Reload)", command: "smoke.devServer" },
+      { label: "$(terminal) Open Interactive REPL", command: "smoke.openRepl" },
+      { label: "$(beaker) Run Tests", command: "smoke.runTests" },
+      { label: "$(check-all) Verify Project (Check, Test & Build)", command: "smoke.verify" },
+      { label: "$(shield) Audit Package Dependencies", command: "smoke.pkgAudit" },
+      { label: "$(wrench) Auto-Fix Current File", command: "smoke.fixFile" },
+      { label: "$(add) Generate Module", command: "smoke.generate" },
+      { label: "$(folder-opened) New Project", command: "smoke.newProject" },
+      { label: "$(pulse) Check Runtimes (Doctor)", command: "smoke.doctor" },
+      { label: "$(refresh) Restart Language Server", command: "smoke.restartLsp" },
+      { label: "$(output) Show Smoke Output", command: "smoke.showOutput" },
     ];
     const picked = await vscode.window.showQuickPick(actions, {
-      title: "Onza · Quick Actions",
+      title: "Smoke · Quick Actions",
     });
     if (picked) {
       await vscode.commands.executeCommand(picked.command);

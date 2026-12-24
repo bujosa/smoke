@@ -183,7 +183,7 @@ impl SymbolIndex {
                         })
                         .collect();
                     let hover = format!(
-                        "```onza\ntrait {} {{\n{}\n}}\n```",
+                        "```smoke\ntrait {} {{\n{}\n}}\n```",
                         tr.name,
                         mlist.join("\n")
                     );
@@ -202,7 +202,7 @@ impl SymbolIndex {
                             SymbolInfo {
                                 name: m.name.clone(),
                                 kind: "method",
-                                hover_md: format!("```onza\n{}.{}\n```", tr.name, m.name),
+                                hover_md: format!("```smoke\n{}.{}\n```", tr.name, m.name),
                                 location: loc_for(files, m.name_span),
                             },
                         );
@@ -227,7 +227,7 @@ impl SymbolIndex {
                             name: ta.name.clone(),
                             kind: "type",
                             hover_md: format!(
-                                "```onza\ntype {}{} = {}\n```",
+                                "```smoke\ntype {}{} = {}\n```",
                                 ta.name,
                                 tparams,
                                 ta.target.display()

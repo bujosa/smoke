@@ -1,5 +1,5 @@
 //! Compact declarations are lowered once per source module, before resolution.
-//! Generated code is ordinary Orkalio, including effects, routes and live hooks.
+//! Generated code is ordinary Smoke, including effects, routes and live hooks.
 //! Keep user strings as literal tokens and diagnostics inside the declaring file.
 use super::*;
 use std::collections::HashSet;

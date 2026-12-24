@@ -168,16 +168,16 @@ COPY dist/c/main.c ./main.c
 RUN gcc -std=c11 -O3 -ffunction-sections -fdata-sections -Wl,--gc-sections -s main.c -o /app-server -pthread -lm -ldl
 
 FROM alpine:3.21
-RUN apk add --no-cache{sqlite_pkg} && adduser -D -H onza && mkdir -p /data && chown onza:onza /data
+RUN apk add --no-cache{sqlite_pkg} && adduser -D -H smoke && mkdir -p /data && chown smoke:smoke /data
 WORKDIR /app
 COPY --from=builder /app-server ./server
-USER onza
-ENV ONZA_HOST=0.0.0.0 \
+USER smoke
+ENV SMOKE_HOST=0.0.0.0 \
     PORT=3000 \
-    ONZA_DB_PATH=/data/{name}.db
+    SMOKE_DB_PATH=/data/{name}.db
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=2s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/_onza/health || exit 1
+  CMD wget -qO- http://127.0.0.1:3000/_smoke/health || exit 1
 
 CMD ["./server"]
 "#,

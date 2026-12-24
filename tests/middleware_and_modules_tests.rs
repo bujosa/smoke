@@ -594,7 +594,7 @@ console.log("EDGE_HOOKS_OK");
 
 #[test]
 fn zero_bloat_preserved_when_no_hooks_are_used() {
-    let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/hello.oz");
+    let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/hello.smoke");
     let res = analyze_file(&hello).unwrap();
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 
@@ -639,7 +639,7 @@ fn zero_bloat_preserved_when_no_hooks_are_used() {
 
 #[test]
 fn context_surfaces_http_hooks_and_use_middlewares() {
-    let modular = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.oz");
+    let modular = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/modular/app.smoke");
     let res = analyze_file(&modular).unwrap();
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 

@@ -1,6 +1,6 @@
-# Contributing to Onza
+# Contributing to Smoke
 
-Thank you for your interest in contributing to **Onza (`.oz`)** — the zero-dependency, full-stack, capability-checked programming language for humans and AI agents.
+Thank you for your interest in contributing to **Smoke (`.smoke`)** — the zero-dependency, full-stack, capability-checked programming language for humans and AI agents.
 
 ## Core Design Principles
 
@@ -38,9 +38,9 @@ cargo test
 node --test tests/editor_commands.cjs
 
 # 4. Verify all official standard library packages
-for p in packages/onza-*; do
-  cargo run --bin onza -- check "$p/src/lib.oz"
-  cargo run --bin onza -- test "$p/src/lib.oz"
+for p in packages/smoke-*; do
+  cargo run --bin smoke -- check "$p/src/lib.smoke"
+  cargo run --bin smoke -- test "$p/src/lib.smoke"
 done
 ```
 
@@ -54,7 +54,7 @@ done
 
 ## Good First Issues
 
-- Add examples in `examples/` or recipes in `onza-docs`
+- Add examples in `examples/` or recipes in `bujosa/onza-docs`
 - Expand capability-audited pure packages in `packages/`
 - Improve error messages, fuzzy suggestions, and quick fixes in `src/typeck.rs` / `src/checker.rs`
 - Add editor snippets and LSP improvements in `src/lsp.rs` and `editors/vscode/`

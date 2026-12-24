@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTAL = Path("repos/onza-docs")
 BLOCKED = re.compile(
     r"(^|/)(\.env.*|.*\.(pem|key|p12|pfx|jks|keystore)|credentials.*|\.npmrc|"
-    r"\.git|\.aether-data|\.onza-data|node_modules|target)(/|$)",
+    r"\.git|\.aether-data|\.onza-data|\.smoke-data|node_modules|target)(/|$)",
     re.IGNORECASE,
 )
 
@@ -41,13 +41,13 @@ def main():
     if lock.is_symlink() or not lock.is_file():
         raise ValueError("Build the compiler before packaging the sources")
     paths = {lock, *source_files(Path("."))}
-    if (PORTAL / "docs.oki").is_file():
+    if any((PORTAL / f"docs.{ext}").is_file() for ext in ("smoke", "oz")):
         paths.update(source_files(PORTAL))
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as temp:
-        archive = Path(temp) / "orkalio-fuentes.zip"
-        folder = "orkalio-fuentes"
+        archive = Path(temp) / "smoke-fuentes.zip"
+        folder = "smoke-fuentes"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
             for file in sorted(paths):
                 output.write(file, folder + "/" + file.as_posix())

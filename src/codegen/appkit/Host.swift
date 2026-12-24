@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 
-#if ONZA_TEST
+#if SMOKE_TEST
   @main struct OzTests {
     @MainActor static func main() async { await ozRunTests() }
   }
 #else
   @main struct OzApplication: App {
     var body: some Scene {
-      #if ONZA_MENUBAR
+      #if SMOKE_MENUBAR
         MenuBarExtra(
           String(describing: OzRoot.self).dropFirst(3).description, systemImage: "square.stack"
         ) {
