@@ -1,26 +1,34 @@
-# Smoke Package Registry (`apps/smoke-registry`)
+# Smokehouse
 
-Self-hostable full-stack **Smoke Package Registry** (Web catalog + JSON API + SQLite WAL / PostgreSQL) written 100% in **Smoke (`.smoke`)**.
+The page of a Smoke package registry, written in Smoke. It lists the packages, says in words what each one can do and gives the command to install it.
 
-## Quick Start
+A registry is a folder. `smoke pkg publish` fills it, and any server of static files can host it, so there is no service to run and no database.
 
 ```sh
-# Development server with live reload
-smoke dev apps/smoke-registry/app.smoke
+# 1. Put packages in a folder
+smoke pkg publish packages/smoke-money --registry ./registry
 
-# Run built-in tests
-smoke test apps/smoke-registry/app.smoke
+# 2. Put this page next to them
+smoke build apps/smokehouse/app.smoke --target web --out house
+cp -R house/web/. registry/
 
-# Compile to a standalone native C11 binary (~120 KB, ~3 MB RSS)
-smoke build apps/smoke-registry/app.smoke --target c --minify --out dist
-./dist/c/main
+# 3. Serve the folder
+python3 -m http.server 8080 -d registry
 ```
 
-## API Endpoints
+Open `http://localhost:8080`, or use the registry without the page:
 
-- `GET /api/packages` — List all published packages with capability permissions and SHA-256 digests
-- `GET /api/packages/:name` — Fetch package metadata by name
-- `POST /api/packages/publish` — Register or update a package version entry
-- `POST /api/packages/seed` — Populate the 6 official audited `smoke-*` packages
-- `GET /_smoke/docs` & `GET /_smoke/openapi.json` — Interactive OpenAPI 3.1 reference
-- `GET /_smoke/health?deep=1` — Health and database readiness check
+```sh
+smoke pkg search money --registry http://localhost:8080
+smoke add smoke-money --registry http://localhost:8080 --version 1.0.0
+```
+
+The page reads `index.json`, which every publication updates. Publish more packages without building the page again.
+
+## Who can publish
+
+Whoever can write to the folder. The page only reads, and has no accounts. For packages of a company, protect the server and keep the user and password in `~/.netrc`, never in the address.
+
+## What a project keeps
+
+`smoke.json` holds the address and the exact version. `smoke.lock` holds the digest of the content. On another computer, `smoke install` downloads the same versions with their dependencies and refuses a version whose content changed. [How it works](../../docs/REGISTRO.md#servir-un-registro-por-http).

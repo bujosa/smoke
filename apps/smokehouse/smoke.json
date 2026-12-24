@@ -1,6 +1,7 @@
 {
-  "name": "smoke-registry",
+  "name": "smokehouse",
   "version": "1.0.0",
-  "description": "Self-hostable Smoke Package Registry — full-stack Web portal + JSON API built 100% in Smoke (.smoke)",
-  "entry": "app.smoke"
+  "description": "The page of a Smoke package registry",
+  "entry": "app.smoke",
+  "target": "web"
 }

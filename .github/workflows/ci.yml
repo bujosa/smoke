@@ -30,7 +30,7 @@ jobs:
       - name: Check the generated notes and file uploads
         run: |
           npm install --prefix "$RUNNER_TEMP/notes-ui" --ignore-scripts --no-audit --no-fund --no-save jsdom@26.1.0
-          NODE_PATH="$RUNNER_TEMP/notes-ui/node_modules" node --test tests/css_web.cjs tests/simple_web.cjs tests/notes_web.cjs tests/uploads_web.cjs tests/solid_web.cjs tests/solid_torus.cjs tests/private_uploads.mjs tests/registro.mjs tests/tiendas.mjs tests/checkout.mjs tests/task_groups.mjs tests/smokestack_web.cjs tests/site_web.cjs
+          NODE_PATH="$RUNNER_TEMP/notes-ui/node_modules" node --test tests/css_web.cjs tests/simple_web.cjs tests/notes_web.cjs tests/uploads_web.cjs tests/solid_web.cjs tests/solid_torus.cjs tests/private_uploads.mjs tests/registro.mjs tests/tiendas.mjs tests/checkout.mjs tests/task_groups.mjs tests/smokestack_web.cjs tests/site_web.cjs tests/smokehouse_web.cjs
       - name: Verify animation export and decoded frames
         run: |
           if ! command -v ffmpeg || ! command -v ffprobe; then
@@ -52,6 +52,7 @@ jobs:
           ./target/release/aether check examples/tasks.smoke
           ./target/release/aether test examples/tasks.smoke
           ./target/release/smoke test site/app.smoke
+          ./target/release/smoke test apps/smokehouse/app.smoke
           ./target/release/aether check apps/todo.ae
           ./target/release/aether test apps/todo.ae
           ./target/release/aether check apps/shop.ae --json

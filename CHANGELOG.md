@@ -16,6 +16,13 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 ### The website
 - [`site/`](site/README.md) is the website of Smoke, written in Smoke and built as one HTML file. The mistakes and the failed test on the page are real: a test compiles the code the page shows and compares every message.
 
+### Packages
+- **A package from a registry on the web works on every computer.** `smoke add --registry https://…` wrote a path of your own computer in the manifest, so nobody else could build the project. Now `smoke.json` holds the address and the version, and `smoke install` downloads it again with its dependencies. Projects with the earlier paths keep working. Add the package again to change them.
+- `smoke install` refuses a version whose content differs from the lockfile, and leaves the lockfile as it was.
+- Packages with the same name in two registries no longer share a copy. The second registry got the content of the first one.
+- Registry addresses with a user and password are refused, because the manifest would keep them. `~/.netrc` works.
+- [**Smokehouse**](apps/smokehouse/README.md) is the page of a registry: search, what each package can do in words, and the command to install it. It is made of static files that sit in the registry folder. It replaces the example `smoke-registry`, which showed sample data and could not serve a package.
+
 ### In the terminal and the editor
 - `smoke test` ends in white smoke when everything passed and in black smoke when something failed. **A failed test says its file, line and column**, also when the assertion is in a function of another file. `smoke test --json` and the `smoke_test` tool add `file`, `line` and `column` to each failure.
 - Errors have color in a terminal: greys, and orange for what is wrong. Pipes and files get plain text. `NO_COLOR` turns it off and `FORCE_COLOR` turns it on.
