@@ -197,7 +197,8 @@ test "uses remote registry package" {
         String::from_utf8_lossy(&add_http.stderr)
     );
 
-    let audit = run_cmd(&app_dir, &["pkg", "audit", "--locked"], &[]);
+    let cache = [("SMOKE_REGISTRY_CACHE", cache_dir.to_str().unwrap())];
+    let audit = run_cmd(&app_dir, &["pkg", "audit", "--locked"], &cache);
     assert!(
         audit.status.success(),
         "pkg audit --locked failed:\n{}\n{}",
@@ -205,7 +206,7 @@ test "uses remote registry package" {
         String::from_utf8_lossy(&audit.stderr)
     );
 
-    let test_out = run_cmd(&app_dir, &["test"], &[]);
+    let test_out = run_cmd(&app_dir, &["test"], &cache);
     assert!(
         test_out.status.success(),
         "consumer test failed:\n{}\n{}",

@@ -26,6 +26,11 @@ pub enum DepSource {
         tag: Option<String>,
         branch: Option<String>,
     },
+    /// An exact version that a registry serves over HTTP.
+    Registry {
+        url: String,
+        version: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,8 +295,15 @@ fn parse_dep_spec(name: &str, val: &JsonVal) -> Result<DepSpec, String> {
             permissions,
         });
     }
+    if let Some(url) = val.get("registry").and_then(|v| v.as_str()) {
+        let version = val.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        return Ok(DepSpec {
+            source: registry::remote(url, name, version)?,
+            permissions,
+        });
+    }
     Err(format!(
-        "Invalid dependency '{}' in project manifest: expected {{ \"path\": \"...\" }} or {{ \"git\": \"...\" }}",
+        "Invalid dependency '{}' in project manifest: expected {{ \"path\": \"...\" }}, {{ \"git\": \"...\" }} or {{ \"registry\": \"...\", \"version\": \"...\" }}",
         name
     ))
 }
@@ -363,7 +375,7 @@ pub(crate) fn write_manifest(
         for (name, spec) in &manifest.dependencies {
             let mut df: Vec<(&str, Json)> = Vec::new();
             match &spec.source {
-                DepSource::Path(_) if pins.contains_key(name) => {
+                _ if pins.contains_key(name) => {
                     let (version, integrity) = &pins[name];
                     df.push(("path", Json::s(pinned_path(name, version))));
                     df.push(("version", Json::s(version)));
@@ -387,6 +399,10 @@ pub(crate) fn write_manifest(
                         df.push(("branch", Json::s(b)));
                     }
                 }
+                DepSource::Registry { url, version } => {
+                    df.push(("registry", Json::s(url)));
+                    df.push(("version", Json::s(version)));
+                }
             }
             if let Some(perms) = &spec.permissions {
                 df.push((
@@ -409,6 +425,9 @@ pub fn resolve_dep_dir(manifest_dir: &Path, pkg_name: &str, spec: &DepSpec) -> P
     match &spec.source {
         DepSource::Path(p) => manifest_dir.join(p),
         DepSource::Git { .. } => manifest_dir.join(".aether/packages").join(pkg_name),
+        DepSource::Registry { url, version } => {
+            registry::cache_dir(url).join(pkg_name).join(version)
+        }
     }
 }
 
@@ -567,15 +586,12 @@ pub fn add_dependency(
     save_manifest(&manifest)?;
     write_lockfile(&manifest)?;
 
-    let note = match resolved_rev {
-        Some(sha) => format!(
-            "{} (git {}, {})",
-            pkg_name,
-            &sha[..sha.len().min(10)],
-            &integrity[..19]
-        ),
-        None => format!("{} (local path, {})", pkg_name, &integrity[..19]),
+    let origin = match (&manifest.dependencies[pkg_name].source, resolved_rev) {
+        (DepSource::Registry { url, version }, _) => format!("{version} from {url}"),
+        (_, Some(sha)) => format!("git {}", &sha[..sha.len().min(10)]),
+        (_, None) => "local path".to_string(),
     };
+    let note = format!("{} ({}, {})", pkg_name, origin, &integrity[..19]);
     Ok((manifest, note))
 }
 
@@ -593,17 +609,37 @@ pub fn install_dependencies(project_dir: &Path) -> Result<Vec<String>, String> {
         let rev = materialize_dep(&manifest.dir, name, spec)?;
         let dep_dir = resolve_dep_dir(&manifest.dir, name, spec);
         let digest = hash_package_dir(&dep_dir)?;
-        let src = match (&spec.source, rev) {
-            (DepSource::Path(p), _) => format!("path:{}", p),
-            (DepSource::Git { url, .. }, Some(sha)) => {
-                format!("git:{}@{}", url, &sha[..sha.len().min(10)])
-            }
-            (DepSource::Git { url, .. }, None) => format!("git:{}", url),
-        };
+        let mut src = source_label(&spec.source);
+        if let Some(sha) = rev {
+            src += &format!("@{}", &sha[..sha.len().min(10)]);
+        }
         summary.push(format!("{} ({}, {})", name, src, &digest[..19]));
     }
     write_lockfile(&manifest)?;
     Ok(summary)
+}
+
+/// How the lockfile, `install` and the audit name the origin of a package.
+fn source_label(source: &DepSource) -> String {
+    match source {
+        DepSource::Path(p) => format!("path:{p}"),
+        DepSource::Git { url, .. } => format!("git:{url}"),
+        DepSource::Registry { url, .. } => format!("registry:{url}"),
+    }
+}
+
+/// The content the lockfile holds for a version of a registry. A published
+/// version does not change, so what is downloaded again must be the same.
+fn locked_integrity(manifest_dir: &Path, name: &str, source: &DepSource) -> Option<String> {
+    let DepSource::Registry { version, .. } = source else {
+        return None;
+    };
+    let raw = fs::read_to_string(manifest_path(manifest_dir).with_extension("lock")).ok()?;
+    let lock = parse_json(&raw).ok()?;
+    let entry = lock.get("packages")?.get(name)?;
+    let field = |key| entry.get(key).and_then(JsonVal::as_str);
+    (field("source") == Some(&source_label(source)) && field("version") == Some(version))
+        .then(|| field("integrity").map(str::to_owned))?
 }
 
 fn materialize_dep(
@@ -679,6 +715,11 @@ fn materialize_dep(
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
             Ok(rev_out)
         }
+        DepSource::Registry { url, version } => {
+            let locked = locked_integrity(manifest_dir, pkg_name, &spec.source);
+            registry::fetch(url, pkg_name, version, locked.as_deref())?;
+            Ok(None)
+        }
     }
 }
 
@@ -693,20 +734,17 @@ fn lock_entry(
         ("version", Json::s(version)),
         ("integrity", Json::s(integrity)),
     ];
-    match &spec.source {
-        DepSource::Path(p) => fields.push(("source", Json::s(format!("path:{}", p)))),
-        DepSource::Git { url, .. } => {
-            let sha = Command::new("git")
-                .current_dir(dep_dir)
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-            fields.push(("source", Json::s(format!("git:{}", url))));
-            if let Some(s) = sha {
-                fields.push(("rev", Json::s(s)));
-            }
+    fields.push(("source", Json::s(source_label(&spec.source))));
+    if let DepSource::Git { .. } = &spec.source {
+        let sha = Command::new("git")
+            .current_dir(dep_dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        if let Some(s) = sha {
+            fields.push(("rev", Json::s(s)));
         }
     }
     if let Some(ps) = perms {
@@ -835,10 +873,7 @@ fn collect_audit_entries(
         if !seen.insert((origin.clone(), name.clone())) {
             continue;
         }
-        let source = match &spec.source {
-            DepSource::Path(p) => format!("path:{}", p),
-            DepSource::Git { url, .. } => format!("git:{}", url),
-        };
+        let source = source_label(&spec.source);
         if !dep_dir.is_dir() {
             out.push(AuditEntry {
                 name: name.clone(),

@@ -99,11 +99,41 @@ smoke pkg audit consumidor --locked
 - La instalación es atómica por versión. Si una escritura falla, algunas dependencias ya verificadas podrían quedar instaladas.
 - Una dependencia que ya está en la caché no se descarga. Se vuelve a leer y debe coincidir con la huella fijada.
 
+## Servir un registro por HTTP
+
+Un registro es una carpeta. Cualquier servidor de archivos estáticos puede servirla, sin base de datos ni programa propio.
+
+```sh
+smoke add medio --registry https://paquetes.example.com --version 0.1.0
+```
+
+`smoke.json` guarda la dirección y la versión exacta. No guarda rutas de tu equipo.
+
+```json
+"dependencies": {
+  "medio": { "registry": "https://paquetes.example.com", "version": "0.1.0" }
+}
+```
+
+En otro equipo, o en integración continua, ejecuta `smoke install`. Descarga la versión y todas sus dependencias, y las verifica igual que un registro local. Sin ese paso, el compilador responde `Run 'smoke install' first`.
+
+| Situación | Resultado |
+| --- | --- |
+| La versión ya está en el equipo y no ha cambiado | No se descarga |
+| El registro sirve otro contenido para una versión anotada en `smoke.lock` | `changed`, y `smoke.lock` no cambia |
+| La copia del equipo fue editada | Se descarga otra vez y se verifica |
+| Dos registros tienen un paquete con el mismo nombre | Cada uno conserva el suyo |
+| La dirección contiene usuario y contraseña | Se rechaza, porque `smoke.json` la guardaría. Usa `~/.netrc` |
+
+Las copias están en `~/.smoke/registry-cache`. Cambia el lugar con `SMOKE_REGISTRY_CACHE` y usa el mismo valor en todos los comandos del proyecto.
+
+[Smokehouse](../apps/smokehouse/README.md) es la página del registro. Se copia en la misma carpeta y muestra los paquetes, lo que puede hacer cada uno y el comando para añadirlo.
+
 ## Límites
 
 - Las dependencias de una biblioteca del registro deben estar en el mismo registro. No se admiten rangos de versiones ni resolución automática. Cada conjunto usa una sola versión por paquete.
 - `smoke.lock` sigue en la versión 1 y enumera las dependencias directas. Las indirectas quedan cubiertas por las huellas encadenadas en los manifiestos publicados.
 - `add` y `pkg audit --locked` verifican la integridad. Compilar o ejecutar no vuelve a calcular huellas. Ejecuta la auditoría antes de construir.
-- La huella de una dependencia directa añadida desde un registro local sin firma procede de ese registro. Usa registros de confianza o el flujo firmado.
+- La primera vez, la huella de una dependencia directa añadida desde un registro sin firma procede de ese registro, local o remoto. Usa registros de confianza o el flujo firmado.
 - Todo el conjunto firmado se verifica con una única clave pública. No hay revocación de claves ni servicio público de registro.
 - Cada versión firmada ocupa hasta 4 MiB y 256 archivos. Un conjunto alcanza 64 paquetes como máximo.

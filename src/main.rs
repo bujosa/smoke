@@ -1184,7 +1184,7 @@ fn cmd_add(args: &Args) -> i32 {
         }
     } else {
         eprintln!(
-            "Specify either --path <dir> or --git <url> when adding '{}'.",
+            "Say where '{}' comes from: --path <dir>, --git <url> or --registry <dir|url> --version x.y.z.",
             pkg_name
         );
         return 1;
