@@ -13,7 +13,7 @@ This roadmap tracks Smoke's evolution from `v1.8.0` toward `v2.0.0`.
 
 ## Next (`v1.9.0`)
 
-- [x] **Zarpa**: application framework for internal tools (`app` block, `smoke new zarpa`, `smoke eject`).
+- [x] **Smokestack**: application framework for internal tools (`app` block, `smoke new smokestack`, `smoke eject`).
 - [ ] **Public VS Code Marketplace & Open VSX Launch**: Automated publish pipeline (workflow ready in `bujosa/onza-vscode`).
 - [ ] **Hosted Public Registry**: Public deployment of `apps/smoke-registry` with Ed25519 publisher signing & verified pure-package badges.
 - [ ] **Step-Through Debugger (DAP)**: Debug Adapter Protocol integration in `smoke` and its VS Code extension for breakpoints and variable inspection.

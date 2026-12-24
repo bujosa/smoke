@@ -13,9 +13,9 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - New projects ignore their data directory in Git. The `.gitignore` of earlier starters only named `.aether-data`, so check that `.onza-data` is not in your repository.
 - C11 binaries store uploads next to the database when the data directory has an earlier name.
 
-### Zarpa, the application framework
-- An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/zarpa.md](docs/zarpa.md).
-- `onza new zarpa <name>` starts a project and `onza eject [--write]` hands over the source Zarpa writes.
+### Smokestack, the application framework
+- An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/smokestack.md](docs/smokestack.md).
+- `smoke new smokestack <name>` starts a project and `smoke eject [--write]` hands over the source Smokestack writes.
 - `app` and `resource` are only special at the start of the block. Existing programs that use them as names keep working.
 
 ### Views

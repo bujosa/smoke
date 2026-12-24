@@ -1,4 +1,4 @@
-// Una aplicación completa con Zarpa: cuentas, permisos, API, listas y formularios.
+// Una aplicación completa con Smokestack: cuentas, permisos, API, listas y formularios.
 //   smoke dev examples/taller.smoke
 // `smoke eject examples/taller.smoke` muestra el código Smoke que escribe por ti.
 enum Estado { Pendiente, EnCurso, Listo }
@@ -22,7 +22,7 @@ model Orden {
   id: String
   titulo: String
   @ref(Cliente) @index cliente: String
-  @ref(ZarpaAccount, set_null) @index responsable: Option<String> = None
+  @ref(StackAccount, set_null) @index responsable: Option<String> = None
   estado: Estado = Estado.Pendiente
   horas: Float where horas >= 0.0 = 0.0
   fecha_entrega: String = ""
@@ -52,7 +52,7 @@ model Cuentas { pendientes: Int, horas: Float }
 service Resumen {
   @get "/api/resumen"
   fn ver() -> Result<Cuentas, String> uses [auth.user, db.read] {
-    let _ = zarpa_member()?
+    let _ = stack_member()?
     let abiertas = db.where("Orden", estado_ne: Estado.Listo)
     ok(Cuentas(pendientes: abiertas.len(), horas: abiertas.reduce(0.0, (suma, orden) => suma + orden.horas)))
   }
@@ -70,7 +70,7 @@ view PaginaResumen() uses [ui, net, storage.local] {
   on_mount { cargar() }
   on_live [Orden] { cargar() }
   render {
-    ZarpaShell(section: "/resumen", title: "Resumen") {
+    StackShell(section: "/resumen", title: "Resumen") {
       Heading("Resumen")
       Text("Órdenes sin terminar: {pendientes}")
       Text("Horas previstas: {horas}")
@@ -87,8 +87,8 @@ test "solo entra quien tiene una cuenta" {
 }
 
 test "el resumen cuenta las órdenes sin terminar" {
-  db.insert("ZarpaAccount", ZarpaAccount(id: "ana", name: "Ana", email: "ana@taller.example", password: "x"))
-  db.insert("ZarpaSession", ZarpaSession(id: "s", account: "ana", expires: now() + 60000))
+  db.insert("StackAccount", StackAccount(id: "ana", name: "Ana", email: "ana@taller.example", password: "x"))
+  db.insert("StackSession", StackSession(id: "s", account: "ana", expires: now() + 60000))
   auth.act_as("s", "session")
   let cliente = ClienteApi.create("Rosa").unwrap()
   let _ = OrdenApi.create(titulo: "Frenos", cliente: cliente.id, horas: 1.5).unwrap()

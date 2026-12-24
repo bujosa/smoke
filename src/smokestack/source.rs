@@ -1,9 +1,19 @@
-//! Writes the Smoke source of a Zarpa application.
+//! Writes the Smoke source of a Smokestack application.
 use super::words::{self, Lang};
 use super::{App, Field, Kind, Resource};
 
 const ACCOUNTS: &str = include_str!("accounts.smoke");
 const RESOURCE: &str = include_str!("resource.smoke");
+
+/// Whether the source of an app calls a function with this name, so that a
+/// parameter or a state with the same name would hide it.
+pub fn calls(name: &str) -> bool {
+    name.starts_with("stack_")
+        && (ACCOUNTS.contains(&format!("\nfn {name}("))
+            || ["_page", "_label", "_tone"]
+                .iter()
+                .any(|end| name.ends_with(end)))
+}
 /// Most options a selector loads. Above this it also offers a search.
 const OPTIONS: usize = 200;
 
@@ -75,7 +85,7 @@ pub(super) fn app(app: &App) -> String {
         .iter()
         .map(|(label, path)| {
             format!(
-                "Link({}, to: {}, class: \"z-nav-link\", current: section == {})",
+                "Link({}, to: {}, class: \"s-nav-link\", current: section == {})",
                 quote(label),
                 quote(path),
                 quote(path)
@@ -120,11 +130,11 @@ fn routes(app: &App) -> Vec<(String, String)> {
         }
     }
     for (path, view) in [
-        ("/sign-in", "ZarpaSignIn"),
-        ("/team", "ZarpaTeam"),
-        ("/team/new", "ZarpaNewPerson"),
-        ("/team/:id", "ZarpaPerson"),
-        ("/account", "ZarpaMyAccount"),
+        ("/sign-in", "StackSignIn"),
+        ("/team", "StackTeam"),
+        ("/team/new", "StackNewPerson"),
+        ("/team/:id", "StackPerson"),
+        ("/account", "StackMyAccount"),
     ] {
         all.push((path.into(), view.into()));
     }
@@ -155,8 +165,8 @@ fn tidy(source: &str) -> String {
 fn access_test(app: &App) -> String {
     let refused = quote(&format!("401: {}", words::get(app.lang, "signed_out")));
     let mut calls = vec![
-        "ZarpaAccounts.me()".to_string(),
-        "ZarpaAccounts.people()".into(),
+        "StackAccounts.me()".to_string(),
+        "StackAccounts.people()".into(),
     ];
     for resource in &app.resources {
         let api = format!("{}Api", resource.model);
@@ -245,11 +255,11 @@ fn join(lines: impl IntoIterator<Item = String>) -> String {
 }
 
 fn label_fn(resource: &Resource, field: &Field) -> String {
-    format!("zarpa_{}_{}_label", resource.snake, field.name)
+    format!("stack_{}_{}_label", resource.snake, field.name)
 }
 
 fn tone_fn(resource: &Resource, field: &Field) -> String {
-    format!("zarpa_{}_{}_tone", resource.snake, field.name)
+    format!("stack_{}_{}_tone", resource.snake, field.name)
 }
 
 /// The checks a service makes before it writes.
@@ -313,7 +323,7 @@ fn cells(app: &App, resource: &Resource, columns: &[&Field], from: &str) -> Stri
     join(columns.iter().enumerate().map(|(i, f)| {
         let value = format!("item.{}", f.name);
         if i == 0 {
-            return format!("Text({value}, class: \"z-cell z-first\")");
+            return format!("Text({value}, class: \"s-cell s-first\")");
         }
         let one = |value: &str| match &f.kind {
             Kind::Text { .. } => format!("Text({value})"),
@@ -343,15 +353,15 @@ fn cells(app: &App, resource: &Resource, columns: &[&Field], from: &str) -> Stri
             one(&value)
         };
         let class = match f.kind {
-            Kind::Int | Kind::Float => "z-cell z-num",
+            Kind::Int | Kind::Float => "s-cell s-num",
             Kind::Choice { .. } if !badge => {
                 badge = true;
-                "z-cell z-state"
+                "s-cell s-state"
             }
-            _ => "z-cell",
+            _ => "s-cell",
         };
         format!(
-            "Row(class: \"{class}\") {{\nText({}, class: \"z-tag\")\n{shown}\n}}",
+            "Row(class: \"{class}\") {{\nText({}, class: \"s-tag\")\n{shown}\n}}",
             quote(&f.label)
         )
     }))
@@ -360,9 +370,9 @@ fn cells(app: &App, resource: &Resource, columns: &[&Field], from: &str) -> Stri
 fn headers(columns: &[&Field]) -> String {
     join(columns.iter().map(|f| {
         let class = if matches!(f.kind, Kind::Int | Kind::Float) {
-            "z-cell z-num"
+            "s-cell s-num"
         } else {
-            "z-cell"
+            "s-cell"
         };
         format!("Text({}, class: \"{class}\")", quote(&f.label))
     }))
@@ -381,7 +391,7 @@ fn control(app: &App, f: &Field, blocked: &str) -> String {
     let control = match &f.kind {
         Kind::Bool => {
             return format!(
-                "Row(class: \"z-check\") {{\nCheckbox(checked: bind {state}, label: {label}, disabled: {blocked})\nText({label}, class: \"z-label\")\n}}"
+                "Row(class: \"s-check\") {{\nCheckbox(checked: bind {state}, label: {label}, disabled: {blocked})\nText({label}, class: \"s-label\")\n}}"
             )
         }
         Kind::Text { long: true, .. } => {
@@ -426,7 +436,7 @@ fn control(app: &App, f: &Field, blocked: &str) -> String {
                 .find(|r| r.model == *model && !r.admin_writes)
             {
                 out.push_str(&format!(
-                    "\nif !loading && !many_{name} && choices_{name}.is_empty() {{ Link({}, to: \"/{}/new\", class: \"z-hint\") }}",
+                    "\nif !loading && !many_{name} && choices_{name}.is_empty() {{ Link({}, to: \"/{}/new\", class: \"s-hint\") }}",
                     quote(&target.add(app.lang)),
                     target.slug
                 ));
@@ -434,7 +444,7 @@ fn control(app: &App, f: &Field, blocked: &str) -> String {
             out
         }
     };
-    format!("Column(class: \"z-field\") {{\nText({label}, class: \"z-label\")\n{control}\n}}")
+    format!("Column(class: \"s-field\") {{\nText({label}, class: \"s-label\")\n{control}\n}}")
 }
 
 /// Text built from the enum field a list can be filtered by: the field, its
@@ -503,7 +513,7 @@ fn resource(app: &App, index: usize) -> String {
             .map(|(f, _, _)| format!("{0}_names: {0}_names", f.name))
             .collect();
         helpers.push(format!(
-            "// Adds the names of linked records, with one query for each kind.\nfn zarpa_{}_page(items: List<{model}>, total: Int) -> {model}Page uses [db.read] {{\n{}\n{model}Page(items: items, total: total, {})\n}}",
+            "// Adds the names of linked records, with one query for each kind.\nfn stack_{}_page(items: List<{model}>, total: Int) -> {model}Page uses [db.read] {{\n{}\n{model}Page(items: items, total: total, {})\n}}",
             r.snake,
             join(loads),
             names.join(", ")
@@ -513,7 +523,7 @@ fn resource(app: &App, index: usize) -> String {
         if links_here.is_empty() {
             format!("{model}Page(items: items, total: {count})")
         } else {
-            format!("zarpa_{}_page(items, {count})", r.snake)
+            format!("stack_{}_page(items, {count})", r.snake)
         }
     };
 
@@ -522,10 +532,10 @@ fn resource(app: &App, index: usize) -> String {
         let name = &f.name;
         let target = quote(target);
         lookups.push(format!(
-            "// Options for a selector. `keep` stays in the list even when it does not match.\n@get \"/options/{name}\"\nfn {name}_options(q: String = \"\", keep: String = \"\") -> Result<List<ZarpaOption>, String> uses [auth.user, db.read] {{\nlet _ = zarpa_member()?\nlet found = db.where({target}, {named_by}_contains: q.trim(), order_by: \"{named_by}\", limit: {OPTIONS}).map((item) => ZarpaOption(id: item.id, label: item.{named_by}))\nif keep == \"\" || found.any((item) => item.id == keep) {{ return ok(found) }}\nmatch db.find({target}, keep) {{\nSome(item) => ok([ZarpaOption(id: item.id, label: item.{named_by})].concat(found))\nNone => ok(found)\n}}\n}}\n"
+            "// Options for a selector. `keep` stays in the list even when it does not match.\n@get \"/options/{name}\"\nfn {name}_options(q: String = \"\", keep: String = \"\") -> Result<List<StackOption>, String> uses [auth.user, db.read] {{\nlet _ = stack_member()?\nlet found = db.where({target}, {named_by}_contains: q.trim(), order_by: \"{named_by}\", limit: {OPTIONS}).map((item) => StackOption(id: item.id, label: item.{named_by}))\nif keep == \"\" || found.any((item) => item.id == keep) {{ return ok(found) }}\nmatch db.find({target}, keep) {{\nSome(item) => ok([StackOption(id: item.id, label: item.{named_by})].concat(found))\nNone => ok(found)\n}}\n}}\n"
         ));
         lookups.push(format!(
-            "@get \"/by/{name}/:id\"\nfn by_{name}(id: String) -> Result<{model}Page, String> uses [auth.user, db.read] {{\nlet _ = zarpa_member()?\nlet items = db.where(\"{model}\", {name}: id, order_by: \"{}\", limit: 10)\nok({})\n}}\n",
+            "@get \"/by/{name}/:id\"\nfn by_{name}(id: String) -> Result<{model}Page, String> uses [auth.user, db.read] {{\nlet _ = stack_member()?\nlet items = db.where(\"{model}\", {name}: id, order_by: \"{}\", limit: 10)\nok({})\n}}\n",
             r.order,
             page_of(&format!("db.count(\"{model}\", {name}: id)"))
         ));
@@ -555,7 +565,7 @@ fn resource(app: &App, index: usize) -> String {
             _ => format!("state field_{}: String = {}", f.name, f.start),
         }];
         if matches!(f.kind, Kind::Link { .. }) {
-            out.push(format!("state choices_{}: List<ZarpaOption> = []", f.name));
+            out.push(format!("state choices_{}: List<StackOption> = []", f.name));
             out.push(format!("state many_{}: Bool = false", f.name));
             out.push(format!("state find_{}: String = \"\"", f.name));
         }
@@ -618,7 +628,7 @@ fn resource(app: &App, index: usize) -> String {
         let name = &f.name;
         match &f.kind {
             Kind::Text { .. } | Kind::Link { .. } if f.optional => {
-                format!("zarpa_optional(field_{name})")
+                format!("stack_optional(field_{name})")
             }
             Kind::Text { .. } | Kind::Link { .. } | Kind::Bool => format!("field_{name}"),
             _ if f.optional => format!("value_{name}"),
@@ -665,7 +675,7 @@ fn resource(app: &App, index: usize) -> String {
             other.many.clone()
         };
         format!(
-            "if {state}.total > 0 {{\nColumn(class: \"z-related\") {{\nHeading({}, class: \"z-section\")\nColumn(class: \"z-table z-cols-{}\") {{\nRow(class: \"z-row z-head\") {{\n{}\n}}\nfor item in {state}.items {{\nLink(to: \"/{}/{{item.id}}\", class: \"z-row z-item\", key: item.id) {{\n{}\n}}\n}}\n}}\nif {state}.total > 10 {{ Text({}, class: \"z-hint\") }}\n}}\n}}",
+            "if {state}.total > 0 {{\nColumn(class: \"s-related\") {{\nHeading({}, class: \"s-section\")\nColumn(class: \"s-table s-cols-{}\") {{\nRow(class: \"s-row s-head\") {{\n{}\n}}\nfor item in {state}.items {{\nLink(to: \"/{}/{{item.id}}\", class: \"s-row s-item\", key: item.id) {{\n{}\n}}\n}}\n}}\nif {state}.total > 10 {{ Text({}, class: \"s-hint\") }}\n}}\n}}",
             quote(&title),
             shown.len(),
             headers(&shown),
@@ -733,9 +743,9 @@ fn resource(app: &App, index: usize) -> String {
             (
                 "writer",
                 if r.admin_writes {
-                    "zarpa_admin"
+                    "stack_admin"
                 } else {
-                    "zarpa_member"
+                    "stack_member"
                 }
                 .into(),
             ),
@@ -791,7 +801,7 @@ fn resource(app: &App, index: usize) -> String {
                 "filter_buttons",
                 filter_text(&|f, name, _| {
                     format!(
-                        "Row(class: \"z-filters\") {{\nButton(label: {}, variant: \"ghost\", size: \"sm\", active: filter == \"\", on_click: () => show(\"\"))\nfor value in {name}.values() {{\nButton(label: {}(value), variant: \"ghost\", size: \"sm\", key: value.to_string(), active: filter == value.to_string(), on_click: () => show(value.to_string()))\n}}\n}}",
+                        "Row(class: \"s-filters\") {{\nButton(label: {}, variant: \"ghost\", size: \"sm\", active: filter == \"\", on_click: () => show(\"\"))\nfor value in {name}.values() {{\nButton(label: {}(value), variant: \"ghost\", size: \"sm\", key: value.to_string(), active: filter == value.to_string(), on_click: () => show(value.to_string()))\n}}\n}}",
                         quote(word("all")),
                         label_fn(r, f)
                     )
@@ -842,7 +852,7 @@ fn resource(app: &App, index: usize) -> String {
                 "write_mount",
                 only(
                     r.admin_writes,
-                    "may_write = storage.get(\"zarpa.admin\") == \"true\"",
+                    "may_write = storage.get(\"smokestack.admin\") == \"true\"",
                 ),
             ),
             ("if_write", only(r.admin_writes, "if may_write { ")),
@@ -878,7 +888,7 @@ fn resource(app: &App, index: usize) -> String {
                 "choice_actions",
                 join(links_here.iter().map(|(f, _, _)| {
                     format!(
-                        "fn load_{0}() uses [ui, net] {{\nlet asked = find_{0}\nmatch {model}Api.{0}_options(asked, field_{0}) {{\nOk(found) => {{ if asked == find_{0} {{ choices_{0} = found }} }}\nErr(reason) => {{ problem = zarpa_failed(reason) }}\n}}\n}}",
+                        "fn load_{0}() uses [ui, net] {{\nlet asked = find_{0}\nmatch {model}Api.{0}_options(asked, field_{0}) {{\nOk(found) => {{ if asked == find_{0} {{ choices_{0} = found }} }}\nErr(reason) => {{ problem = stack_failed(reason) }}\n}}\n}}",
                         f.name
                     )
                 })),

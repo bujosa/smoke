@@ -50,7 +50,7 @@ pub struct Program {
     pub stylesheets: Vec<Stylesheet>,
     /// Application-wide named themes, collected across source modules.
     pub themes: Vec<crate::theme::Theme>,
-    /// Zarpa applications, expanded into ordinary declarations before resolution.
+    /// Smokestack applications, expanded into ordinary declarations before resolution.
     pub apps: Vec<AppDecl>,
     /// The parser skipped source text it could not understand, so declarations
     /// may be missing. Later stages would only report the consequences.

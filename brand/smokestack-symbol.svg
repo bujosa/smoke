@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 146" role="img" aria-label="Smokestack">
+<g fill="#0B0C0D">
+<path transform="translate(15) scale(.7)" d="M30 110C30 91 47 89 47 72C47 54 11 53 11 29C11 10 38 0 72 2C52 8 43 15 43 26C43 43 89 44 89 73C89 91 70 92 70 110Z"/>
+<path fill="#FF5A1F" d="M22 77H78V96H22Z"/>
+<path d="M22 102H78V121H22ZM22 127H78V146H22Z"/>
+</g>
+</svg>

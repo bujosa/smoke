@@ -1,9 +1,14 @@
-# Zarpa, the application framework of Smoke
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../brand/smokestack-dark.svg">
+  <img src="../brand/smokestack.svg" alt="Smokestack" width="420">
+</picture>
 
-Zarpa turns models into the internal tool you would otherwise write by hand: accounts, permissions, an HTTP API, lists, forms and a page frame. You say which models a person works with, and Zarpa writes ordinary Smoke source before the compiler checks your program. Every target compiles that source, and you can read it or take it over at any time.
+# Smokestack, the application framework of Smoke
+
+Smokestack turns models into the internal tool you would otherwise write by hand: accounts, permissions, an HTTP API, lists, forms and a page frame. You say which models a person works with, and Smokestack writes ordinary Smoke source before the compiler checks your program. Every target compiles that source, and you can read it or take it over at any time.
 
 ```sh
-smoke new zarpa workshop
+smoke new smokestack workshop
 cd workshop
 smoke dev
 ```
@@ -26,7 +31,7 @@ model Job {
   id: String
   title: String
   @ref(Client) @index client: String
-  @ref(ZarpaAccount, set_null) @index assignee: Option<String> = None
+  @ref(StackAccount, set_null) @index assignee: Option<String> = None
   status: JobStatus = JobStatus.Open
   hours: Float where hours >= 0.0 = 0.0
   due: String = ""
@@ -59,7 +64,7 @@ A project has one `app` block, in any module.
 | --- | --- | --- |
 | `title "..."` | Name of the app | The name of the block |
 | `lang "en"` or `"es"` | Language of every text and of the document | `"en"` |
-| `accent "#0F766E"` | Color of buttons, links and focus. Zarpa picks a readable text color and a lighter shade for dark mode | A dark neutral |
+| `accent "#0F766E"` | Color of buttons, links and focus. Smokestack picks a readable text color and a lighter shade for dark mode | Black on white, white on black, and an orange focus ring |
 | `link "Reports" -> "/reports"` | One more entry in the navigation, for a page of yours | |
 | `resource Model { ... }` | A model people work with | |
 
@@ -83,7 +88,7 @@ The navigation follows the order of the block. `/` shows the first resource.
 | `Bool` | A checkbox |
 | An enum without payloads | A selection, and a badge in the list |
 | `@ref(Model)` | A selection with the names of the records, searchable when there are many |
-| `@ref(ZarpaAccount)` | A person of the team |
+| `@ref(StackAccount)` | A person of the team |
 | `Option<T>` | The same, and it may stay empty |
 | `where` | Checked before saving, with a message that names the field |
 | `@unique` | Checked before saving: "Another record already uses this value" |
@@ -103,7 +108,7 @@ The address comes from the title of the resource. `Órdenes de trabajo` lives at
 | `POST /api/jobs` | The new record. Fields with a default are optional |
 | `PUT /api/jobs/:id` | The changed record. Send every field |
 | `DELETE /api/jobs/:id` | `true` |
-| `POST /api/zarpa/session` | `{ token, name, admin }` for `email` and `password` |
+| `POST /api/stack/session` | `{ token, name, admin }` for `email` and `password` |
 
 Send the token as `Authorization: Bearer ...`. Sessions last seven days and live in the database: signing out, removing a person or changing a password ends them at once. The role is read from the database on every request.
 
@@ -111,13 +116,13 @@ Set `SMOKE_AUTH_SECRET` to a random value of at least 32 characters when you dep
 
 ## Your own pages and services
 
-Everything Zarpa writes is available to the rest of your program.
+Everything Smokestack writes is available to the rest of your program.
 
 ```smoke
 service Reports {
   @get "/api/reports/pending"
   fn pending() -> Result<Int, String> uses [auth.user, db.read] {
-    let me = zarpa_member()?     // or zarpa_admin()? for administrators
+    let me = stack_member()?     // or stack_admin()? for administrators
     ok(db.count("Job", assignee: Some(me.id), status_ne: JobStatus.Done))
   }
 }
@@ -128,7 +133,7 @@ view ReportsPage() uses [ui, net, storage.local] {
     if let Ok(found) = Reports.pending() { count = found }
   }
   render {
-    ZarpaShell(section: "/reports", title: "Reports") {
+    StackShell(section: "/reports", title: "Reports") {
       Heading("Reports")
       Text("You have {count} jobs to finish")
     }
@@ -138,26 +143,26 @@ view ReportsPage() uses [ui, net, storage.local] {
 route "/reports" -> ReportsPage
 ```
 
-- `zarpa_member()` and `zarpa_admin()` return the signed-in account or a `401` or `403`.
-- `ZarpaShell(section, title)` is the frame of every page. `section` marks the current entry of the navigation.
-- To replace a page, declare its route: with `route "/jobs/:id" -> MyJob` in your program Zarpa leaves its own out.
-- The services are `JobApi.list`, `by_id`, `create`, `update` and `remove`. In a test, `auth.act_as` signs in with the id of a `ZarpaSession`. The example shows how.
-- Import a stylesheet to change the look. The colors are the custom properties that start with `--z-` on `.zarpa`, and yours come after the ones of Zarpa.
+- `stack_member()` and `stack_admin()` return the signed-in account or a `401` or `403`.
+- `StackShell(section, title)` is the frame of every page. `section` marks the current entry of the navigation.
+- To replace a page, declare its route: with `route "/jobs/:id" -> MyJob` in your program Smokestack leaves its own out.
+- The services are `JobApi.list`, `by_id`, `create`, `update` and `remove`. In a test, `auth.act_as` signs in with the id of a `StackSession`. The example shows how.
+- Import a stylesheet to change the look. The colors are the custom properties that start with `--stack-` on `.smokestack`, and yours come after the ones of Smokestack.
 
 ## Eject
 
 ```sh
-smoke eject            # print the source Zarpa writes
+smoke eject            # print the source Smokestack writes
 smoke eject --write    # put it in your file, in place of the app block
 ```
 
-The second form also saves the styles as `zarpa.css` beside the file. It checks the result first and changes nothing when there is an error. From then on it is your code: Zarpa has no runtime and no hidden parts to depend on.
+The second form also saves the styles as `smokestack.css` beside the file. It checks the result first and changes nothing when there is an error. From then on it is your code: Smokestack has no runtime and no hidden parts to depend on.
 
 ## Limits
 
 - One `app` block and two roles. For rules on single records write a service.
 - A form edits one record. Lists inside a record are other models that point at it.
 - Renaming a model or a field starts an empty table or column, as in any Smoke program. See `smoke migrate --from`.
-- `--target mongo` works, but MongoDB has no links between records: removing a person leaves their id in the records that named them. `--target mysql` compiles and has not been tried with Zarpa on a real server.
+- `--target mongo` works, but MongoDB has no links between records: removing a person leaves their id in the records that named them. `--target mysql` compiles and has not been tried with Smokestack on a real server.
 - The frame and the forms are styled for the web. `--target mobile` compiles the same pages with the plain look of the mobile components.
-- An address that Zarpa uses (`/team`, `/account`, `/sign-in`, `/api`) cannot be the address of a resource. The compiler reports it as `E0054`.
+- An address that Smokestack uses (`/team`, `/account`, `/sign-in`, `/api`) cannot be the address of a resource. The compiler reports it as `E0054`.

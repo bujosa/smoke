@@ -1,4 +1,4 @@
-//! The texts a Zarpa app shows. One table, so a missing translation cannot compile.
+//! The texts a Smokestack app shows. One table, so a missing translation cannot compile.
 
 /// Key, English, Spanish.
 const WORDS: &[(&str, &str, &str)] = &[
@@ -215,7 +215,7 @@ pub fn get(lang: Lang, key: &str) -> &'static str {
     let (_, en, es) = WORDS
         .iter()
         .find(|(k, _, _)| *k == key)
-        .unwrap_or_else(|| panic!("zarpa: unknown text '{key}'"));
+        .unwrap_or_else(|| panic!("smokestack: unknown text '{key}'"));
     match lang {
         Lang::En => en,
         Lang::Es => es,

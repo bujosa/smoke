@@ -1,4 +1,4 @@
-//! Zarpa: the `app` block, the source it stands for, `smoke eject` and the
+//! Smokestack: the `app` block, the source it stands for, `smoke eject` and the
 //! application it makes on both servers.
 
 #[cfg(unix)]
@@ -31,14 +31,14 @@ fn with_models(source: &str) -> (String, CompileOutput) {
     (source, result)
 }
 
-/// The Smoke source Zarpa wrote for a program without errors.
+/// The Smoke source Smokestack wrote for a program without errors.
 fn generated(result: &CompileOutput) -> &str {
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
     let file = result
         .files
         .entries
         .iter()
-        .find(|e| e.abs_path.is_none() && e.file.name.starts_with("zarpa:"));
+        .find(|e| e.abs_path.is_none() && e.file.name.starts_with("smokestack:"));
     &file.expect("the generated file").file.source
 }
 
@@ -71,10 +71,10 @@ fn a_mistake_is_reported_once_where_it_was_written() {
         (plan("id: String name: String page: Int"), "E0054", "page", "Rename the field"),
         (plan("id: String size: Int"), "E0054", "Plan", "names a record"),
         (plan("name: String"), "E0054", "Plan", "cannot be stored"),
-        ("fn zarpa_member() -> Int { 1 }\napp X { resource Item }".into(), "E0054", "zarpa_member", "already declares"),
+        ("fn stack_member() -> Int { 1 }\napp X { resource Item }".into(), "E0054", "stack_member", "already declares"),
         // A view that uses the frame of a broken app is not a second mistake.
         (
-            "app X { resource Itm }\nview V() uses [ui] { render { ZarpaShell(section: \"\", title: \"a\") { Text(\"b\") } } }".into(),
+            "app X { resource Itm }\nview V() uses [ui] { render { StackShell(section: \"\", title: \"a\") { Text(\"b\") } } }".into(),
             "E0054",
             "Itm",
             "no model",
@@ -128,13 +128,13 @@ fn the_form_leaves_alone_what_the_program_fills_in() {
         let create = &source[at..][source[at..].find("fn create(").unwrap()..];
         create.lines().nth(1).unwrap().trim().to_string()
     };
-    assert_eq!(writer("ItemApi"), "let _ = zarpa_member()?");
-    assert_eq!(writer("TagApi"), "let _ = zarpa_admin()?");
+    assert_eq!(writer("ItemApi"), "let _ = stack_member()?");
+    assert_eq!(writer("TagApi"), "let _ = stack_admin()?");
 }
 
 #[test]
-fn a_route_of_the_project_replaces_the_page_of_zarpa() {
-    let page = "view Mine(which: String) uses [ui, net, storage.local] {\n  render { ZarpaShell(section: \"/items\", title: \"Mine\") { Text(which) } }\n}\nroute \"/items/:which\" -> Mine\napp X { resource Item }";
+fn a_route_of_the_project_replaces_the_page_of_smokestack() {
+    let page = "view Mine(which: String) uses [ui, net, storage.local] {\n  render { StackShell(section: \"/items\", title: \"Mine\") { Text(which) } }\n}\nroute \"/items/:which\" -> Mine\napp X { resource Item }";
     let (_, result) = with_models(page);
     let source = generated(&result);
     assert!(
@@ -154,7 +154,7 @@ fn the_language_of_the_app_reaches_the_document() {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("smoke_zarpa_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_smokestack_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -185,11 +185,11 @@ fn eject_gives_the_source_back_without_changing_the_app() {
     assert_eq!(std::fs::read_to_string(dir.join("app.smoke")).unwrap(), app);
 
     // A stylesheet with other rules is never overwritten.
-    std::fs::write(dir.join("zarpa.css"), "body { color: red }").unwrap();
+    std::fs::write(dir.join("smokestack.css"), "body { color: red }").unwrap();
     let (ok, message) = smoke(&dir, &["eject", "app.smoke", "--write"]);
     assert!(!ok && message.contains("already exists"), "{message}");
     assert_eq!(std::fs::read_to_string(dir.join("app.smoke")).unwrap(), app);
-    std::fs::remove_file(dir.join("zarpa.css")).unwrap();
+    std::fs::remove_file(dir.join("smokestack.css")).unwrap();
 
     let (ok, message) = smoke(&dir, &["eject", "app.smoke", "--write"]);
     assert!(ok, "{message}");
@@ -218,7 +218,7 @@ fn eject_gives_the_source_back_without_changing_the_app() {
 fn the_editor_never_points_at_the_generated_file() {
     use aether::json_parse::parse_json;
     let dir = temp_dir("editor").canonicalize().unwrap();
-    let source = "model Tag {\n  id: String\n  name: String\n}\n\napp Shop { resource Tag }\n\nfn who() -> Result<String, String> uses [auth.user, db.read] {\n  let me = zarpa_member()?\n  ok(me.name)\n}\n";
+    let source = "model Tag {\n  id: String\n  name: String\n}\n\napp Shop { resource Tag }\n\nfn who() -> Result<String, String> uses [auth.user, db.read] {\n  let me = stack_member()?\n  ok(me.name)\n}\n";
     std::fs::write(dir.join("app.smoke"), source).unwrap();
     let uri = aether::lsp::path_to_uri(&dir.join("app.smoke"));
     let mut server = aether::lsp::LspServer::new();
@@ -233,12 +233,12 @@ fn the_editor_never_points_at_the_generated_file() {
             .join("\n")
     };
     // The name of the app stands for everything written from it.
-    let found = ask("definition", 8, "zarpa_member");
+    let found = ask("definition", 8, "stack_member");
     assert!(found.contains(r#""line":5,"character":4"#), "{found}");
-    assert!(ask("hover", 8, "zarpa_member").contains("ZarpaAccount"));
-    assert!(ask("rename", 8, "zarpa_member").contains(r#""result":null"#));
+    assert!(ask("hover", 8, "stack_member").contains("StackAccount"));
+    assert!(ask("rename", 8, "stack_member").contains(r#""result":null"#));
     let renamed = ask("rename", 0, "Tag");
-    assert!(!renamed.contains("zarpa:"), "{renamed}");
+    assert!(!renamed.contains("smokestack:"), "{renamed}");
     assert_eq!(renamed.matches(r#""newText""#).count(), 2, "{renamed}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -271,7 +271,7 @@ mod http {
         for path in [
             "/api/clientes",
             "/api/clientes/x",
-            "/api/zarpa/people",
+            "/api/stack/people",
             "/api/resumen",
         ] {
             ask("GET", path, "", "", 401);
@@ -280,11 +280,11 @@ mod http {
         ask("POST", "/api/clientes", "", r#"{"nombre":"Rosa"}"#, 401);
 
         // The first account is the administrator, and there is only one first account.
-        assert_eq!(ask("GET", "/api/zarpa/setup", "", "", 200), "true");
+        assert_eq!(ask("GET", "/api/stack/setup", "", "", 200), "true");
         let owner = r#"{"name":"Ana","email":"Ana@taller.example","password":"una-clave-larga"}"#;
-        let ana = text(&ask("POST", "/api/zarpa/setup", "", owner, 200), "token");
-        ask("POST", "/api/zarpa/setup", "", owner, 403);
-        let people = ask("GET", "/api/zarpa/people", &ana, "", 200);
+        let ana = text(&ask("POST", "/api/stack/setup", "", owner, 200), "token");
+        ask("POST", "/api/stack/setup", "", owner, 403);
+        let people = ask("GET", "/api/stack/people", &ana, "", 200);
         assert!(
             !people.contains("password") && !people.contains("scrypt"),
             "{people}"
@@ -294,15 +294,15 @@ mod http {
                 r#"{{"name":"Leo","email":"leo@taller.example","role":"{role}","password":"otra-clave-larga"}}"#
             )
         };
-        ask("POST", "/api/zarpa/people", &ana, &person("root"), 400);
+        ask("POST", "/api/stack/people", &ana, &person("root"), 400);
         let leo_id = text(
-            &ask("POST", "/api/zarpa/people", &ana, &person("member"), 200),
+            &ask("POST", "/api/stack/people", &ana, &person("member"), 200),
             "id",
         );
-        ask("POST", "/api/zarpa/people", &ana, &person("member"), 409);
+        ask("POST", "/api/stack/people", &ana, &person("member"), 409);
         ask(
             "POST",
-            "/api/zarpa/session",
+            "/api/stack/session",
             "",
             r#"{"email":"leo@taller.example","password":"no-es-esta"}"#,
             400,
@@ -310,7 +310,7 @@ mod http {
         let leo = text(
             &ask(
                 "POST",
-                "/api/zarpa/session",
+                "/api/stack/session",
                 "",
                 r#"{"email":"leo@taller.example","password":"otra-clave-larga"}"#,
                 200,
@@ -359,7 +359,7 @@ mod http {
             200,
         );
         assert!(ask("GET", "/api/repuestos", &leo, "", 200).contains("Filtro"));
-        ask("GET", "/api/zarpa/people", &leo, "", 403);
+        ask("GET", "/api/stack/people", &leo, "", 403);
 
         // A link has to exist, and keeps its record from being deleted.
         ask(
@@ -404,7 +404,7 @@ mod http {
         // Removing a person ends their sessions and frees their orders.
         ask(
             "DELETE",
-            &format!("/api/zarpa/people/{leo_id}"),
+            &format!("/api/stack/people/{leo_id}"),
             &ana,
             "",
             200,
@@ -421,7 +421,7 @@ mod http {
             order.contains("Luces") && order.contains("\"responsable\":null"),
             "{order}"
         );
-        let (status, _) = server.call("DELETE", "/api/zarpa/people/owner", &ana, "");
+        let (status, _) = server.call("DELETE", "/api/stack/people/owner", &ana, "");
         assert!(
             (400..500).contains(&status),
             "the last administrator stays: {status}"
@@ -435,17 +435,17 @@ mod http {
             200,
         );
         ask("DELETE", &format!("/api/clientes/{rosa}"), &ana, "", 200);
-        ask("DELETE", "/api/zarpa/session", &ana, "", 200);
+        ask("DELETE", "/api/stack/session", &ana, "", 200);
         ask("GET", "/api/clientes", &ana, "", 401);
     }
 
     #[test]
     fn the_app_works_in_a_c11_binary() {
-        check(&Server::native("zarpa_c11", PROGRAM));
+        check(&Server::native("stack_c11", PROGRAM));
     }
 
     #[test]
     fn the_app_works_on_the_javascript_server() {
-        check(&Server::javascript("zarpa_js", PROGRAM));
+        check(&Server::javascript("smokestack_js", PROGRAM));
     }
 }
