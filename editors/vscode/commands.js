@@ -24,10 +24,54 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
       });
       return JSON.parse(stdout);
     } catch (err) {
-      output.appendLine(err.stdout || err.stderr || err.message);
+      const report = parseReport(err.stdout) || parseReport(err.stderr);
+      // Failed tests and pending fixes also end with an error status.
+      if (report && !report.diagnostics && !report.error) return report;
+      if (report?.diagnostics) {
+        for (const d of report.diagnostics) {
+          output.appendLine(`${d.severity}[${d.code}]: ${d.message}`);
+          output.appendLine(`  ${link(cwd, d.file, d.span?.line, d.span?.col)}`);
+          if (d.hint) output.appendLine(`  hint: ${d.hint}`);
+        }
+      } else {
+        output.appendLine(report?.error || err.stdout || err.stderr || err.message);
+      }
       output.show(true);
       throw new Error("Check the Smoke output for details.");
     }
+  }
+
+  function parseReport(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // VS Code turns this form into a link to the line.
+  function link(cwd, file, line, column) {
+    return `${path.resolve(cwd || ".", file || "")}:${line ?? 1}:${column ?? 1}`;
+  }
+
+  function showTests(report, cwd) {
+    output.clear();
+    for (const item of report.results || []) {
+      const badge = item.ok ? "PASS" : "FAIL";
+      output.appendLine(`  ${badge}  ${item.name} (${item.duration_ms ?? 0}ms)`);
+      if (item.ok) continue;
+      for (const line of String(item.error ?? "").split("\n")) {
+        output.appendLine(`        ${line}`);
+      }
+      if (item.file) {
+        output.appendLine(`        at ${link(cwd, item.file, item.line, item.column)}`);
+      }
+    }
+    const summary = `${report.failed ? "Black" : "White"} smoke. ${report.passed ?? 0} passed, ${report.failed ?? 0} failed`;
+    output.appendLine("\n" + summary);
+    output.show(true);
+    const show = report.failed ? "showWarningMessage" : "showInformationMessage";
+    vscode.window[show]("Smoke · " + summary);
   }
 
   function register(name, handler) {
@@ -156,6 +200,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
       },
       async () => {
         const report = await run(cwd, "verify");
+        if (report.results) return showTests(report, cwd);
         const message =
           report.tests_passed + " tests passed · " + report.artifacts.length + " build files";
         output.appendLine(message);
@@ -205,16 +250,7 @@ function registerCommands(vscode, context, binaryOrGetter, hooks = {}) {
         title: "Smoke · Running tests",
       },
       async () => {
-        const report = await run(cwd, ...args);
-        output.clear();
-        for (const item of report.results || []) {
-          const badge = item.ok ? "PASS" : "FAIL";
-          output.appendLine(`  ${badge}  ${item.name} (${item.duration_ms ?? 0}ms)`);
-        }
-        const summary = `${report.passed ?? 0} passed, ${report.failed ?? 0} failed`;
-        output.appendLine("\n" + summary);
-        output.show(true);
-        vscode.window.showInformationMessage("Smoke · " + summary);
+        showTests(await run(cwd, ...args), cwd);
       }
     );
   });

@@ -2859,7 +2859,7 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
         ),
         Err(log) => log,
     };
-    assert!(log.contains("Aether schema migration failed"), "{}", log);
+    assert!(log.contains("Smoke schema migration failed"), "{}", log);
     assert!(log.contains("added required field 'owner'"), "{}", log);
     assert!(log.contains("3 existing row(s)"), "{}", log);
 
@@ -2873,7 +2873,7 @@ fn v05_schema_evolution_adds_columns_and_rejects_breaking_changes() {
         ),
         Err(log) => log,
     };
-    assert!(log.contains("Aether schema migration failed"), "{}", log);
+    assert!(log.contains("Smoke schema migration failed"), "{}", log);
     assert!(
         log.contains("'Note.rank' changed storage type from INTEGER to TEXT"),
         "{}",

@@ -250,6 +250,15 @@ impl Diagnostic {
     }
 }
 
+/// Shows diagnostics to a person, in color when the terminal has it.
+pub fn print_diagnostics(files: &FileMap, diagnostics: &[Diagnostic]) {
+    let style = crate::style::Style::stderr();
+    for (i, d) in diagnostics.iter().enumerate() {
+        let gap = if i > 0 && !style.is_plain() { "\n" } else { "" };
+        eprint!("{gap}{}", style.diagnostic(&d.render_human_with_map(files)));
+    }
+}
+
 pub fn diagnostics_to_json(file: &SourceFile, diagnostics: &[Diagnostic]) -> String {
     let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
     let arr = diagnostics.iter().map(|d| d.to_json(file)).collect();

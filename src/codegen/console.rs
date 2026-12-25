@@ -103,17 +103,17 @@ pub fn emit(program: &Program, local: bool) -> Result<String, String> {
     }) {
         return Err("A console entry cannot use browser or mobile capabilities.".into());
     }
+    use super::js_expr::*;
+    let ctx = EmitCtx {
+        extern_file_urls: local,
+        ..EmitCtx::from_program(program)
+    };
     let mut code = if program.items.iter().any(|i| {
         matches!(i, Item::Service(_))
             || matches!(i, Item::Fn(f) if f.uses.iter().any(|e| e.name=="server.tasks" || !e.name.starts_with("server.")))
     }) {
-        super::test_runner::emit_module(program, local)
+        super::test_runner::emit_module(program, &ctx)
     } else {
-        use super::js_expr::*;
-        let ctx = EmitCtx {
-            extern_file_urls: local,
-            ..EmitCtx::from_program(program)
-        };
         let mut source = emit_core_runtime_for(program, true);
         source.push_str(&emit_enums_js(program));
         source.push_str(&emit_models_js(program, &ctx));

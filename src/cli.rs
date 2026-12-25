@@ -1,10 +1,12 @@
 //! One command catalog drives help, option validation and project entry selection.
 use super::brand;
 use aether::{
+    brand::Brand,
     checker::{closest_match, ui_prop_allowed_values, ui_prop_type_name, UI_COMPONENTS},
-    json_parse::parse_json,
+    json_parse::{parse_json, JsonVal},
     project::{build_target, discover},
     scaffold::{templates_json, STARTERS},
+    style::Style,
 };
 use aether::{codegen::BuildTarget, json::Json};
 use std::{collections::BTreeMap, path::Path};
@@ -302,7 +304,17 @@ fn help(language: usize, full: bool, packages: bool, json: bool) {
     if json {
         return help_json(language, packages.then_some("pkg"));
     }
-    println!("{} {}\n", brand().title(), env!("CARGO_PKG_VERSION"));
+    let style = Style::stdout();
+    let title = format!("{} {}", brand().title(), env!("CARGO_PKG_VERSION"));
+    if !style.is_plain() && !packages && brand() == Brand::Smoke {
+        let tagline = ["See it before it burns.", "Míralo antes de que se queme."][language];
+        println!(
+            "{}",
+            style.mark(&[style.strong(&title), style.faint(tagline)])
+        );
+    } else {
+        println!("{title}\n");
+    }
     if !packages {
         println!(
             "{}\n  {bin} new hello\n  cd hello\n  {bin} dev\n",
@@ -321,9 +333,10 @@ fn help(language: usize, full: bool, packages: bool, json: bool) {
         if packages && label[0] != "Packages" {
             continue;
         }
-        println!("{}", label[language]);
+        println!("{}", style.strong(label[language]));
         for cmd in group.iter().filter(|cmd| available(cmd)) {
-            println!("  {:12} {}", cmd.name, cmd.summary[language]);
+            let name = style.strong(&format!("{:12}", cmd.name));
+            println!("  {name} {}", cmd.summary[language]);
         }
         println!();
         if !full {
@@ -742,7 +755,7 @@ fn parse_options<'a>(
     Ok(parsed)
 }
 
-pub fn human_results(output: &str) -> Option<String> {
+pub fn human_results(output: &str, style: Style) -> Option<String> {
     let report = parse_json(output).ok()?;
     let mut text = String::new();
     let tests = report.get("results")?.as_arr()?;
@@ -752,10 +765,17 @@ pub fn human_results(output: &str) -> Option<String> {
     for test in tests {
         let name = test.get("name")?.as_str()?;
         if test.get("ok")?.as_bool()? {
-            text.push_str(&format!("  PASS  {name}\n"));
+            text.push_str(&format!("  {}  {name}\n", style.faint("PASS")));
         } else {
             let error = test.get("error")?.as_str()?.replace('\n', "\n        ");
-            text.push_str(&format!("  FAIL  {name}\n        {error}\n"));
+            text.push_str(&format!(
+                "  {}  {}\n        {error}\n",
+                style.ember("FAIL"),
+                style.strong(name)
+            ));
+            if let Some(place) = place(test) {
+                text.push_str(&format!("        {} {place}\n", style.faint("at")));
+            }
         }
         if let Some(logs) = test.get("logs").and_then(|logs| logs.as_arr()) {
             for log in logs {
@@ -765,9 +785,18 @@ pub fn human_results(output: &str) -> Option<String> {
             }
         }
     }
+    let failed = report.get("failed")?.as_i64()?;
     Some(format!(
-        "{text}\n{} passed, {} failed",
-        report.get("passed")?.as_i64()?,
-        report.get("failed")?.as_i64()?
+        "{text}\n{} {} passed, {failed} failed",
+        style.smoke(failed == 0),
+        report.get("passed")?.as_i64()?
     ))
+}
+
+/// Where a test failed, in the form that editors and terminals open.
+fn place(test: &JsonVal) -> Option<String> {
+    let file = test.get("file")?.as_str()?;
+    let line = test.get("line")?.as_i64()?;
+    let column = test.get("column")?.as_i64()?;
+    Some(format!("{file}:{line}:{column}"))
 }

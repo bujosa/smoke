@@ -113,7 +113,7 @@ pub fn run_build_with_mode(
     }
     let mut fields = vec![("ok", Json::Bool(true))];
     if verify {
-        let (ok, tests) = test_runner::run_for_target(&res.program, target, None)?;
+        let (ok, tests) = test_runner::run_for_target(&res.program, &res.files, target, None)?;
         if !ok {
             return Err(tests);
         }

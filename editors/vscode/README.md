@@ -8,20 +8,24 @@ Open any `.smoke` file to get:
 - **Editor toolbar buttons** (`Run Current File`, `Run Tests`, `Verify Project`)
 - **Status Bar menu** (`$(check) Smoke`) with quick actions and live LSP health
 - **Rich TextMate syntax highlighting & snippets** (`model`, `get`, `view`, `fn`, `test`, `spawn`, `canvas`, `field`, `shader`, `particles`, `landscape`, `theme`, `simple`)
+- **Two color themes**, `Smoke Dark` and `Smoke Light`: the code is grey and what is wrong is orange, so a mistake is the only color on the screen
 - **Automatic compiler discovery** on `PATH`, `~/.local/bin/smoke`, `/opt/homebrew/bin/smoke`, `/usr/local/bin/smoke`, and `~/.cargo/bin/smoke` (works seamlessly even when launching VS Code or Cursor from Dock/Spotlight)
 
 ## Install
 
 ### From VSIX
 ```bash
-code --install-extension smoke-vscode-1.6.0.vsix --force
+code --install-extension smoke-vscode-1.8.0.vsix --force
 # Cursor
-cursor --install-extension smoke-vscode-1.6.0.vsix --force
+cursor --install-extension smoke-vscode-1.8.0.vsix --force
 # Antigravity
-agy --install-extension smoke-vscode-1.6.0.vsix --force
+agy --install-extension smoke-vscode-1.8.0.vsix --force
 ```
 
 Or in the editor: **Extensions → `...` → Install from VSIX…**
+
+### Color theme
+Run **Preferences: Color Theme** and choose `Smoke Dark` or `Smoke Light`.
 
 ### Compiler binary
 Make sure `smoke` is installed in `~/.local/bin/smoke` (or on `PATH`), or configure **Settings → Smoke › Binary Path** (`smoke.binaryPath`).
@@ -34,7 +38,7 @@ Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) or click **`Smoke`** i
 | --- | --- |
 | **Smoke: Run Current File** | Runs the active `.smoke` (or `.oz`, `.oki`, `.toco`, `.ae`) file in the integrated terminal |
 | **Smoke: Start Dev Server** | Launches `smoke dev` with live reload |
-| **Smoke: Run Tests** | Runs inline tests in the active file or workspace |
+| **Smoke: Run Tests** | Runs inline tests in the active file or workspace and links each failure to its line |
 | **Smoke: Verify Project** | Runs `check` + `test` + `build` on the project |
 | **Smoke: Auto-Fix Current File** | Applies deterministic compiler fixes (`smoke fix`) |
 | **Smoke: Generate Module** | Previews and creates a `model`, `service`, `view`, or `crud` module |

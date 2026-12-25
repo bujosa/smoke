@@ -412,7 +412,7 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>, brand: Brand) -> Result<Str
             if res.has_errors() {
                 return Err(diagnostics_to_json_with_map(&res.files, &res.diagnostics));
             }
-            let (ok, output) = test_runner::run_inline_tests(&res.program)?;
+            let (ok, output) = test_runner::run_for_target(&res.program, &res.files, None, None)?;
             if ok {
                 Ok(output.trim().to_string())
             } else {

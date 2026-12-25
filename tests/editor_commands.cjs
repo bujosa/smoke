@@ -140,6 +140,7 @@ test("doctor, runTests, fixFile and runFile commands work cleanly", async (t) =>
       }),
       showErrorMessage: (message) => errors.push(message),
       showInformationMessage: (message) => messages.push(message),
+      showWarningMessage: (message) => messages.push(message),
       withProgress: (_, fn) => fn(),
     },
   };
@@ -153,6 +154,21 @@ test("doctor, runTests, fixFile and runFile commands work cleanly", async (t) =>
   await commands.get("smoke.runTests")();
   assert.deepEqual(errors, []);
   assert.match(messages.at(-1), /1 passed, 0 failed/);
+
+  const good = fs.readFileSync(sample, "utf8");
+  fs.writeFileSync(sample, good.replace("== 5", "== 6"));
+  await commands.get("smoke.runTests")();
+  assert.match(messages.at(-1), /Black smoke\. 0 passed, 1 failed/);
+  assert.ok(lines.includes("          left:  5"), lines.join("\n"));
+  assert.ok(lines.includes(`        at ${sample}:6:3`), lines.join("\n"));
+  assert.deepEqual(errors, []);
+
+  fs.writeFileSync(sample, good.replace("a + b", "a + c"));
+  await commands.get("smoke.runTests")();
+  assert.match(errors.pop(), /Check the Smoke output/);
+  assert.ok(lines.some((line) => line.startsWith("error[E")), lines.join("\n"));
+  assert.ok(lines.includes(`  ${sample}:2:7`), lines.join("\n"));
+  fs.writeFileSync(sample, good);
 
   await commands.get("smoke.fixFile")();
   assert.deepEqual(errors, []);
@@ -211,4 +227,33 @@ test("resolveBinaryPath finds ~/.local/bin/smoke when GUI PATH omits it", () => 
   assert.ok(enriched.PATH.includes("/Users/tester/.local/bin"));
   assert.ok(enriched.PATH.includes("/Users/tester/.bun/bin"));
   assert.ok(enriched.PATH.includes("/opt/homebrew/bin"));
+});
+
+test("the color themes are readable and keep orange for what is wrong", () => {
+  const dir = path.join(__dirname, "../editors/vscode");
+  const { themes } = require(path.join(dir, "package.json")).contributes;
+  assert.deepEqual(themes.map((t) => t.label), ["Smoke Dark", "Smoke Light"]);
+  const light = (hex) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  for (const { path: file, label } of themes) {
+    const theme = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+    assert.equal(theme.name, label);
+    const background = theme.colors["editor.background"];
+    const ember = theme.colors["editorError.foreground"];
+    assert.ok(contrast(ember, background) >= 3, label);
+    for (const { scope, settings } of theme.tokenColors) {
+      if (!settings.foreground) continue;
+      const ratio = contrast(settings.foreground, background);
+      assert.ok(ratio >= 4.5 || settings.foreground === ember, `${label} ${scope}: ${ratio}`);
+      assert.equal(settings.foreground === ember, scope.includes("invalid"), `${label} ${scope}`);
+    }
+  }
 });
