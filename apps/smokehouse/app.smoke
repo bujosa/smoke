@@ -1,0 +1,195 @@
+// Smokehouse, the page of a package registry.
+//
+// A registry is a folder that `smoke pkg publish` fills. This page sits in that folder and
+// reads its index.json, so any server of static files can host both.
+import "./smokehouse.css"
+
+let ICON: String = "M30 110C30 91 47 89 47 72C47 54 11 53 11 29C11 10 38 0 72 2C52 8 43 15 43 26C43 43 89 44 89 73C89 91 70 92 70 110ZM30 109.4H70V128H30Z"
+
+theme House {
+  primary: "#0B0C0D"
+  on_primary: "#FFFFFF"
+  background: "#FFFFFF"
+  text: "#0B0C0D"
+  muted: "#5C6166"
+  surface: "#FFFFFF"
+  border: "#DFE2E5"
+}
+
+// What `smoke pkg publish` writes about each package.
+model Package {
+  name: String
+  version: String
+  versions: List<String>
+  description: String
+  license: String
+  permissions: List<String>
+  integrity: String
+  dependencies: List<String>
+}
+
+model Index { packages: List<Package> }
+
+enum Shelf { Reading, Ready, Missing(String) }
+
+extern fn registry_address() -> String from "./address.mjs" uses [client.location]
+
+fn meaning(permission: String) -> String {
+  match permission {
+    "ui" => "draws parts of a page"
+    "net" => "talks to other servers"
+    "db.read" => "reads the database"
+    "db.write" => "changes the database"
+    "fs.read" => "reads files"
+    "fs.write" => "writes files"
+    "ai" => "calls a language model"
+    "secrets" => "encrypts with the secret of the server"
+    "env" => "reads the settings of the server"
+    "time" => "waits"
+    "storage.local" => "keeps data in the browser"
+    "clipboard.read" => "reads the clipboard"
+    "clipboard.write" => "writes to the clipboard"
+    _ => "uses {permission}"
+  }
+}
+
+fn ability(permissions: List<String>) -> String {
+  if permissions.len() == 0 { return "Pure. It only calculates." }
+  let can = permissions.map(meaning).join(", ")
+  "It {can}."
+}
+
+fn found(p: Package, query: String, only_pure: Bool) -> Bool {
+  let text = [p.name, p.description].concat(p.permissions).join(" ").to_lower()
+  text.contains(query.trim().to_lower()) && (!only_pure || p.permissions.len() == 0)
+}
+
+fn install(p: Package, address: String) -> String {
+  "smoke add {p.name} --registry {address} --version {p.version}"
+}
+
+fn amount(shown: Int, all: Int) -> String {
+  let packages = if all == 1 { "package" } else { "packages" }
+  if shown == all { "{all} {packages}" } else { "{shown} of {all} {packages}" }
+}
+
+fn older(p: Package) -> List<String> { p.versions.filter((v) => v != p.version) }
+
+view Home() uses [ui, net, client.location] {
+  state shelf: Shelf = Shelf.Reading
+  state packages: List<Package> = []
+  state address: String = ""
+  state query: String = ""
+  state only_pure: Bool = false
+
+  derived shown = packages.filter((p) => found(p, query, only_pure))
+
+  on_mount { load() }
+
+  fn load() uses [ui, net, client.location] {
+    shelf = Shelf.Reading
+    address = registry_address()
+    match net.get("index.json") {
+      Ok(text) => {
+        match json.decode("Index", text) {
+          Ok(index) => {
+            packages = index.packages
+            shelf = Shelf.Ready
+          }
+          Err(_) => { shelf = Shelf.Missing("The index.json next to this page is not one of a Smoke registry.") }
+        }
+      }
+      Err(_) => { shelf = Shelf.Missing("This page could not read an index.json next to it.") }
+    }
+  }
+  fn clear() uses [ui] {
+    query = ""
+    only_pure = false
+  }
+
+  render {
+    Page(title: "Smokehouse", lang: "en", theme: "House", width: "full", class: "house") {
+      Row(class: "top", gap: 16, align: "center", compact: "keep") {
+        Scene(width: 100, height: 128, alt: "Smoke", class: "icon") { Shape(path: ICON, fill: "#FFFFFF") }
+        Heading("Smokehouse")
+      }
+      Column(class: "shelf", gap: 24) {
+        Text("Packages for Smoke. Each one says what it can do, and the compiler does not let it do more.", class: "lead")
+        match shelf {
+          Shelf.Reading => { Spinner(label: "Reading the registry") }
+          Shelf.Missing(reason) => {
+            Column(class: "notice", gap: 12) {
+              Heading("No registry here", level: 2)
+              Text(reason)
+              Text("Publish a package to a folder and put this page in it.")
+              CodeBlock(code: "smoke pkg publish my-package --registry ./registry", lang: "sh", title: "Publish")
+              Row { Button(label: "Try again", variant: "secondary", on_click: load) }
+            }
+          }
+          Shelf.Ready => {
+            Row(class: "tools", gap: 16, align: "end") {
+              Input(value: bind query, kind: "search", label: "Search", placeholder: "money, dates, ui")
+              Row(class: "pure", gap: 8, align: "center", compact: "keep") {
+                Checkbox(checked: bind only_pure, label: "Only pure packages")
+                Text("Only pure packages")
+              }
+            }
+            Text(amount(shown.len(), packages.len()), class: "amount")
+            if packages.len() == 0 {
+              Column(class: "notice", gap: 12) {
+                Heading("The registry is empty", level: 2)
+                CodeBlock(code: "smoke pkg publish my-package --registry ./registry", lang: "sh", title: "Publish")
+              }
+            } else if shown.len() == 0 {
+              Column(class: "notice", gap: 12) {
+                Heading("Nothing with those words", level: 2)
+                Row { Button(label: "Show all", variant: "secondary", on_click: clear) }
+              }
+            }
+            for p in shown {
+              Column(class: "package", gap: 12, key: p.name) {
+                Row(gap: 12, align: "baseline") {
+                  Heading(p.name, level: 2)
+                  Text(p.version, class: "version")
+                }
+                Text(p.description)
+                Text(ability(p.permissions), class: "ability")
+                CodeBlock(code: install(p, address), lang: "sh", title: "Install")
+                Accordion(title: "Versions, license and digest") {
+                  Column(class: "facts", gap: 8) {
+                    SpecRow(label: "License", value: p.license)
+                    if older(p).len() > 0 { SpecRow(label: "Other versions", value: older(p).join(", ")) }
+                    SpecRow(label: "Depends on", value: if p.dependencies.len() == 0 { "Nothing" } else { p.dependencies.join(", ") })
+                    SpecRow(label: "Digest", value: p.integrity)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> Home
+
+test "a package says what it can do in words" {
+  assert ability([]) == "Pure. It only calculates."
+  assert ability(["ui", "net"]) == "It draws parts of a page, talks to other servers."
+  assert ability(["client.camera"]) == "It uses client.camera."
+}
+
+test "search looks at names, descriptions and permissions" {
+  let money = Package(name: "smoke-money", version: "1.1.0", versions: ["1.0.0", "1.1.0"], description: "Currency arithmetic",
+    license: "MIT", permissions: [], integrity: "sha256:0", dependencies: [])
+  let kit = money.with(name: "smoke-ui", description: "Parts of a page", permissions: ["ui"])
+  assert found(money, " Currency ", true)
+  assert found(kit, "ui", false)
+  assert !found(kit, "", true)
+  assert !found(money, "dates", false)
+  assert older(money) == ["1.0.0"]
+  assert install(money, "https://packages.example.com") == "smoke add smoke-money --registry https://packages.example.com --version 1.1.0"
+  assert amount(1, 1) == "1 package"
+  assert amount(1, 6) == "1 of 6 packages"
+}

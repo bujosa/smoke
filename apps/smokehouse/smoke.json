@@ -1,0 +1,7 @@
+{
+  "name": "smokehouse",
+  "version": "1.0.0",
+  "description": "The page of a Smoke package registry",
+  "entry": "app.smoke",
+  "target": "web"
+}

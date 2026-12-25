@@ -1,6 +1,0 @@
-{
-  "name": "smoke-registry",
-  "version": "1.0.0",
-  "description": "Self-hostable Smoke Package Registry — full-stack Web portal + JSON API built 100% in Smoke (.smoke)",
-  "entry": "app.smoke"
-}

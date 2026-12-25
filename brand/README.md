@@ -46,7 +46,7 @@ The letters of the wordmark start from Unbounded, which has the [SIL Open Font L
 
 ## Words
 
-- The language is **Smoke**, the framework is **Smokestack**, libraries are called `smoke-*`.
+- The language is **Smoke**, the framework is **Smokestack**, the registry is **Smokehouse**, libraries are called `smoke-*`.
 - "See it before it burns." is the line under the name.
 - Tests end in white smoke or in black smoke.
 - The joke stays there. Commands are plain words (`check`, `test`, `build`) and errors are always serious.

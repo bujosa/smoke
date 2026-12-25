@@ -1,13 +1,15 @@
 //! An offline registry is a directory of versioned package snapshots. Consumers
 //! keep using ordinary path dependencies, including the existing lockfile audit.
+//! Served over HTTP, the same directory is a remote registry. The manifest then
+//! holds its address and the version, and `install` downloads what is missing.
 //!
 //! A library may depend on versions already published in the same registry.
 //! Its snapshot records the exact version and content digest of each one, so
 //! the digest of a library covers every package it reaches.
 use super::{
     collect_package_files, dependency_pins, hash_package_dir, is_valid_package_name, load_manifest,
-    manifest_path, pack_package, pinned_path, write_manifest, DepSource, DependencyPins,
-    PackageManifest,
+    manifest_path, pack_package, pinned_path, sha256_hex, write_manifest, DepSource,
+    DependencyPins, PackageManifest,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -175,14 +177,14 @@ fn pin_dependencies(
     let mut pins = DependencyPins::new();
     for (dep, spec) in &source.dependencies {
         let outside = || format!("Dependency '{dep}' is not a version of this registry. {advice}");
-        let DepSource::Path(path) = &spec.source else {
-            return Err(outside());
-        };
-        let dir = source
-            .dir
-            .join(path)
-            .canonicalize()
-            .map_err(|_| outside())?;
+        // A version downloaded from the served copy of this registry counts too.
+        let dir = match &spec.source {
+            DepSource::Path(path) => source.dir.join(path),
+            DepSource::Registry { version, .. } => version_path(&root, dep, version)?,
+            DepSource::Git { .. } => return Err(outside()),
+        }
+        .canonicalize()
+        .map_err(|_| outside())?;
         let version = dir
             .file_name()
             .and_then(|v| v.to_str())
@@ -278,70 +280,162 @@ fn is_http_registry(registry: &str) -> bool {
 }
 
 /// Resolve `name@version` from either a local registry directory or an HTTP/HTTPS registry URL.
+/// `fetch` downloads a remote version later, when the project knows what it already locked.
 pub fn resolve_any(registry: &str, name: &str, version: &str) -> Result<DepSource, String> {
     if is_http_registry(registry) {
-        resolve_http(registry, name, version)
+        remote(registry, name, version)
     } else {
         resolve(Path::new(registry), name, version)
     }
 }
 
-fn resolve_http(base_url: &str, name: &str, version: &str) -> Result<DepSource, String> {
-    let _ = version_path(Path::new("."), name, version)?;
-    let base = base_url.trim_end_matches('/');
-    let cache_root = std::env::var_os("SMOKE_REGISTRY_CACHE")
-        .or_else(|| std::env::var_os("ONZA_REGISTRY_CACHE"))
+/// A version of a remote registry, once its address is safe to write in a manifest.
+pub(crate) fn remote(url: &str, name: &str, version: &str) -> Result<DepSource, String> {
+    version_path(Path::new("."), name, version)?;
+    let url = url.trim().trim_end_matches('/');
+    let address = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .filter(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        .ok_or("A registry address starts with https:// or http://.")?;
+    if address.split('/').next().is_some_and(|h| h.contains('@')) {
+        return Err(
+            "Take the user and password out of the registry address, because the manifest keeps it. Put them in ~/.netrc."
+                .into(),
+        );
+    }
+    if address
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '"' | '\\'))
+    {
+        return Err("A registry address is a plain address, without a query or spaces.".into());
+    }
+    Ok(DepSource::Registry {
+        url: url.to_owned(),
+        version: version.to_owned(),
+    })
+}
+
+/// Where the versions of one remote registry are kept, with the layout of a
+/// local registry. Each address has its own directory, so a package of one
+/// registry never answers for a package of another.
+pub(crate) fn cache_dir(url: &str) -> PathBuf {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let root = var("SMOKE_REGISTRY_CACHE")
+        .or_else(|| var("ONZA_REGISTRY_CACHE"))
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".smoke").join("registry-cache"))
+            var("HOME")
+                .or_else(|| var("USERPROFILE"))
+                .map(|home| PathBuf::from(home).join(".smoke").join("registry-cache"))
         })
         .unwrap_or_else(|| PathBuf::from(".smoke-cache/registry"));
-    let dest = cache_root.join(name).join(version);
-    if dest.join("integrity.sha256").is_file() {
-        let stored = fs::read_to_string(dest.join("integrity.sha256"))
-            .map_err(|e| e.to_string())?
-            .trim()
-            .to_string();
-        if hash_package_dir(&dest)? == stored {
-            return Ok(DepSource::Path(
-                dest.to_str()
-                    .ok_or("Expected UTF-8 cache path.")?
-                    .to_owned(),
-            ));
-        }
-        let _ = fs::remove_dir_all(&dest);
+    let address = url.trim_end_matches('/');
+    let host: String = address
+        .split("://")
+        .nth(1)
+        .unwrap_or(address)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    root.join(format!("{host}-{}", &sha256_hex(address.as_bytes())[..12]))
+}
+
+fn curl(url: &str, seconds: &str, out_file: Option<&Path>) -> Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-fsSL", "--netrc-optional", "--max-time", seconds]);
+    if url.starts_with("https://") {
+        cmd.args(["--proto-redir", "=https"]);
     }
+    if let Some(path) = out_file {
+        cmd.arg("-o").arg(path);
+    }
+    let out = cmd
+        .arg(url)
+        .output()
+        .map_err(|e| format!("Failed to invoke curl for '{url}': {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "HTTP registry fetch failed for '{url}': {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out.stdout)
+}
 
-    let curl_get = |url: &str, out_file: Option<&Path>| -> Result<Vec<u8>, String> {
-        let mut cmd = std::process::Command::new("curl");
-        cmd.args(["-fsSL", "--max-time", "30"]);
-        if let Some(p) = out_file {
-            cmd.arg("-o").arg(p);
+/// Download `name@version` and every package it depends on, then verify the
+/// whole set like a local registry. `locked` is the content the project already
+/// accepted for this version.
+pub(crate) fn fetch(
+    url: &str,
+    name: &str,
+    version: &str,
+    locked: Option<&str>,
+) -> Result<(), String> {
+    let root = cache_dir(url);
+    fs::create_dir_all(&root).map_err(|e| format!("Failed creating '{}': {e}", root.display()))?;
+    let mut pending = vec![(
+        name.to_owned(),
+        version.to_owned(),
+        locked.map(str::to_owned),
+    )];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((name, version, pin)) = pending.pop() {
+        if !seen.insert((name.clone(), version.clone())) {
+            continue;
         }
-        cmd.arg(url);
-        let out = cmd
-            .output()
-            .map_err(|e| format!("Failed to invoke curl for '{url}': {e}"))?;
-        if !out.status.success() {
+        if seen.len() > MAX_PACKAGES {
             return Err(format!(
-                "HTTP registry fetch failed for '{url}': {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "Too many dependencies. A library can reach {MAX_PACKAGES} packages."
             ));
         }
-        Ok(out.stdout)
-    };
+        let dir = download(url, &root, &name, &version, pin.as_deref())?;
+        for (dep, (version, integrity)) in dependency_pins(&dir) {
+            pending.push((dep, version, Some(integrity)));
+        }
+    }
+    Closure::new(&root)?.snapshot(name, version, locked)
+}
 
-    let integrity_bytes = curl_get(&format!("{base}/{name}/{version}/integrity.sha256"), None)
-        .or_else(|_| {
-            curl_get(
-                &format!("{base}/api/packages/{name}/{version}/integrity"),
-                None,
-            )
-        })?;
-    let expected_integrity = String::from_utf8_lossy(&integrity_bytes).trim().to_string();
-    if !expected_integrity.starts_with("sha256:") {
+fn download(
+    url: &str,
+    root: &Path,
+    name: &str,
+    version: &str,
+    pin: Option<&str>,
+) -> Result<PathBuf, String> {
+    let dest = version_path(root, name, version)?;
+    if let Ok(stored) = fs::read_to_string(dest.join("integrity.sha256")) {
+        if hash_package_dir(&dest)? == stored && !pin.is_some_and(|pin| pin != stored) {
+            return Ok(dest);
+        }
+    }
+    let base = url.trim_end_matches('/');
+    let served = curl(
+        &format!("{base}/{name}/{version}/integrity.sha256"),
+        "30",
+        None,
+    )
+    .or_else(|first| {
+        let api = format!("{base}/api/packages/{name}/{version}/integrity");
+        curl(&api, "30", None).map_err(|_| first)
+    })?;
+    let served = String::from_utf8_lossy(&served).trim().to_string();
+    if !served.starts_with("sha256:") {
         return Err(format!(
             "Invalid integrity digest returned by registry for {name}@{version}."
+        ));
+    }
+    if let Some(pin) = pin.filter(|pin| *pin != served) {
+        return Err(format!(
+            "{name}@{version} changed. The registry serves {served} and this project expects {pin}. A published version should not change, so ask who runs the registry."
         ));
     }
 
@@ -350,53 +444,41 @@ fn resolve_http(base_url: &str, name: &str, version: &str) -> Result<DepSource, 
     let staging = parent.join(format!(".http-staging-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let tarball = staging.join("package.tar.gz");
-    let fetch_res = curl_get(
-        &format!("{base}/{name}/{version}/package.tar.gz"),
-        Some(&tarball),
-    )
-    .or_else(|_| {
-        curl_get(
-            &format!("{base}/api/packages/{name}/{version}/tarball"),
-            Some(&tarball),
-        )
-    });
-    if let Err(e) = fetch_res {
+    let result = (|| {
+        let tarball = staging.join("package.tar.gz");
+        let archive = format!("{base}/{name}/{version}/package.tar.gz");
+        curl(&archive, "30", Some(&tarball)).or_else(|first| {
+            let api = format!("{base}/api/packages/{name}/{version}/tarball");
+            curl(&api, "30", Some(&tarball)).map_err(|_| first)
+        })?;
+        let untar = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&staging)
+            .output()
+            .map_err(|e| format!("Failed to extract package archive: {e}"))?;
+        let _ = fs::remove_file(&tarball);
+        if !untar.status.success() {
+            return Err(format!(
+                "Failed to unpack {name}@{version}: {}",
+                String::from_utf8_lossy(&untar.stderr).trim()
+            ));
+        }
+        let actual = hash_package_dir(&staging)?;
+        if actual != served {
+            return Err(format!(
+                "Integrity check failed for remote package {name}@{version} (expected {served}, got {actual})."
+            ));
+        }
+        fs::write(staging.join("integrity.sha256"), &served).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&dest);
+        fs::rename(&staging, &dest).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
-        return Err(e);
     }
-
-    let untar = std::process::Command::new("tar")
-        .args(["-xzf"])
-        .arg(&tarball)
-        .arg("-C")
-        .arg(&staging)
-        .output()
-        .map_err(|e| format!("Failed to extract package archive: {e}"))?;
-    let _ = fs::remove_file(&tarball);
-    if !untar.status.success() {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!(
-            "Failed to unpack {name}@{version}: {}",
-            String::from_utf8_lossy(&untar.stderr).trim()
-        ));
-    }
-
-    let actual_integrity = hash_package_dir(&staging)?;
-    if actual_integrity != expected_integrity {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!(
-            "Integrity check failed for remote package {name}@{version} (expected {expected_integrity}, got {actual_integrity})."
-        ));
-    }
-    fs::write(staging.join("integrity.sha256"), &expected_integrity).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&dest);
-    fs::rename(&staging, &dest).map_err(|e| e.to_string())?;
-    Ok(DepSource::Path(
-        dest.to_str()
-            .ok_or("Expected UTF-8 cache path.")?
-            .to_owned(),
-    ))
+    result.map(|()| dest)
 }
 
 fn semver_key(v: &str) -> (u32, u32, u32) {
@@ -530,22 +612,9 @@ fn list_local_packages(root: &Path) -> Result<Vec<RegistryPackageInfo>, String> 
 
 fn list_http_packages(base_url: &str) -> Result<Vec<RegistryPackageInfo>, String> {
     let base = base_url.trim_end_matches('/');
-    let fetch = |url: &str| -> Result<String, String> {
-        let out = std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "15", url])
-            .output()
-            .map_err(|e| format!("Failed to invoke curl: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "Failed fetching '{url}': {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    };
-    let raw =
-        fetch(&format!("{base}/index.json")).or_else(|_| fetch(&format!("{base}/api/packages")))?;
-    let val = crate::json_parse::parse_json(&raw)?;
+    let raw = curl(&format!("{base}/index.json"), "15", None)
+        .or_else(|first| curl(&format!("{base}/api/packages"), "15", None).map_err(|_| first))?;
+    let val = crate::json_parse::parse_json(&String::from_utf8_lossy(&raw))?;
     let arr = val
         .get("packages")
         .and_then(|v| v.as_arr())

@@ -1,0 +1,44 @@
+/* The greys of Smoke. Orange is kept for what is wrong, so nothing here is orange. */
+.house {
+  --focus-ring: #0b0c0d;
+  gap: 0;
+  color: var(--text);
+  background: #fff;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.house .ae-text { color: inherit; font-size: inherit; line-height: inherit; overflow-wrap: anywhere; }
+.house .ae-heading { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+
+.house .top { padding: 20px max(24px, calc(50vw - 420px)); color: #fff; background: #72777d; }
+.house .top .ae-heading { color: #fff; font-size: 28px; }
+.house .icon { flex: none; width: 28px; border-radius: 0; overflow: visible; }
+.house .shelf { width: 100%; max-width: 888px; margin: 0 auto; padding: 40px 24px 96px; }
+.house .lead { max-width: 56ch; font-size: 18px; }
+
+.house .tools > :first-child { flex: 1 1 320px; }
+.house .tools .ae-input { min-height: 44px; border: 1px solid #72777d; border-radius: 0; background: #fff; font-size: 16px; }
+.house .pure { min-height: 44px; }
+.house .ae-checkbox::before { border-color: #72777d; border-radius: 0; }
+.house .amount { color: var(--muted); font-size: 14px; }
+
+.house .package { padding: 28px 0 0; border-top: 1px solid var(--surface-border); }
+.house .version { color: var(--muted); font: 14px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.house .ability { font-weight: 600; }
+.house .notice { padding: 28px 0; border-top: 1px solid var(--surface-border); }
+
+.house .ae-btn { min-height: 44px; border: 1px solid var(--text); border-radius: 0; box-shadow: none; transform: none; }
+
+.house .ae-codeblock { border: 1px solid var(--surface-border); border-radius: 0; background: #f3f4f5; box-shadow: none; }
+.house .ae-codeblock-head { padding: 4px 4px 0 16px; border: 0; background: transparent; }
+.house .ae-codeblock-title { color: var(--muted); font: 13px system-ui, sans-serif; }
+.house .ae-codeblock-copy { min-height: 36px; padding: 0 12px; border: 0; border-radius: 0; color: var(--text); background: transparent; font: 600 13px system-ui, sans-serif; }
+.house .ae-codeblock-copy:hover { background: transparent; text-decoration: underline; text-underline-offset: 4px; }
+.house .ae-codeblock-pre { padding: 4px 16px 16px; color: var(--text); font-size: 14px; }
+
+.house .ae-accordion { border: 0; border-radius: 0; background: transparent; }
+.house .ae-accordion-head { justify-content: flex-start; gap: 8px; min-height: 44px; padding: 0; color: var(--muted); font-size: 14px; font-weight: 400; }
+.house .ae-accordion-body { padding: 0 0 8px; }
+.house .ae-spec-row { gap: 24px; font-size: 14px; }
+.house .ae-spec-label { flex: none; }
+.house .ae-spec-value { font-weight: 400; overflow-wrap: anywhere; }
