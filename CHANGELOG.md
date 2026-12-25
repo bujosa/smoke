@@ -70,6 +70,7 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - The schema accepts dates in milliseconds and other integers over 32 bits, which it rejected, so `@timestamps` models could not be stored. A `@unique` optional field accepts several records without a value. To update an existing collection, change its validator and create the index again.
 
 ### All servers
+- The page at `/_smoke/docs` lists your own routes first, each with a form for its parameters and a body that starts with every field. It works on phones and in dark mode. **C11 binaries have it too**, and edge workers have the same page instead of the raw document.
 - A write that points at a missing record, or a delete of a record still in use, answers `409` with `A linked record is missing or still in use`. It was a `500`.
 
 ## [1.9.0] - 2026-12-16

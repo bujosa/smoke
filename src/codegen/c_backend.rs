@@ -2340,6 +2340,14 @@ fn emit_c_http_server(
         openapi_gz.len(),
         openapi_compact.len()
     ));
+    let api_page = super::api_page(program);
+    let api_page_gz = super::gzip::gzip_compress(api_page.as_bytes());
+    static_blobs.push_str(&c_byte_array("ae_api_page_gz", &api_page_gz));
+    static_blobs.push_str(&format!(
+        "static AeGzAsset ae_api_page_asset = {{ ae_api_page_gz, {}, {}, NULL }};\n",
+        api_page_gz.len(),
+        api_page.len()
+    ));
 
     if has_views {
         let bundle = super::web::emit_web(program);
@@ -8375,6 +8383,11 @@ __C_FAILURE_GUARD__
     }
     if (ae_builtin_is(path, "openapi.json")) {
       ae_serve_gz(&ae_openapi_asset, meta);
+      return 200;
+    }
+    if (strcmp(method, "GET") == 0 && ae_builtin_is(path, "docs")) {
+      meta->content_type = "text/html; charset=utf-8";
+      ae_serve_gz(&ae_api_page_asset, meta);
       return 200;
     }
     if (ae_builtin_is(path, "metrics")) {

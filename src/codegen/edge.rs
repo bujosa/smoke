@@ -87,10 +87,7 @@ pub fn emit_edge_worker(program: &Program) -> String {
     } else {
         body.push_str("const __aeVolatileQueue = { snapshot() { return () => {}; } };\nfunction __ae_queue_register() {}\nasync function __ae_queue_stats() { return { storage: \"none\", pending: 0, dead_letters: 0, completed: 0, topics: [] }; }\n");
     }
-    body.push_str(&format!(
-        "const __aetherDocsHtml = {};\n\n",
-        escape_str(EDGE_DOCS_HTML)
-    ));
+    body.push_str(&super::api_page_js(program));
     body.push_str("function __ae_edgeScope(__aeEdgeEnv, __aeEdgeReqCtx, initialize = false) {\n");
     if uses_env {
         body.push_str(EDGE_ENV_JS);
@@ -152,8 +149,6 @@ pub fn emit_edge_worker(program: &Program) -> String {
     out.push_str(&body);
     out
 }
-
-const EDGE_DOCS_HTML: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Aether Edge API Explorer</title><style>body{font-family:system-ui,sans-serif;background:#070910;color:#e2e8f0;max-width:860px;margin:32px auto;padding:0 18px}pre{background:#0d1220;padding:14px;border-radius:10px;overflow:auto}</style></head><body><h1>✦ Aether Edge API Explorer</h1><p>Live OpenAPI 3.1.0 schema at <a style="color:#38bdf8" href="/_aether/openapi.json">/_aether/openapi.json</a></p><pre id="out">Loading…</pre><script>fetch("/_aether/openapi.json").then(r=>r.json()).then(j=>{document.getElementById("out").textContent=JSON.stringify(j,null,2)});</script></body></html>"##;
 
 // Generated service functions close over this scope. An await must never
 // switch a pending call to another request's headers, bindings or session.
@@ -612,7 +607,7 @@ export default {
     }
 
     if (url.pathname === "/_aether/docs") {
-      return done(new Response(__aetherDocsHtml, {
+      return done(new Response(__aeApiPage, {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
       }));

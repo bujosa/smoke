@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<style>
+:root{color-scheme:light dark;--page:#fff;--text:#0b0c0d;--quiet:#5c6166;--line:#dfe2e5;--field:#f4f5f6;--button:#0b0c0d;--on-button:#fff;--bad:#bf3a08}
+@media (prefers-color-scheme:dark){:root{--page:#0b0c0d;--text:#e9ebed;--quiet:#9aa0a6;--line:#2a2d30;--field:#151719;--button:#e9ebed;--on-button:#0b0c0d;--bad:#ff5a1f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main,header{max-width:880px;margin:0 auto;padding:0 20px}
+header{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:end;justify-content:space-between;padding-top:48px;padding-bottom:24px}
+main{padding-bottom:80px}
+h1{font-size:28px;line-height:1.2;margin:0 0 4px;letter-spacing:-.02em}
+h2{font-size:15px;margin:32px 0 8px}
+p{margin:0;color:var(--quiet)}
+a{color:inherit}
+code,pre,textarea,.path,.method{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+label{display:block;font-size:13px;color:var(--quiet)}
+input,textarea{display:block;width:100%;margin-top:4px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--field);color:var(--text);font-size:14px}
+textarea{resize:vertical;min-height:96px}
+button{padding:8px 16px;border:0;border-radius:6px;background:var(--button);color:var(--on-button);font:600 14px system-ui,sans-serif;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--bad);outline-offset:2px}
+details{border-top:1px solid var(--line)}
+details:last-of-type{border-bottom:1px solid var(--line)}
+summary{display:grid;grid-template-columns:56px 1fr auto;gap:0 12px;align-items:baseline;padding:12px 0;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.method{font-weight:700}
+.path{overflow-wrap:anywhere}
+.notes{font-size:13px;font-weight:400;color:var(--quiet)}
+.notes:empty{display:none}
+form{display:grid;gap:12px;padding:4px 0 20px}
+form button{justify-self:start}
+output{display:block}
+output p{font-size:13px;margin-bottom:6px}
+output .bad{color:var(--bad)}
+pre{margin:0;padding:12px;border-radius:6px;background:var(--field);overflow:auto;max-height:360px;white-space:pre-wrap;overflow-wrap:anywhere}
+.group>summary{grid-template-columns:1fr auto;font-weight:600}
+.group{margin-top:40px}
+.group details{margin-left:16px}
+header label{flex:0 1 280px}
+@media (max-width:560px){header label{flex-basis:100%}details:not(.group)>summary{grid-template-columns:56px 1fr}details:not(.group)>summary .notes{grid-column:2}}
+</style>
+</head>
+<body>
+<header>
+<div><h1 id="title">{{title}}</h1><p>Try a request here, or read <a href="openapi.json">openapi.json</a>.</p></div>
+<label>Session token<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Sent with every request"></label>
+</header>
+<main id="routes"><p>Loading the routes</p></main>
+<script>
+const add = (parent, tag, text, name) => {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  if (name) element.className = name;
+  return parent.appendChild(element);
+};
+const main = document.getElementById("routes");
+let schemas = {};
+function sample(schema, depth = 0) {
+  if (!schema || depth > 4) return null;
+  if (schema.$ref) return sample(schemas[schema.$ref.split("/").pop()], depth + 1);
+  if (schema.default !== undefined) return schema.default;
+  if (schema.enum) return schema.enum[0];
+  const choice = schema.oneOf || schema.anyOf;
+  if (choice) return choice.some(item => item.type === "null") ? null : sample(choice[0], depth + 1);
+  const type = [].concat(schema.type)[0];
+  if (type === "object") {
+    const value = {};
+    for (const [name, item] of Object.entries(schema.properties || {})) value[name] = sample(item, depth + 1);
+    return value;
+  }
+  if (type === "array") return (schema.prefixItems || []).map(item => sample(item, depth + 1));
+  return type === "string" ? "" : type === "boolean" ? false : type === "null" || !type ? null : schema.minimum || 0;
+}
+function route(parent, path, method, info) {
+  const box = add(parent, "details");
+  const line = add(box, "summary");
+  add(line, "span", method.toUpperCase(), "method");
+  add(line, "span", path, "path");
+  const notes = [];
+  if (info.security) notes.push("needs a session");
+  if (info["x-aether-cache-ttl"]) notes.push("cached " + info["x-aether-cache-ttl"] + " s");
+  if (info["x-aether-rate-limit-rpm"]) notes.push(info["x-aether-rate-limit-rpm"] + " a minute");
+  add(line, "span", notes.join(", "), "notes");
+  const form = add(box, "form");
+  const fields = (info.parameters || []).map(item => {
+    const input = add(add(form, "label", item.name + (item.required ? "" : " (optional)")), "input");
+    input.required = !!item.required;
+    input.spellcheck = false;
+    return { ...item, input };
+  });
+  const content = info.requestBody && Object.entries(info.requestBody.content || {})[0];
+  let body = null;
+  if (content) {
+    body = add(add(form, "label", "Body"), "textarea");
+    body.spellcheck = false;
+    const start = sample(content[1].schema);
+    body.value = typeof start === "string" ? start : JSON.stringify(start, null, 2);
+    body.rows = Math.min(16, body.value.split("\n").length + 1);
+  }
+  const send = add(form, "button", "Send");
+  const answer = add(form, "output");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    let url = path;
+    const query = new URLSearchParams();
+    for (const { name, in: place, input } of fields) {
+      if (place === "path") url = url.replace("{" + name + "}", encodeURIComponent(input.value));
+      else if (input.value !== "") query.set(name, input.value);
+    }
+    if (query.size) url += "?" + query;
+    const headers = {};
+    const token = document.getElementById("token").value.trim();
+    if (token) headers.Authorization = "Bearer " + token;
+    if (body) headers["Content-Type"] = content[0];
+    send.disabled = true;
+    answer.textContent = "";
+    try {
+      const started = performance.now();
+      const reply = await fetch(url, { method: method.toUpperCase(), headers, body: body ? body.value : undefined });
+      let text = await reply.text();
+      const cache = reply.headers.get("x-smoke-cache");
+      const parts = [reply.status + " " + reply.statusText, Math.round(performance.now() - started) + " ms"];
+      if (cache) parts.push(cache === "HIT" ? "from the cache" : "not cached yet");
+      add(answer, "p", parts.join(", "), reply.ok ? "" : "bad");
+      try { text = JSON.stringify(JSON.parse(text), null, 2); } catch {}
+      if (text) add(answer, "pre", text);
+    } catch (error) {
+      add(answer, "p", "The server did not answer. " + error.message, "bad");
+    }
+    send.disabled = false;
+  };
+}
+(async () => {
+  try {
+    const reply = await fetch("openapi.json");
+    if (!reply.ok) throw Error("It answered " + reply.status);
+    const api = await reply.json();
+    schemas = (api.components && api.components.schemas) || {};
+    if (api.info && api.info.title) document.title = document.getElementById("title").textContent = api.info.title;
+    const own = {}, calls = [];
+    for (const [path, methods] of Object.entries(api.paths || {})) {
+      for (const [method, info] of Object.entries(methods)) {
+        if (/^\/_\w+\/rpc\//.test(path)) calls.push([path, method, info]);
+        else (own[(info.tags || ["Routes"])[0]] ||= []).push([path, method, info]);
+      }
+    }
+    main.textContent = "";
+    if (!Object.keys(own).length) add(main, "p", "This program has no routes of its own.");
+    for (const [name, routes] of Object.entries(own)) {
+      const section = add(main, "section");
+      add(section, "h2", name);
+      for (const item of routes) route(section, ...item);
+    }
+    if (calls.length) {
+      const group = add(main, "details", null, "group");
+      const line = add(group, "summary", "Calls made by the pages");
+      add(line, "span", String(calls.length), "notes");
+      for (const item of calls) route(group, ...item);
+    }
+  } catch (error) {
+    main.textContent = "";
+    add(main, "p", "Could not read openapi.json. " + error.message);
+  }
+})();
+</script>
+</body>
+</html>
