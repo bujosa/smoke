@@ -5,6 +5,7 @@ import "./drawing.smoke"
 import "./examples.smoke"
 
 let REPO: String = "https://github.com/bujosa/smoke"
+let DOCS: String = "https://bujosa.github.io/smoke-docs/"
 let INSTALL: String = "curl -fsSL https://raw.githubusercontent.com/bujosa/smoke/main/install.sh | bash"
 
 theme Grey {
@@ -35,7 +36,7 @@ view Home() uses [ui] {
           Scene(width: 100, height: 128, alt: "Smoke", class: "icon") { Shape(path: ICON, fill: "#FFFFFF") }
           Row(class: "links", gap: 24, compact: "keep") {
             Link(to: "#stack", label: "Smokestack")
-            Link(to: "{REPO}/tree/main/docs", label: "Docs")
+            Link(to: DOCS, label: "Docs")
             Link(to: REPO, label: "Source")
           }
         }
@@ -146,7 +147,7 @@ view Home() uses [ui] {
         Row(class: "foot", justify: "between", gap: 24) {
           Text("Smoke was called Onza until version 1.9.0. MIT license.")
           Row(class: "links", gap: 24) {
-            Link(to: "{REPO}/tree/main/docs", label: "Docs")
+            Link(to: DOCS, label: "Docs")
             Link(to: "{REPO}/tree/main/examples", label: "Examples")
             Link(to: REPO, label: "Source")
           }

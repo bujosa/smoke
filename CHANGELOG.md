@@ -4,6 +4,8 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+- The website is at [bujosa.github.io/smoke](https://bujosa.github.io/smoke/) and the documentation at [bujosa.github.io/smoke-docs](https://bujosa.github.io/smoke-docs/).
+
 ## [1.10.1] - 2026-12-25
 
 ### Install
