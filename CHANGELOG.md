@@ -4,6 +4,10 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+- **A name that a built-in module does not have is an error**, with the closest one as a fix. The checker accepted any member of `auth`, `ui`, `storage` and `device`, and any member of the other modules when it was not called, so `auth.usr` or `ui.tost("Saved")` only failed when the program ran.
+- `auth.user` and `auth.admin` are values. Calling them, as in `auth.admin()`, is now an error that says so.
+- Use `ui.toast` instead of `ui.alert`, which was never documented and did not exist on mobile.
+- Edge workers have `auth.hmac_sha256`, to check the signature of a webhook. `auth.hash_password` and `auth.verify_password` need a server, and an edge build now says which function uses them. All three failed on the first request before.
 - The website is at [bujosa.github.io/smoke](https://bujosa.github.io/smoke/) and the documentation at [bujosa.github.io/smoke-docs](https://bujosa.github.io/smoke-docs/).
 
 ## [1.10.1] - 2026-12-25

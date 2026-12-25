@@ -4581,6 +4581,15 @@ impl<'a> Checker<'a> {
                     {
                         self.check_numeric_member(root, field, functions, expr);
                     }
+                    // Clipboard has its own rule: its methods are only ever called directly.
+                    if root != "clipboard"
+                        && !crate::symbols::builtin_members(root).is_empty()
+                        && !scope.contains(root)
+                        && !state_names.contains(root)
+                        && !self.check_builtin_member(root, field, expr, None)
+                    {
+                        return;
+                    }
                     // Check capability access like auth.user or device.camera
                     if root == "auth" && (field == "user" || field == "admin") {
                         effects
@@ -5102,6 +5111,13 @@ impl<'a> Checker<'a> {
                     }
                     if root == "json" && !scope.contains("json") {
                         self.check_json_call(field, callee, args, call_span);
+                        return;
+                    }
+                    if matches!(root.as_str(), "auth" | "ui" | "storage" | "device")
+                        && !scope.contains(root)
+                        && !state_names.contains(root)
+                        && !self.check_builtin_member(root, field, callee, Some(call_span))
+                    {
                         return;
                     }
                     if root == "ui" {
@@ -5965,6 +5981,64 @@ impl<'a> Checker<'a> {
                 .with_hint("Move this call into a 'test \"...\" { ... }' block; production code cannot fake the environment."),
             );
         }
+    }
+
+    /// Check `module.member` against the members of a built-in module. `call` is the span of the
+    /// whole call when the member is called.
+    fn check_builtin_member(
+        &mut self,
+        module: &str,
+        member: &str,
+        expr: &Expr,
+        call: Option<Span>,
+    ) -> bool {
+        let members = crate::symbols::builtin_members(module);
+        let Some((_, kind, detail)) = members.iter().find(|(name, ..)| *name == member) else {
+            let names: Vec<&str> = members.iter().map(|(name, ..)| *name).collect();
+            let aliases: &[(&str, &str)] = match module {
+                "auth" => &[
+                    ("sign_token", "issue_token"),
+                    ("compare", "timing_safe_eq"),
+                    ("current_user", "user"),
+                    ("is_admin", "admin"),
+                ],
+                "ui" => &[
+                    ("alert", "toast"),
+                    ("notify", "toast"),
+                    ("go", "navigate"),
+                    ("redirect", "navigate"),
+                ],
+                "storage" => &[("delete", "remove"), ("put", "set")],
+                _ => &[],
+            };
+            self.unknown_capability_method(module, member, &names, aliases, expr);
+            return false;
+        };
+        let Some(call) = call else { return true };
+        let value = format!("{module}.{member}");
+        match *kind {
+            "property" => self.diagnostics.push(
+                Diagnostic::error(
+                    "E0114",
+                    "type",
+                    format!("'{value}' is a value, not a function"),
+                    call,
+                )
+                .with_hint(format!("Write '{value}' without parentheses."))
+                .with_fix(format!("Replace with '{value}'"), call, value),
+            ),
+            "module" => self.diagnostics.push(
+                Diagnostic::error(
+                    "E0114",
+                    "type",
+                    format!("'{value}' is not a function"),
+                    call,
+                )
+                .with_hint(format!("Call its method: {detail}.")),
+            ),
+            _ => return true,
+        }
+        false
     }
 
     fn unknown_capability_method(

@@ -922,8 +922,8 @@ return {ai, email};
 const {ai, email} = __ae_bindProviders(__ae_ai_env);
 "#;
 
-pub const CRYPTO_RUNTIME_JS: &str = r#"
-// ---- crypto: universal pure SHA-256, Base64, UUID + server AES-256-GCM (uses [secrets]) ----
+/// SHA-256 without a host library, as hex.
+pub const PURE_SHA256_JS: &str = r#"
 function __ae_pure_sha256_bytes(bytes) {
   const K = [
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -967,6 +967,10 @@ function __ae_pure_sha256_bytes(bytes) {
   }
   return H.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
+"#;
+
+pub const CRYPTO_RUNTIME_JS: &str = r#"
+// ---- crypto: universal pure SHA-256, Base64, UUID + server AES-256-GCM (uses [secrets]) ----
 const __ae_crypto = {
   sha256(text) {
     const s = String(text ?? "");
@@ -1051,7 +1055,13 @@ const email = {};
 fn expr_uses_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(n) => n == target,
-        ExprKind::Field { object, .. } => expr_uses_ident(object, target),
+        ExprKind::Field { object, field } => {
+            expr_uses_ident(object, target)
+                || target.split_once('.').is_some_and(|(module, member)| {
+                    member == field
+                        && matches!(&object.kind, ExprKind::Ident(name) if name == module)
+                })
+        }
         ExprKind::Index { object, index } => {
             expr_uses_ident(object, target) || expr_uses_ident(index, target)
         }
@@ -1156,6 +1166,7 @@ fn ui_nodes_use_ident(nodes: &[UiNode], target: &str) -> bool {
     })
 }
 
+/// `target` is a name such as `auth`, or a member of a module such as `auth.hash_password`.
 pub fn program_uses_ident(program: &Program, target: &str) -> bool {
     program.items.iter().any(|item| match item {
         Item::Fn(f) => {
@@ -1204,6 +1215,19 @@ pub fn program_uses_ident(program: &Program, target: &str) -> bool {
         | Item::TraitImpl(_)
         | Item::Route(_)
         | Item::Import(_) => false,
+    })
+}
+
+/// The first server function whose body uses `target`, as `name` or `Service.name`.
+pub fn server_fn_using(program: &Program, target: &str) -> Option<String> {
+    program.items.iter().find_map(|item| match item {
+        Item::Fn(f) => block_uses_ident(&f.body, target).then(|| f.name.clone()),
+        Item::Service(s) => s
+            .methods
+            .iter()
+            .find(|m| block_uses_ident(&m.body, target))
+            .map(|m| format!("{}.{}", s.name, m.name)),
+        _ => None,
     })
 }
 
@@ -1548,6 +1572,7 @@ fn emit_providers_for(program: &Program, allow_server_providers: bool) -> String
         out.push_str(CLIENT_AI_STUB_JS);
     }
     if needs_crypto {
+        out.push_str(PURE_SHA256_JS);
         out.push_str(CRYPTO_RUNTIME_JS);
     }
     out
@@ -1611,7 +1636,7 @@ pub fn emit_core_runtime_pruned(
 }
 
 pub fn emit_full_core_runtime() -> String {
-    format!("{CORE_BASE_JS}{RAND_RUNTIME_JS}{MATH_RUNTIME_JS}{PHYSICS_RUNTIME_JS}{NET_RUNTIME_JS}{AI_EMAIL_RUNTIME_JS}{CRYPTO_RUNTIME_JS}")
+    format!("{CORE_BASE_JS}{RAND_RUNTIME_JS}{MATH_RUNTIME_JS}{PHYSICS_RUNTIME_JS}{NET_RUNTIME_JS}{AI_EMAIL_RUNTIME_JS}{PURE_SHA256_JS}{CRYPTO_RUNTIME_JS}")
 }
 
 #[derive(Clone, Default)]
