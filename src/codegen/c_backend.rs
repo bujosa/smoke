@@ -1096,6 +1096,24 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
         fn_bodies.push_str(&sc.emit_fn(m, cname, &consts)?);
     }
 
+    for m in model_order.iter().filter(|m| has_rules(m)) {
+        let mut sc = CScope {
+            functions: &functions,
+            fn_params: &fn_params,
+            models: &models,
+            reg: &mut type_reg,
+            impl_calls: &program.impl_calls,
+            transactions: &program.transactions,
+            callback: None,
+            locals: HashMap::new(),
+            next_id: 0,
+            expected_ret: None,
+            function_ret: CTy::Void,
+            pending: String::new(),
+        };
+        fn_bodies.push_str(&sc.emit_model_check(m, &consts)?);
+    }
+
     let uses_password = [
         "ae_auth_hash_password(",
         "ae_auth_verify_password(",
@@ -1282,7 +1300,10 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
             has_views,
             has_hooks,
             uses_http_ctx,
-            uses_db || uses_password || fn_bodies.contains("ae_fail("),
+            uses_db
+                || uses_password
+                || fn_bodies.contains("ae_fail(")
+                || fn_bodies.contains("ae_require("),
         )?);
     }
 
@@ -1324,7 +1345,7 @@ fn emit_c_json_write(buf: &str, val: &str, ty: &CTy) -> String {
         ),
         CTy::Model(m) => format!("  ae_json_M_{m}({buf}, {val});\n"),
         CTy::Option(inner) => format!(
-            "  if (({val}).some) {{\n{}  }} else {{ ae_sb_puts({buf}, \"null\", 4); }}\n",
+            "  if (({val}).some) {{\n  ae_sb_some_open({buf});\n{}  ae_sb_some_close({buf});\n  }} else {{ ae_sb_none({buf}); }}\n",
             emit_c_json_write(buf, &format!("({val}).val"), inner)
         ),
         CTy::Result(inner, err_t) => {
@@ -1345,7 +1366,15 @@ fn emit_c_json_write(buf: &str, val: &str, ty: &CTy) -> String {
     }
 }
 
+/// Views read an `Option` as the language represents it. A REST response has null instead.
 fn emit_c_rpc_json_write(buf: &str, val: &str, ty: &CTy) -> String {
+    format!(
+        "    ({buf})->tagged = true;\n{}    ({buf})->tagged = false;\n",
+        emit_c_rpc_result(buf, val, ty)
+    )
+}
+
+fn emit_c_rpc_result(buf: &str, val: &str, ty: &CTy) -> String {
     match ty {
         CTy::Result(inner, err_t) => {
             let err_write = if **err_t == CTy::Str {
@@ -1501,11 +1530,21 @@ static void ae_json_list_E_{n}(AeStrBuf *b, AeListE_{n} xs) {{
     Ok(())
 }
 
+/// Whether a model has fields with a `where` clause.
+fn has_rules(m: &ModelDecl) -> bool {
+    m.fields.iter().any(|f| f.constraint.is_some())
+}
+
 fn emit_c_model_json_parser(m: &ModelDecl, models: &CTypes<'_>) -> Result<String, &'static str> {
     let mn = &m.name;
-    let mut out = format!(
+    let mut out = if has_rules(m) {
+        format!("static const char *ae_check_M_{mn}(AeArena *__a, const M_{mn} *v);\n")
+    } else {
+        String::new()
+    };
+    out.push_str(&format!(
         "static bool ae_parse_M_{mn}(AeArena *a, const char *json, M_{mn} *out) {{\n  if (!json) return false;\n  memset(out, 0, sizeof(*out));\n"
-    );
+    ));
     for f in &m.fields {
         let ft = map_c_ty(&f.ty, models)?;
         let fname = &f.name;
@@ -1605,6 +1644,9 @@ fn emit_c_model_json_parser(m: &ModelDecl, models: &CTypes<'_>) -> Result<String
             }
         }
     }
+    if has_rules(m) {
+        out.push_str(&format!("  if (ae_check_M_{mn}(a, out)) return false;\n"));
+    }
     out.push_str("  return true;\n}\n");
     out.push_str(&format!(
         "static bool ae_parse_list_M_{mn}(AeArena *a, const char *json, AeListM_{mn} *out) {{\n  out->data = NULL; out->len = 0; out->cap = 0;\n  if (!json) return false;\n  size_t cap = 8, len = 0;\n  M_{mn} *tmp = (M_{mn}*)malloc(cap * sizeof(M_{mn}));\n  for (size_t idx = 0; ; ++idx) {{\n    bool found = false;\n    const char *el = ae_json_array_elem(a, json, idx, &found);\n    if (!found) break;\n    M_{mn} item; memset(&item, 0, sizeof(item));\n    if (!ae_parse_M_{mn}(a, el, &item)) {{ free(tmp); return false; }}\n    if (len == cap) {{ cap *= 2; tmp = (M_{mn}*)realloc(tmp, cap * sizeof(M_{mn})); }}\n    tmp[len++] = item;\n  }}\n  M_{mn} *arr = len ? (M_{mn}*)ae_arena_alloc(a, len * sizeof(M_{mn})) : NULL;\n  if (len) memcpy(arr, tmp, len * sizeof(M_{mn}));\n  free(tmp);\n  out->data = arr; out->len = len; out->cap = len;\n  return true;\n}}\n"
@@ -1629,6 +1671,10 @@ fn db_param(value: &str, ty: &CTy) -> Result<String, &'static str> {
         _ => return Err(C_LIMIT),
     })
 }
+
+// Each engine reads a JSON list of texts through its own table function.
+const SQLITE_LIST: &str = "json_each(";
+const POSTGRES_LIST: &str = "json_array_elements_text(";
 
 // Both engines accept $1, $2, ... in first-use order. Only identifiers from
 // checked declarations enter the SQL. Values are bound separately.
@@ -2087,7 +2133,10 @@ fn emit_c_http_server(
                     has_hooks,
                 )?);
             } else if has_body {
-                let raw_src = format!("ae_json_field(arena, body, {})", c_escape(&p.name));
+                let raw_src = format!(
+                    "ae_request_param(arena, body, query, {})",
+                    c_escape(&p.name)
+                );
                 if let Some(def) = &p.default {
                     let def_c = emit_c_const_expr(def, &pty, models)?;
                     let parsed_var = format!("{var}_p");
@@ -2410,7 +2459,8 @@ fn emit_c_http_server(
             r#"{fmt_decl}  ae_in_request = true;
   if (setjmp(ae_request_exit)) {{
 {abort}    out->len = 0;
-    const char *message = ae_failure == 409 ? "A record with this unique value already exists"
+    const char *message = ae_failure == 400 && ae_failure_text ? ae_failure_text
+      : ae_failure == 409 ? "A record with this unique value already exists"
       : ae_failure == AE_FAIL_LINK ? "A linked record is missing or still in use"
       : "Internal server error";
     if (ae_failure == AE_FAIL_LINK) ae_failure = 409;
@@ -2690,16 +2740,73 @@ impl<'a> CScope<'a> {
             self.locals.insert(p.name.clone(), (format!("p{i}"), pt));
         }
         let mut out = format!("{sig} {{\n  (void)__a;\n");
-        for c in consts {
-            let (val, ty) = self.expr(&c.value)?;
-            out.push_str(&std::mem::take(&mut self.pending));
-            let var = self.alloc(&c.name, ty.clone());
-            out.push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
-        }
+        self.declare_consts(consts)?;
+        out.push_str(&std::mem::take(&mut self.pending));
         let has_ret = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
         out.push_str(&self.block(&f.body, has_ret)?);
         out.push_str("}\n");
         Ok(out)
+    }
+
+    /// Statements that stop when `value` breaks the `where` clause of its field.
+    fn field_rule(
+        &mut self,
+        m: &ModelDecl,
+        f: &crate::ast::ModelField,
+        value: &str,
+        stop: impl Fn(&str) -> String,
+    ) -> Result<(), &'static str> {
+        let Some(rule) = &f.constraint else {
+            return Ok(());
+        };
+        let ty = map_c_ty(&f.ty, self.models)?;
+        // A clause only sees its own field.
+        let hidden = self.locals.insert(f.name.clone(), (value.to_string(), ty));
+        let holds = self.typed_expr(rule, CTy::Bool);
+        match hidden {
+            Some(local) => self.locals.insert(f.name.clone(), local),
+            None => self.locals.remove(&f.name),
+        };
+        let message = c_escape(&format!("Model constraint failed on {}.{}", m.name, f.name));
+        self.pending
+            .push_str(&format!("  if (!({})) {}\n", holds?, stop(&message)));
+        Ok(())
+    }
+
+    fn emit_model_check(
+        &mut self,
+        m: &ModelDecl,
+        consts: &[&'a ConstDecl],
+    ) -> Result<String, &'static str> {
+        self.declare_consts(consts)?;
+        for f in &m.fields {
+            self.field_rule(m, f, &format!("v->f_{}", f.name), |text| {
+                format!("return {text};")
+            })?;
+        }
+        Ok(format!(
+            "static const char *ae_check_M_{0}(AeArena *__a, const M_{0} *v) {{\n  (void)__a;\n{1}  return NULL;\n}}\n",
+            m.name,
+            std::mem::take(&mut self.pending)
+        ))
+    }
+
+    fn check_record(&mut self, model: &str, record: &str) {
+        if self.models.records.get(model).is_some_and(|m| has_rules(m)) {
+            self.pending.push_str(&format!(
+                "  ae_require(ae_check_M_{model}(__a, &{record}));\n"
+            ));
+        }
+    }
+
+    fn declare_consts(&mut self, consts: &[&'a ConstDecl]) -> Result<(), &'static str> {
+        for c in consts {
+            let (val, ty) = self.expr(&c.value)?;
+            let var = self.alloc(&c.name, ty.clone());
+            self.pending
+                .push_str(&format!("  {} {var} = {val};\n", ty.c_type()));
+        }
+        Ok(())
     }
 
     fn materialize(&mut self, value: &str, ty: &CTy) -> String {
@@ -2898,7 +3005,8 @@ impl<'a> CScope<'a> {
             let col = sql_name(name);
             if op == DbFilterOp::In {
                 let ExprKind::List(items) = &arg.value.kind else {
-                    return Err(C_LIMIT);
+                    clauses.push(self.db_in_list(&col, &arg.value, params)?);
+                    continue;
                 };
                 let mut names = Vec::new();
                 for item in items {
@@ -2937,7 +3045,7 @@ impl<'a> CScope<'a> {
         if !clauses.is_empty() {
             sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
         }
-        if method == "count" {
+        if matches!(method, "count" | "delete_where") {
             return Ok(sql);
         }
         sql.push_str(&format!(" ORDER BY {order}"));
@@ -2954,6 +3062,35 @@ impl<'a> CScope<'a> {
             }
         }
         Ok(sql)
+    }
+
+    /// `field_in: values` for a list known only at run time. The statement stays
+    /// cached because the whole list travels as one JSON parameter.
+    fn db_in_list(
+        &mut self,
+        col: &str,
+        list: &Expr,
+        params: &mut SqlParams,
+    ) -> Result<String, &'static str> {
+        let (value, ty) = self.expr(list)?;
+        let (item, sql_type) = match &ty {
+            CTy::ListStr => (CTy::Str, "TEXT"),
+            CTy::ListInt => (CTy::Int, "BIGINT"),
+            CTy::ListFloat => (CTy::Float, "DOUBLE PRECISION"),
+            CTy::ListEnum(name) => (CTy::Enum(name.clone()), "TEXT"),
+            _ => return Err(C_LIMIT),
+        };
+        let list = self.materialize(&value, &ty);
+        let texts = self.fresh("in");
+        let i = self.fresh("i");
+        let text = db_param(&format!("{list}.data[{i}]"), &item)?;
+        self.pending.push_str(&format!(
+            "  const char **{texts} = {list}.len ? (const char**)ae_arena_alloc(__a, {list}.len * sizeof(const char*)) : NULL;\n  for (size_t {i} = 0; {i} < {list}.len; ++{i}) {texts}[{i}] = {text};\n"
+        ));
+        let bind = params.bind(&format!("ae_db_list(__a, {texts}, {list}.len)"), &CTy::Str)?;
+        Ok(format!(
+            "{col} IN (SELECT CAST(value AS {sql_type}) FROM {SQLITE_LIST}{bind}))"
+        ))
     }
 
     fn bind_sql_params(&mut self, expr: &Expr) -> Result<(String, String), &'static str> {
@@ -3055,15 +3192,19 @@ impl<'a> CScope<'a> {
                     false,
                 )
             }
-            "delete" => {
+            "delete" | "delete_where" => {
                 let query = if m.soft_delete {
                     let now = params.bind("ae_now_ms()", &CTy::Int)?;
                     format!("UPDATE {table} SET \"deleted_at\"={now}")
                 } else {
                     format!("DELETE FROM {table}")
                 };
-                let suffix = by_id(&mut params)?;
-                (format!("{query}{suffix}"), CTy::Bool, true)
+                let (suffix, ty) = if method == "delete" {
+                    (by_id(&mut params)?, CTy::Bool)
+                } else {
+                    (self.db_filters(m, args, &mut params, method)?, CTy::Int)
+                };
+                (format!("{query}{suffix}"), ty, true)
             }
             "patch" | "update" => {
                 let mut sets = Vec::new();
@@ -3096,7 +3237,9 @@ impl<'a> CScope<'a> {
                         }
                         let ty = map_c_ty(&f.ty, self.models)?;
                         let v = self.typed_expr(&arg.value, ty.clone())?;
-                        let bind = params.bind(&self.materialize(&v, &ty), &ty)?;
+                        let v = self.materialize(&v, &ty);
+                        self.field_rule(m, f, &v, |text| format!("ae_require({text});"))?;
+                        let bind = params.bind(&v, &ty)?;
                         sets.push(format!("{}={bind}", sql_name(key)));
                     }
                     if m.timestamps {
@@ -3170,13 +3313,23 @@ impl<'a> CScope<'a> {
         } else {
             format!("(const char*[]){{{}}}", params.0.join(", "))
         };
-        self.pending.push_str(&format!("  static _Thread_local sqlite3_stmt *st_{q};\n  AeQuery {q}=ae_db_query(&st_{q}, {}, {write}, {count}, {values});\n",c_escape(&sql)));
+        let sql = if sql.contains(SQLITE_LIST) {
+            format!(
+                "ae_db_is_pg ? {} : {}",
+                c_escape(&sql.replace(SQLITE_LIST, POSTGRES_LIST)),
+                c_escape(&sql)
+            )
+        } else {
+            c_escape(&sql)
+        };
+        self.pending.push_str(&format!("  static _Thread_local sqlite3_stmt *st_{q};\n  AeQuery {q}=ae_db_query(&st_{q}, {sql}, {write}, {count}, {values});\n"));
         let dest = self.fresh("rows");
         let read = format!("ae_db_read_M_{name}(__a, &{q})");
         let finish = format!("ae_db_finish(&{q})");
         let code = match &ret {
             CTy::Model(_) => format!("{finish};"),
-            CTy::Bool if write => format!("bool {dest} = {finish};"),
+            CTy::Bool if write => format!("bool {dest} = {finish} > 0;"),
+            CTy::Int if write => format!("int64_t {dest} = {finish};"),
             CTy::Bool => format!("bool {dest} = ae_db_next(&{q}); {finish};"),
             CTy::Int => format!("int64_t {dest} = ae_db_next(&{q}) ? ae_db_int(&{q}, 0) : 0; {finish};"),
             CTy::Option(_) => format!(
@@ -3383,6 +3536,39 @@ impl<'a> CScope<'a> {
             ));
             return Ok((dest, ty));
         }
+        if field == "concat" {
+            let mut parts = vec![xs];
+            for arg in args {
+                let prev = self.expected_ret.replace(ty.clone());
+                let part = self.expr(&arg.value);
+                self.expected_ret = prev;
+                let (v, t) = part?;
+                if t != ty {
+                    return Err(C_LIMIT);
+                }
+                parts.push(self.materialize(&v, &t));
+            }
+            let dest = self.fresh("joined");
+            let len = parts
+                .iter()
+                .map(|p| format!("{p}.len"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            self.pending.push_str(&format!(
+                "  {0} {dest} = {{ NULL, {len}, {len} }};\n  if ({dest}.len) {dest}.data = ({1}*)ae_arena_alloc(__a, {dest}.len * sizeof({1}));\n",
+                ty.c_type(),
+                elem.c_type()
+            ));
+            let mut at = "0".to_string();
+            for part in &parts {
+                self.pending.push_str(&format!(
+                    "  if ({part}.len) memcpy({dest}.data + ({at}), {part}.data, {part}.len * sizeof({}));\n",
+                    elem.c_type()
+                ));
+                at.push_str(&format!(" + {part}.len"));
+            }
+            return Ok((dest, ty));
+        }
         if field == "reverse" {
             if !args.is_empty() {
                 return Err(C_LIMIT);
@@ -3457,6 +3643,77 @@ impl<'a> CScope<'a> {
             ));
             return Ok((dest, ty));
         }
+        if matches!(field, "contains" | "index_of") && args.len() == 1 {
+            let wanted = self.typed_expr(&args[0].value, elem.clone())?;
+            let wanted = self.materialize(&wanted, &elem);
+            let (i, at) = (self.fresh("i"), self.fresh("at"));
+            let same = same_value(&format!("{xs}.data[{i}]"), &wanted, &elem)?;
+            self.pending.push_str(&format!(
+                "  int64_t {at} = -1;\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{ if ({same}) {{ {at} = (int64_t){i}; break; }} }}\n"
+            ));
+            return Ok(if field == "contains" {
+                (format!("({at} >= 0)"), CTy::Bool)
+            } else {
+                (at, CTy::Int)
+            });
+        }
+        if field == "unique" && args.is_empty() {
+            let (dest, i, j) = (self.fresh("unique"), self.fresh("i"), self.fresh("j"));
+            let same = same_value(
+                &format!("{dest}.data[{j}]"),
+                &format!("{xs}.data[{i}]"),
+                &elem,
+            )?;
+            self.pending.push_str(&format!(
+                "  {} {dest} = {{{xs}.len ? ae_arena_alloc(__a, {xs}.len * sizeof(*{xs}.data)) : NULL, 0, {xs}.len}};\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    size_t {j} = 0;\n    while ({j} < {dest}.len && !({same})) ++{j};\n    if ({j} == {dest}.len) {dest}.data[{dest}.len++] = {xs}.data[{i}];\n  }}\n",
+                ty.c_type()
+            ));
+            return Ok((dest, ty));
+        }
+        if field == "join" && args.len() <= 1 {
+            if !matches!(
+                elem,
+                CTy::Int | CTy::Float | CTy::Bool | CTy::Str | CTy::Enum(_)
+            ) {
+                return Err(C_LIMIT);
+            }
+            let by = match args.first() {
+                Some(arg) => self.typed_expr(&arg.value, CTy::Str)?,
+                None => "\",\"".into(),
+            };
+            let (parts, i) = (self.fresh("parts"), self.fresh("i"));
+            self.pending.push_str(&format!(
+                "  const char **{parts} = {xs}.len ? ae_arena_alloc(__a, {xs}.len * sizeof(*{parts})) : NULL;\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {parts}[{i}] = {};\n",
+                c_to_str(&format!("{xs}.data[{i}]"), &elem)
+            ));
+            return Ok((
+                format!("ae_str_join(__a, {parts}, {xs}.len, {by})"),
+                CTy::Str,
+            ));
+        }
+        if field == "reduce" && args.len() == 2 {
+            let ExprKind::Lambda { params, body } = &args[1].value.kind else {
+                return Err(C_LIMIT);
+            };
+            let [total, item] = params.as_slice() else {
+                return Err(C_LIMIT);
+            };
+            let (first, acc) = self.expr(&args[0].value)?;
+            let i = self.fresh("i");
+            let saved = self.locals.clone();
+            let name = self.alloc(total, acc.clone());
+            let el = self.alloc(item, elem.clone());
+            let start = self.pending.len();
+            let value = self.typed_expr(body, acc.clone())?;
+            let setup = self.pending.split_off(start);
+            self.locals = saved;
+            self.pending.push_str(&format!(
+                "  {} {name} = {first};\n  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    {} {el} = {xs}.data[{i}];\n    (void){el};\n{setup}    {name} = {value};\n  }}\n",
+                acc.c_type(),
+                elem.c_type()
+            ));
+            return Ok((name, acc));
+        }
         let ExprKind::Lambda { params, body } = &args.first().ok_or(C_LIMIT)?.value.kind else {
             return Err(C_LIMIT);
         };
@@ -3494,6 +3751,11 @@ impl<'a> CScope<'a> {
                 CTy::Bool,
                 "true".into(),
                 format!("if (!({val})) {{ {dest}=false; break; }}"),
+            ),
+            "find_index" => (
+                CTy::Int,
+                "-1".into(),
+                format!("if ({val}) {{ {dest}=(int64_t){i}; break; }}"),
             ),
             "find" => {
                 let opt = CTy::Option(Box::new(elem.clone()));
@@ -4380,6 +4642,7 @@ impl<'a> CScope<'a> {
                                 self.pending
                                     .push_str(&format!("  {copy}.f_{key} = {value};\n"));
                             }
+                            self.check_record(m, &copy);
                             return Ok((copy, ty));
                         }
                     }
@@ -4391,6 +4654,7 @@ impl<'a> CScope<'a> {
                                 | "push"
                                 | "take"
                                 | "skip"
+                                | "concat"
                                 | "reverse"
                                 | "sorted"
                                 | "map"
@@ -4400,6 +4664,12 @@ impl<'a> CScope<'a> {
                                 | "every"
                                 | "some"
                                 | "find"
+                                | "find_index"
+                                | "index_of"
+                                | "contains"
+                                | "unique"
+                                | "join"
+                                | "reduce"
                         )
                     {
                         return self.list_method(&obj, ty, field, args);
@@ -4709,10 +4979,13 @@ impl<'a> CScope<'a> {
                         };
                         inits.push(format!(".f_{} = {v}", f.name));
                     }
-                    return Ok((
-                        format!("((M_{}){{ {} }})", m.name, inits.join(", ")),
-                        CTy::Model(m.name.clone()),
-                    ));
+                    let ty = CTy::Model(m.name.clone());
+                    let mut record = format!("((M_{}){{ {} }})", m.name, inits.join(", "));
+                    if has_rules(m) {
+                        record = self.materialize(&record, &ty);
+                        self.check_record(&m.name, &record);
+                    }
+                    return Ok((record, ty));
                 }
 
                 if (n == "ok" || n == "Ok") && args.len() == 1 {
@@ -4795,7 +5068,7 @@ impl<'a> CScope<'a> {
                         CTy::Int => {
                             Ok((format!("printf(\"%lld\\n\", (long long)({v}))"), CTy::Void))
                         }
-                        CTy::Float => Ok((format!("printf(\"%g\\n\", (double)({v}))"), CTy::Void)),
+                        CTy::Float => Ok((format!("ae_print_f64({v})"), CTy::Void)),
                         CTy::Bool => Ok((format!("puts(({v}) ? \"true\" : \"false\")"), CTy::Void)),
                         CTy::Enum(n) => Ok((format!("puts(ae_str_E_{n}({v}))"), CTy::Void)),
                         CTy::Str => Ok((format!("puts({v})"), CTy::Void)),
@@ -4820,6 +5093,15 @@ impl<'a> CScope<'a> {
             }
             _ => Err(C_LIMIT),
         }
+    }
+}
+
+/// `a == b` in C for the values a list can be searched for.
+fn same_value(a: &str, b: &str, ty: &CTy) -> Result<String, &'static str> {
+    match ty {
+        CTy::Int | CTy::Float | CTy::Bool => Ok(format!("{a} == {b}")),
+        CTy::Str => Ok(format!("strcmp({a}, {b}) == 0")),
+        _ => Err(C_LIMIT),
     }
 }
 
@@ -4921,10 +5203,18 @@ static _Thread_local int ae_failure;
 static _Thread_local bool ae_in_request;
 /* A 409 with another message. Never sent as a status. */
 #define AE_FAIL_LINK 4091
+static _Thread_local const char *ae_failure_text;
 static _Noreturn void ae_fail(int status) {
   if (!ae_in_request) { fprintf(stderr, "Onza runtime error (%d)\n", status); exit(1); }
   ae_failure = status;
   longjmp(ae_request_exit, 1);
+}
+/* A value that breaks a model's `where` rule. The text comes from the compiler. */
+static inline void ae_require(const char *broken) {
+  if (!broken) return;
+  if (!ae_in_request) { fprintf(stderr, "%s\n", broken); exit(1); }
+  ae_failure_text = broken;
+  ae_fail(400);
 }
 
 static uint64_t ae_db_write_gen = 0;
@@ -5426,6 +5716,18 @@ static inline const char *ae_str_replace(AeArena *a, const char *s, const char *
   strcpy(dst, s);
   return out;
 }
+static inline const char *ae_str_join(AeArena *a, const char **parts, size_t n, const char *by) {
+  size_t gap = strlen(by), size = 1;
+  for (size_t i = 0; i < n; ++i) size += strlen(parts[i]) + (i ? gap : 0);
+  char *out = ae_arena_alloc(a, size), *dst = out;
+  for (size_t i = 0; i < n; ++i) {
+    size_t len = strlen(parts[i]);
+    if (i) { memcpy(dst, by, gap); dst += gap; }
+    memcpy(dst, parts[i], len); dst += len;
+  }
+  *dst = '\0';
+  return out;
+}
 static inline bool ae_str_starts_with(const char *s, const char *pfx) {
   size_t lp = strlen(pfx);
   return strncmp(s, pfx, lp) == 0;
@@ -5574,22 +5876,59 @@ static inline const char *ae_i64_to_str(AeArena *a, int64_t v) {
   out[n] = '\0';
   return out;
 }
+/* The shortest text that reads back as the same number, laid out as in JavaScript. */
+static inline size_t ae_fmt_f64(char *dst, double v) {
+  if (!isfinite(v)) return (size_t)snprintf(dst, 16, "%s", isnan(v) ? "NaN" : v < 0 ? "-Infinity" : "Infinity");
+  if (fabs(v) < 9007199254740992.0 && v == floor(v)) return ae_fmt_i64(dst, (int64_t)v);
+  char raw[40], digits[24], *out = dst;
+  for (int places = 14; places < 17; ++places) {
+    snprintf(raw, sizeof(raw), "%.*e", places, v);
+    if (strtod(raw, NULL) == v) break;
+  }
+  const char *at = raw;
+  int n = 0;
+  if (*at == '-') *out++ = *at++;
+  for (; *at && *at != 'e'; ++at) if (*at != '.') digits[n++] = *at;
+  int exp = *at ? atoi(at + 1) : 0;
+  while (n > 1 && digits[n - 1] == '0') --n;
+  if (exp >= -6 && exp < 21) {
+    if (exp < 0) *out++ = '0';
+    for (int i = 0; i <= exp; ++i) *out++ = i < n ? digits[i] : '0';
+    int from = exp < 0 ? 0 : exp + 1;
+    if (from < n) *out++ = '.';
+    for (int i = exp + 1; i < 0; ++i) *out++ = '0';
+    for (int i = from; i < n; ++i) *out++ = digits[i];
+    return (size_t)(out - dst);
+  }
+  *out++ = digits[0];
+  if (n > 1) *out++ = '.';
+  for (int i = 1; i < n; ++i) *out++ = digits[i];
+  *out++ = 'e';
+  *out++ = exp < 0 ? '-' : '+';
+  return (size_t)(out - dst) + ae_fmt_u64(out, (uint64_t)abs(exp));
+}
 static inline const char *ae_f64_to_str(AeArena *a, double v) {
   char *out = (char*)ae_arena_alloc(a, 48);
-  snprintf(out, 48, "%g", v);
+  out[ae_fmt_f64(out, v)] = '\0';
   return out;
+}
+static inline void ae_print_f64(double v) {
+  char text[48];
+  printf("%.*s\n", (int)ae_fmt_f64(text, v), text);
 }
 
 typedef struct {
   char *data;
   size_t len;
   size_t cap;
+  bool tagged; /* Write Option values as {"_tag":...} instead of null or the value. */
 } AeStrBuf;
 
 static inline void ae_sb_init(AeStrBuf *b, size_t cap) {
   b->data = (char*)malloc(cap);
   b->len = 0;
   b->cap = cap;
+  b->tagged = false;
 }
 static inline void ae_sb_reserve(AeStrBuf *b, size_t extra) {
   if (b->len + extra + 1 <= b->cap) return;
@@ -5621,9 +5960,19 @@ static inline void ae_sb_i64(AeStrBuf *b, int64_t v) {
 }
 static inline void ae_sb_f64(AeStrBuf *b, double v) {
   if (!isfinite(v)) { ae_sb_puts(b, "null", 4); return; }
-  char tmp[48];
-  int n = snprintf(tmp, sizeof(tmp), "%g", v);
-  ae_sb_puts(b, tmp, (size_t)n);
+  ae_sb_reserve(b, 48);
+  b->len += ae_fmt_f64(b->data + b->len, v);
+  b->data[b->len] = '\0';
+}
+static inline void ae_sb_some_open(AeStrBuf *b) {
+  if (b->tagged) ae_sb_puts(b, "{\"_tag\":\"Some\",\"value\":", 23);
+}
+static inline void ae_sb_some_close(AeStrBuf *b) {
+  if (b->tagged) ae_sb_putc(b, '}');
+}
+static inline void ae_sb_none(AeStrBuf *b) {
+  if (b->tagged) ae_sb_puts(b, "{\"_tag\":\"None\"}", 15);
+  else ae_sb_puts(b, "null", 4);
 }
 static inline void ae_sb_bool(AeStrBuf *b, bool v) {
   if (v) ae_sb_puts(b, "true", 4); else ae_sb_puts(b, "false", 5);
@@ -6384,23 +6733,39 @@ static inline int64_t ae_db_int(AeQuery *q, int i) {
 static inline double ae_db_double(AeQuery *q, int i) {
   return q->pg ? strtod(ae_db_text(q, i), NULL) : ae_sqlite.column_double(q->st, i);
 }
-static bool ae_db_finish(AeQuery *q) {
-  bool changed = false;
+/* Rows changed by a write, or 0 for a read. */
+static int64_t ae_db_finish(AeQuery *q) {
+  int64_t changed = 0;
   if (q->pg) {
-    changed = q->write && strtoll(ae_pq.cmd_tuples(q->pg), NULL, 10) > 0;
+    changed = q->write ? strtoll(ae_pq.cmd_tuples(q->pg), NULL, 10) : 0;
     ae_pq.clear(q->pg);
   } else {
     /* Finish UPDATE ... RETURNING before releasing the writer lock. */
     while (!q->rc || q->rc == 100) q->rc = ae_sqlite.step(q->st);
     if (q->once) { ae_sqlite.finalize(q->st); q->st = NULL; }
     if (q->st) { ae_sqlite.reset(q->st); ae_sqlite.clear_bindings(q->st); }
-    changed = q->write && ae_sqlite.changes(ae_db) > 0;
+    changed = q->write ? (int64_t)ae_sqlite.changes(ae_db) : 0;
     int failure = q->rc == 101 ? 0 : ae_sqlite_failure(q->rc);
     if (q->locked) pthread_mutex_unlock(&ae_sqlite_mu);
     if (failure) ae_fail(failure);
   }
-  if (changed) ae_db_changed();
+  if (changed > 0) ae_db_changed();
   return changed;
+}
+/* ["a","b"]: one bound parameter for a list of any length. */
+static inline const char *ae_db_list(AeArena *a, const char *const *items, size_t n) {
+  AeStrBuf b;
+  ae_sb_init(&b, 256);
+  ae_sb_putc(&b, '[');
+  for (size_t i = 0; i < n; ++i) {
+    if (i) ae_sb_putc(&b, ',');
+    ae_sb_json_str(&b, items[i]);
+  }
+  ae_sb_putc(&b, ']');
+  ae_sb_putc(&b, '\0');
+  const char *text = ae_arena_strdup(a, b.data);
+  free(b.data);
+  return text;
 }
 static inline void ae_db_init_table(const char *create, const char *seq) {
   sqlite3_stmt *st = NULL;
@@ -7331,6 +7696,12 @@ static inline const char *ae_url_decode(AeArena *a, const char *s) {
   return out;
 }
 
+static const char *ae_query_param(AeArena *a, const char *query, const char *key);
+/* A field of the JSON body, or the query parameter with that name. */
+static inline const char *ae_request_param(AeArena *a, const char *body, const char *query, const char *key) {
+  const char *value = ae_json_field(a, body, key);
+  return value ? value : ae_query_param(a, query, key);
+}
 static const char *ae_query_param(AeArena *a, const char *query, const char *key) {
   if (!query || !*query) return NULL;
   size_t klen = strlen(key);

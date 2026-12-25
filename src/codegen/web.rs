@@ -81,6 +81,34 @@ fn collect_static_seo(nodes: &[UiNode], meta: &mut StaticSeoMeta) {
     }
 }
 
+/// A view may take its `Page` from a layout: `Layout(title: "Jobs") { ... }`.
+/// The language and theme of the document come from there.
+fn collect_layout_seo(
+    program: &Program,
+    nodes: &[UiNode],
+    seen: &mut Vec<String>,
+    meta: &mut StaticSeoMeta,
+) {
+    for node in nodes {
+        let UiNode::Element { tag, children, .. } = node else {
+            continue;
+        };
+        let layout = program.items.iter().find_map(|item| match item {
+            Item::View(v) if v.name == *tag => Some(v),
+            _ => None,
+        });
+        if let Some(view) = layout.filter(|v| !seen.contains(&v.name)) {
+            seen.push(view.name.clone());
+            let mut inner = StaticSeoMeta::default();
+            collect_static_seo(&view.render, &mut inner);
+            collect_layout_seo(program, &view.render, seen, &mut inner);
+            meta.theme = meta.theme.take().or(inner.theme);
+            meta.lang = meta.lang.take().or(inner.lang);
+        }
+        collect_layout_seo(program, children, seen, meta);
+    }
+}
+
 pub fn emit_web(program: &Program) -> WebBundle {
     emit_bundle(program, false)
 }
@@ -134,6 +162,7 @@ pub(super) fn emit_html(program: &Program) -> String {
     let mut seo = StaticSeoMeta::default();
     if let Some(v) = root_view {
         collect_static_seo(&v.render, &mut seo);
+        collect_layout_seo(program, &v.render, &mut Vec::new(), &mut seo);
     }
     let title = seo
         .page_title
@@ -918,6 +947,9 @@ fn emit_view_web(
     out.push_str("      if (__disposed) return;\n");
     out.push_str("      const next = renderView();\n");
     out.push_str("      __prevVNode = __ae_patch(root, __prevVNode, next);\n");
+    if uses_modal {
+        out.push_str("      __ae_modalFocus();\n");
+    }
     if uses_ui_core {
         out.push_str("      __ae_flushFocus();\n");
     }
@@ -970,6 +1002,9 @@ fn emit_view_web(
     // A page rendered by the server for this view is taken over in place. Any
     // other content of the root is replaced in one step, with no empty frame.
     out.push_str("  __prevVNode = __ae_mount(root, renderView(), __ssr);\n");
+    if uses_modal {
+        out.push_str("  __ae_modalFocus();\n");
+    }
     if uses_ui_core {
         out.push_str("  __ae_flushFocus();\n");
     }
@@ -2069,7 +2104,7 @@ fn emit_element_web(
                 indent, target, title
             ));
             out.push_str(&format!(
-                "{}    __ae_h(\"div\", {{ className: \"ae-modal-dialog\" }}, [\n",
+                "{}    __ae_h(\"div\", {{ className: \"ae-modal-dialog\", tabindex: -1 }}, [\n",
                 indent
             ));
             out.push_str(&format!(
@@ -2216,6 +2251,12 @@ fn emit_element_web(
             let disabled = opt_expr(props, "disabled", ctx, "false");
             let control_id = opt_expr(props, "control_id", ctx, "null");
             let grow = opt_expr(props, "grow", ctx, "true");
+            let fill = get_prop(props, "autocomplete")
+                .map(|e| format!(", autocomplete: {}", emit_expr(e, ctx)))
+                .unwrap_or_default();
+            // The state changes before the handler runs, so the handler can read it.
+            let notify = get_prop(props, "on_change")
+                .map(|e| format!(" ({})(e.target.value);", emit_expr(e, ctx)));
             let (val_js, on_input_js) = match get_prop(props, "value") {
                 Some(Expr {
                     kind: ExprKind::Bind(state_name),
@@ -2223,12 +2264,15 @@ fn emit_element_web(
                 }) => (
                     format!("state.{}", state_name),
                     format!(
-                        "(e) => {{ state.{} = e.target.value; __ae_schedule(); }}",
-                        state_name
+                        "(e) => {{ state.{} = e.target.value; __ae_schedule();{} }}",
+                        state_name,
+                        notify.unwrap_or_default()
                     ),
                 ),
-                Some(e) => (emit_expr(e, ctx), "null".to_string()),
-                None => ("\"\"".to_string(), "null".to_string()),
+                value => (
+                    value.map_or("\"\"".to_string(), |e| emit_expr(e, ctx)),
+                    notify.map_or("null".to_string(), |call| format!("(e) => {{{call} }}")),
+                ),
             };
             let submit_js = get_prop(props, "on_submit").map(|h| emit_expr(h, ctx));
             let cancel_js = get_prop(props, "on_cancel").map(|h| emit_expr(h, ctx));
@@ -2248,7 +2292,7 @@ fn emit_element_web(
                 (None, None) => "null".to_string(),
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"input\", {{ type: ({} || \"text\"), className: ({}) ? \"ae-input ae-input-grow\" : \"ae-input\", value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
+                "{}{}.push(__ae_h(\"input\", {{ type: ({} || \"text\"), className: ({}) ? \"ae-input ae-input-grow\" : \"ae-input\", value: {}, placeholder: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}{fill}, onInput: {}, onKeyDown: {} }}, [], {}));\n",
                 indent, target, kind, grow, val_js, placeholder, label, disabled, control_id, on_input_js, on_keydown_js, node_args
             ));
         }
@@ -2263,6 +2307,11 @@ fn emit_element_web(
                     emit_expr(can, ctx)
                 ),
                 None => "null".to_string(),
+            };
+            // Without a label for every option, the value itself is what people read.
+            let (item, shown) = match get_prop(props, "labels") {
+                Some(e) => ("opt, __at", format!("({})[__at] ?? opt", emit_expr(e, ctx))),
+                None => ("opt", "opt".to_string()),
             };
             let user_on_change = get_prop(props, "on_change").map(|e| emit_expr(e, ctx));
             let (val_js, on_change_js) = match (get_prop(props, "value"), user_on_change) {
@@ -2304,7 +2353,7 @@ fn emit_element_web(
                 (None, None) => ("\"\"".to_string(), "null".to_string()),
             };
             out.push_str(&format!(
-                "{}{}.push(__ae_h(\"select\", {{ className: \"ae-select\", value: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {}, onKeyDown: {} }}, ({}).map((opt) => __ae_h(\"option\", {{ value: String(opt), selected: String(opt) === String({}) }}, [String(opt)])), {}));\n",
+                "{}{}.push(__ae_h(\"select\", {{ className: \"ae-select\", value: {}, \"aria-label\": {}, disabled: Boolean({}), \"data-ae-id\": {}, onChange: {}, onKeyDown: {} }}, ({}).map(({item}) => __ae_h(\"option\", {{ value: String(opt), selected: String(opt) === String({}) }}, [String({shown})])), {}));\n",
                 indent, target, val_js, label, disabled, control_id, on_change_js, on_keydown_js, options, val_js, node_args
             ));
         }
@@ -2410,8 +2459,16 @@ fn emit_element_web(
                 .unwrap_or_else(|| "\"\"".to_string());
             let variant = opt_expr(props, "variant", ctx, "\"default\"");
             let control_id = opt_expr(props, "control_id", ctx, "null");
+            let current = get_prop(props, "current")
+                .map(|e| {
+                    format!(
+                        ", \"aria-current\": ({}) ? \"page\" : null",
+                        emit_expr(e, ctx)
+                    )
+                })
+                .unwrap_or_default();
             out.push_str(&format!(
-                "{}{{ const __rawTo = String({} || \"/\").replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim(); const __safeTo = (!__rawTo.includes(\"..\") && /^(\\/(?!\\/)|\\.\\/|#|https?:\\/\\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : \"#\"; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
+                "{}{{ const __rawTo = String({} || \"/\").replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim(); const __safeTo = (!__rawTo.includes(\"..\") && /^(\\/(?!\\/)|\\.\\/|#|https?:\\/\\/|mailto:|tel:)/i.test(__rawTo)) ? __rawTo : \"#\"; const __isExt = /^https?:\\/\\//i.test(__safeTo); const __linkChildren = Array.isArray({}) && {}.length ? {} : [String({})]; {}.push(__ae_h(\"a\", {{ className: `ae-link ae-link-${{{}}}`, href: __safeTo, target: __isExt ? \"_blank\" : null, rel: __isExt ? \"noopener noreferrer\" : null, \"data-ae-id\": {}{current}, onClick: (e) => {{ if (!__isExt && __safeTo.startsWith(\"/\") && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {{ e.preventDefault(); ui.navigate(__safeTo); }} }} }}, __linkChildren, {})); }}\n",
                 indent, to, children_arg, children_arg, children_arg, label, target, variant, control_id, node_args
             ));
         }
@@ -3080,12 +3137,37 @@ if (typeof document !== "undefined") {
 
 const WEB_MODAL_ESC_JS: &str = r##"
 let __aeModalClose = null;
+let __aeModalDialog = null;
+let __aeModalReturn = null;
+// Moves the focus into a dialog that opens and back to where it was when it closes.
+function __ae_modalFocus() {
+  const dialog = Array.from(document.querySelectorAll(".ae-modal-dialog")).pop() || null;
+  if (dialog === __aeModalDialog) return;
+  if (dialog) {
+    if (!__aeModalDialog) __aeModalReturn = document.activeElement;
+    if (!dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
+  } else {
+    const back = __aeModalReturn;
+    const active = document.activeElement;
+    __aeModalReturn = null;
+    if (back && back.isConnected && (!active || active === document.body)) back.focus({ preventScroll: true });
+  }
+  __aeModalDialog = dialog;
+}
 if (typeof document !== "undefined") {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && typeof __aeModalClose === "function") {
       e.preventDefault();
       __aeModalClose();
     }
+    if (e.key !== "Tab" || !__aeModalDialog || !__aeModalDialog.isConnected) return;
+    const stops = Array.from(__aeModalDialog.querySelectorAll('a[href],button,input,select,textarea,[tabindex="0"]')).filter((el) => !el.disabled && el.getClientRects().length);
+    const active = document.activeElement;
+    const inside = __aeModalDialog.contains(active);
+    const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (inside && active !== edge && active !== (e.shiftKey ? __aeModalDialog : null) && stops.length) return;
+    e.preventDefault();
+    (e.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
   });
 }
 "##;
@@ -4719,6 +4801,7 @@ const MODAL_CSS: &str = r##"
   border-radius: 18px;
   box-shadow: 0 24px 64px rgba(13, 25, 21, 0.32), 0 4px 14px rgba(13, 25, 21, 0.12);
   overflow: hidden;
+  outline: none;
   animation: ae-modal-dialog-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .ae-modal-header {

@@ -179,6 +179,18 @@ fn model_dsl_contracts_schema_and_mariadb_mongo_migrations() {
         "createIndex({ \"email\": 1 }, { name: \"uidx_user_accounts_email\", unique: true })"
     ));
 
+    // Dates in milliseconds arrive as doubles, and absent values are not repeated ones.
+    let dated = analyze(
+        "app.oz",
+        "@timestamps\nmodel Client { id: String @unique email: Option<String> = None visits: Option<Int> = None }\n",
+    );
+    assert!(!dated.has_errors(), "{:?}", dated.diagnostics);
+    let rules = build_migration_with_dialect(&dated.program, SqlDialect::Mongo).sql;
+    let flat: String = rules.split_whitespace().collect();
+    assert!(flat.contains(r#""created_at":{"bsonType":["double","int","long"],"multipleOf":1}"#));
+    assert!(flat.contains(r#""visits":{"bsonType":["double","int","long","null"],"multipleOf":1}"#));
+    assert!(flat.contains(r#"unique:true,partialFilterExpression:{"email":{$type:"string"}}"#));
+
     // Incremental delta migrations for MariaDB/MySQL and MongoDB
     let v1 = dir.join("v1.oki");
     let v2 = dir.join("v2.oki");

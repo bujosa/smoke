@@ -262,7 +262,18 @@ fn index_sql(table: &str, f: &ModelField, dialect: SqlDialect, guard: &str) -> S
         } else {
             format!("idx_{table}_{}", f.name)
         };
-        let opts = if f.unique {
+        let opts = if f.unique && is_optional(&f.ty) {
+            // Every absent value would count as the same one: index only the present ones.
+            let present =
+                f.ty.args
+                    .first()
+                    .map_or(Json::s("string"), mongo_bson_type)
+                    .to_compact();
+            format!(
+                ", {{ name: \"{idx_name}\", unique: true, partialFilterExpression: {{ \"{}\": {{ $type: {present} }} }} }}",
+                f.name
+            )
+        } else if f.unique {
             format!(", {{ name: \"{}\", unique: true }}", idx_name)
         } else {
             format!(", {{ name: \"{}\" }}", idx_name)
@@ -308,13 +319,27 @@ fn mongo_bson_type(ty: &TypeExpr) -> Json {
         };
     }
     match ty.name.as_str() {
-        "Int" => Json::Arr(vec![Json::s("int"), Json::s("long")]),
-        "Float" => Json::Arr(vec![Json::s("double"), Json::s("int"), Json::s("long")]),
+        // The driver sends an integer that needs more than 32 bits as a double.
+        "Int" | "Float" => Json::Arr(vec![Json::s("double"), Json::s("int"), Json::s("long")]),
         "Bool" => Json::s("bool"),
         "List" => Json::s("array"),
         "Map" => Json::s("object"),
         _ => Json::s("string"),
     }
+}
+
+/// The rule for one field. A number with decimals is not a valid `Int`.
+fn mongo_property(ty: &TypeExpr) -> Json {
+    let mut rule = vec![("bsonType", mongo_bson_type(ty))];
+    let inner = if ty.name == "Option" {
+        ty.args.first()
+    } else {
+        Some(ty)
+    };
+    if inner.is_some_and(|ty| ty.name == "Int") {
+        rule.push(("multipleOf", Json::Num(1)));
+    }
+    Json::obj(rule)
 }
 
 fn create_mongo_collection(model: &ModelDecl) -> String {
@@ -329,14 +354,11 @@ fn create_mongo_collection(model: &ModelDecl) -> String {
         "_seq".to_string(),
         Json::obj(vec![(
             "bsonType",
-            Json::Arr(vec![Json::s("int"), Json::s("long")]),
+            Json::Arr(vec![Json::s("int"), Json::s("long"), Json::s("double")]),
         )]),
     ));
     for f in &model.fields {
-        props.push((
-            f.name.clone(),
-            Json::obj(vec![("bsonType", mongo_bson_type(&f.ty))]),
-        ));
+        props.push((f.name.clone(), mongo_property(&f.ty)));
         if !is_optional(&f.ty) {
             required.push(Json::s(&f.name));
         }

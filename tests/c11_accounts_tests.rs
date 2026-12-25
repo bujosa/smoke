@@ -2,142 +2,19 @@
 //! Accounts, transactions and links between records must behave the same on
 //! the JavaScript server and in a C11 binary, on the same program.
 
+#[path = "support/servers.rs"]
+mod servers;
+
 use aether::analyze;
 use aether::codegen::c_backend::{emit_c, take_unsupported};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use servers::{temp_dir, Server};
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-const PROGRAM: &str = include_str!("fixtures/c11_accounts.oz");
+const PROGRAM: &str = "tests/fixtures/c11_accounts.oz";
 /// `crypto.scryptSync` with Node's defaults, as the JavaScript server stores it.
 const NODE_HASH: &str = "scrypt$000102030405060708090a0b0c0d0e0f$de80d2d851931c72340c8d4c3f0a89dfc12b4713fb6a951ac04be530d1b2d02d94b40092fd69131ec69abdc8787823bba859f6fc71e3bf26ce2f0dbb8db05654";
-
-struct Server {
-    child: Child,
-    port: u16,
-    dir: PathBuf,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-impl Server {
-    fn start(mut command: Command, dir: PathBuf) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
-        let child = command
-            .env("PORT", port.to_string())
-            .env("AETHER_DB_PATH", dir.join("app.db"))
-            .env("AETHER_AUTH_SECRET", "a-secret-used-only-by-this-test-run")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start server");
-        let mut server = Server { child, port, dir };
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if let Some(status) = server.child.try_wait().expect("server status") {
-                panic!("the server stopped before listening: {status}");
-            }
-            assert!(Instant::now() < deadline, "the server did not listen");
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        server
-    }
-
-    fn native(name: &str) -> Self {
-        let dir = temp_dir(name);
-        let analysis = analyze("c11_accounts.oz", PROGRAM);
-        assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
-        let source = dir.join("main.c");
-        std::fs::write(&source, emit_c(&analysis.program).expect("compile to C")).unwrap();
-        let binary = dir.join("main");
-        let cc = Command::new("cc")
-            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
-            .args(["-Wno-unused-function", "-Wno-unused-variable"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&binary)
-            .args(["-lm", "-pthread", "-ldl"])
-            .output()
-            .expect("run cc");
-        assert!(
-            cc.status.success(),
-            "{}",
-            String::from_utf8_lossy(&cc.stderr)
-        );
-        Server::start(Command::new(binary), dir)
-    }
-
-    fn javascript(name: &str) -> Self {
-        let dir = temp_dir(name);
-        let build = Command::new(env!("CARGO_BIN_EXE_onza"))
-            .args(["build", "tests/fixtures/c11_accounts.oz", "--target"])
-            .args(["server", "--out"])
-            .arg(&dir)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .expect("run onza build");
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let runtime = std::env::var("AETHER_TEST_RUNTIME").unwrap_or_else(|_| "node".into());
-        let mut command = Command::new(runtime);
-        command.arg(dir.join("server/server.mjs"));
-        Server::start(command, dir)
-    }
-
-    fn call(&self, method: &str, path: &str, token: &str, body: &str) -> (u16, String) {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let auth = if token.is_empty() {
-            String::new()
-        } else {
-            format!("Authorization: Bearer {token}\r\n")
-        };
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).expect("response");
-        let (head, body) = response.split_once("\r\n\r\n").expect("header end");
-        let status = head.split(' ').nth(1).and_then(|s| s.parse().ok());
-        (status.expect("status"), body.trim().to_string())
-    }
-
-    fn post(&self, path: &str, body: &str) -> (u16, String) {
-        self.call("POST", path, "", body)
-    }
-
-    fn get(&self, path: &str) -> String {
-        let (status, body) = self.call("GET", path, "", "");
-        assert_eq!(status, 200, "{path}: {body}");
-        body
-    }
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("onza_accounts_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// The text inside a JSON string that needs no escapes.
 fn text(json: &str) -> &str {
@@ -275,17 +152,17 @@ fn check_all(server: &Server) {
 
 #[test]
 fn accounts_transactions_and_links_work_in_a_c11_binary() {
-    check_all(&Server::native("c11"));
+    check_all(&Server::native("accounts_c11", PROGRAM));
 }
 
 #[test]
 fn accounts_transactions_and_links_work_on_the_javascript_server() {
-    check_all(&Server::javascript("js"));
+    check_all(&Server::javascript("accounts_js", PROGRAM));
 }
 
 #[test]
 fn parallel_transactions_do_not_mix() {
-    let server = Server::native("parallel");
+    let server = Server::native("parallel", PROGRAM);
     std::thread::scope(|scope| {
         for n in 0..8 {
             let server = &server;

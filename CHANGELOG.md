@@ -4,6 +4,12 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 
 ## [Unreleased]
 
+### Views
+- `Modal` moves the focus into the dialog, keeps Tab inside it and returns the focus when it closes.
+- `Link(current: ...)`, `Input(autocomplete: ..., on_change: ...)` and `Select(labels: ...)`.
+- The static page takes its language and theme from a `Page` inside a layout view.
+- On mobile, top-level functions that use `ui` no longer fail with an undefined name.
+
 ### Security
 - **C11 session tokens**: `auth.issue_token(id, role)` copied `id` into the signed JSON without escaping it. When the id came from user input, a value containing quotes could add its own `role` and pass `auth.admin`. Builds made with `--target c` (or `--target auto` when it picks C) by 1.9.0 or earlier are affected; the JavaScript server is not. **Rebuild those binaries.** Tokens they already issued stay valid until they expire, so change `ONZA_AUTH_SECRET` if ids came from users.
 - C11 binaries stop at startup when the system has no random source, instead of signing tokens with a built-in secret.
@@ -15,7 +21,15 @@ All notable changes to **Onza (`.oz`)** are documented in this file.
 - `@ref` rules (`cascade`, `set_null`, `restrict`) are enforced and `@index` creates its index. **Existing SQLite files** keep the tables they have, so they stay without these rules until the table is created again. **Existing PostgreSQL tables** get the rule for new writes; older rows are not checked.
 - A background job whose write is rejected counts as a failed attempt instead of stopping the process.
 - Control characters in strings are escaped in JSON instead of being dropped.
+- **`where` and `@check` rules of a model are enforced** when a record is created, changed with `with` or `db.patch`, or read from a request. C11 binaries built by 1.9.0 or earlier accept any value, so check the data they stored. The JavaScript server always enforced them.
+- **`Float` values keep all their digits.** JSON answers, texts and `print` rounded them to six, so `12345.67` left the server as `12345.7`. What the database stored was not rounded.
+- `db.delete_where`, lists known only at run time in `field_in:`, and `reduce`, `join`, `concat`, `contains`, `index_of`, `find_index` and `unique` on lists.
+- Views of a full-stack binary can read `Option` fields. They stopped with "Non-exhaustive match".
+- A `DELETE` or other request without a body takes its parameters from the address, like the JavaScript server.
 - When a program cannot be compiled to C, the build names the file, line, and expression.
+
+### MongoDB
+- The schema accepts dates in milliseconds and other integers over 32 bits, which it rejected, so `@timestamps` models could not be stored. A `@unique` optional field accepts several records without a value. To update an existing collection, change its validator and create the index again.
 
 ### All servers
 - A write that points at a missing record, or a delete of a record still in use, answers `409` with `A linked record is missing or still in use`. It was a `500`.

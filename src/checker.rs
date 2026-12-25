@@ -151,7 +151,15 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
     ("Slot", &["key"]),
     (
         "Link",
-        &["to", "label", "variant", "control_id", "class", "key"],
+        &[
+            "to",
+            "label",
+            "variant",
+            "current",
+            "control_id",
+            "class",
+            "key",
+        ],
     ),
     ("Spinner", &["label", "size", "class", "key"]),
     (
@@ -207,9 +215,11 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "placeholder",
             "label",
             "kind",
+            "autocomplete",
             "disabled",
             "control_id",
             "grow",
+            "on_change",
             "on_submit",
             "on_cancel",
             "class",
@@ -221,6 +231,7 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "value",
             "options",
+            "labels",
             "label",
             "disabled",
             "control_id",
@@ -294,6 +305,17 @@ pub fn ui_prop_allowed_values(tag: &str, prop: &str) -> Option<&'static [&'stati
         ("Input", "kind") => Some(&[
             "text", "password", "email", "number", "search", "tel", "url", "date",
         ]),
+        ("Input", "autocomplete") => Some(&[
+            "off",
+            "name",
+            "email",
+            "username",
+            "current-password",
+            "new-password",
+            "one-time-code",
+            "tel",
+            "organization",
+        ]),
         ("Chart", "kind") => Some(&["bar", "line", "area"]),
         _ => None,
     }
@@ -303,7 +325,7 @@ pub fn ui_prop_allowed_values(tag: &str, prop: &str) -> Option<&'static [&'stati
 pub fn ui_prop_type_name(tag: &str, prop: &str) -> &'static str {
     match (tag, prop) {
         ("Checkbox", "on_change") => "Action<Bool>",
-        ("Tabs" | "Select", "on_change") | ("FileUpload", "on_upload" | "on_error") => {
+        ("Tabs" | "Select" | "Input", "on_change") | ("FileUpload", "on_upload" | "on_error") => {
             "Action<String>"
         }
         ("Button", "on_click" | "on_long_press" | "on_cancel")
@@ -311,17 +333,18 @@ pub fn ui_prop_type_name(tag: &str, prop: &str) -> &'static str {
         | ("Modal", "on_close")
         | ("Input" | "Textarea", "on_submit" | "on_cancel")
         | ("Select", "on_cancel") => "Action",
-        ("Tabs", "items") | ("Table", "columns") | ("Chart", "labels") | ("Select", "options") => {
-            "List<String>"
-        }
+        ("Tabs", "items")
+        | ("Table", "columns")
+        | ("Chart" | "Select", "labels")
+        | ("Select", "options") => "List<String>",
         ("Chart", "values") => "List<Float>",
         ("Table", "rows") => "List<List<String>>",
         ("Motion" | "Solid" | "Landscape" | "Canvas", "paused")
         | ("Landscape", "village")
         | (
             _,
-            "disabled" | "active" | "strike" | "muted" | "checked" | "grow" | "visible" | "open"
-            | "copyable",
+            "disabled" | "active" | "current" | "strike" | "muted" | "checked" | "grow" | "visible"
+            | "open" | "copyable",
         ) => "Bool",
         (
             "Circle" | "Rect" | "Line",
