@@ -3,7 +3,7 @@
 # the digests from SHA256SUMS.txt before publishing this formula in a tap.
 class Smoke < Formula
   desc "Full-stack language that checks the server, the page and the phone together"
-  homepage "https://github.com/bujosa/onza"
+  homepage "https://github.com/bujosa/smoke"
   version "1.10.0"
   license "MIT"
 

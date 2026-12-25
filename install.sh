@@ -2,7 +2,7 @@
 # Install Smoke (.smoke) — downloads a prebuilt GitHub Release binary in ~1s, or builds from source.
 set -euo pipefail
 
-REPO="${SMOKE_REPO:-bujosa/onza}"
+REPO="${SMOKE_REPO:-bujosa/smoke}"
 INSTALL_DIR="${SMOKE_INSTALL_DIR:-$HOME/.local/bin}"
 FROM_SOURCE="${SMOKE_FROM_SOURCE:-0}"
 for arg in "$@"; do

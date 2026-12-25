@@ -4,11 +4,14 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-25
+
 ### The language is now called Smoke
 - The command is `smoke`, source files end in `.smoke`, the manifest is `smoke.json` and the lockfile is `smoke.lock`. Official packages are `smoke-money`, `smoke-auth` and so on. [New logo and colors](brand/README.md).
 - **Projects written for Onza keep working.** The `onza` command, `.oz` and `.onza` files, `onza.json`, `ONZA_*` settings, `/_onza/` routes and `OnzaClient` in the SDK stay. So do the names before Onza.
 - **Stored data keeps its place.** Without a `.smoke-data` directory, servers use an existing `.onza-data`, and open `onza.db` in it. Queue tables are still `onza:jobs` and `onza:queue_totals`, and macOS apps keep their `local.onza.*` identifier.
 - What changes in the output of a build: the headers are `X-Smoke-Cache` and `X-Smoke-Render`, the elements are `smoke-canvas` and `smoke-landscape`, and Expo projects import `smoke-runtime.js`. Update stylesheets or monitors that name the earlier ones.
+- The repositories are `bujosa/smoke`, `smoke-docs`, `smoke-vscode`, `smoke-todo` and `smoke-flix`. GitHub sends the earlier addresses to them.
 - The VS Code extension has a new identifier, `smoke-lang`. Remove the Onza one after installing it. It still reads `onza.binaryPath`.
 - New projects ignore their data directory in Git. The `.gitignore` of earlier starters only named `.aether-data`, so check that `.onza-data` is not in your repository.
 - C11 binaries store uploads next to the database when the data directory has an earlier name.

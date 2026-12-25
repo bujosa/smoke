@@ -1,7 +1,7 @@
 [package]
 name = "aether"
 default-run = "smoke"
-version = "1.9.0"
+version = "1.10.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Smoke (.smoke) — Full-stack language for people and AI agents"

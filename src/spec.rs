@@ -1,6 +1,6 @@
 //! Compact 1-page language reference designed to fit cleanly in an AI agent's context window.
 
-pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.9.0 — AI-Agent Quick Reference
+pub const AETHER_AGENT_SPEC: &str = r##"# Aether (.ae) v1.10.0 — AI-Agent Quick Reference
 
 Compiles modular `.smoke` files & capability-sandboxed packages into Backend (Node/Bun HTTP REST/Webhooks + True SSR with safe `on_mount` data prefetching & in-place hydration + Source Map v3 `.js.map` + Typed Raw SQL `db.sql`/`db.exec` + `node:*`/`npm:*` `extern` interop + Native AI/LLM `ai.*` & streaming + Local SQLite Job Queues `@worker`/`queue.*` + Email `email.*` + AES-256-GCM `crypto.*` + Turso/LibSQL Cloud Sync + Binary Uploads `/_smoke/upload` + RFC 6455 WebSockets + Prometheus `/_smoke/metrics` + OpenAPI 3.1 + Cache/RateLimit + Cron + Live SSE + SQLite FKs + Auth), Full-Stack Native C11 (`--target c` with `kqueue`/`epoll`, lock-free `SQLITE_OPEN_NOMUTEX` WAL readers, 64-shard `@cache`, O(1) warm boot, `HEAD` support, `List.sorted`/`take`/`skip`/`reverse`, pooled `libpq` Postgres, enums, `trait` & `impl` static dispatch, middleware, native SSE `on_live`, RFC 6455 WebSockets `on_channel`/`realtime.*`, 5-field `@cron`, and native `ai.complete`/`ai.extract`/`ai.stream`/`ai.cosine`), Zero-Toolchain Direct Native (`--target bin`), WASM (`--target wasm`), Reactive Web, Mobile (Expo), Edge Workers (`--target edge`), Typed TS/Python SDKs (`aether sdk`), and Deploy Bundles (`aether deploy`).
 

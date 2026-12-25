@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Official Documentation & Live Playground
-    url: https://github.com/bujosa/onza-docs
+    url: https://github.com/bujosa/smoke-docs
     about: Guides, runnable examples, language reference, and llms.txt
   - name: VS Code / Cursor Extension
-    url: https://github.com/bujosa/onza-vscode
+    url: https://github.com/bujosa/smoke-vscode
     about: Syntax highlighting, LSP diagnostics, rename, inlay hints, and snippets
