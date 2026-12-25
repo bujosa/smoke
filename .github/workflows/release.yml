@@ -28,10 +28,10 @@ jobs:
             target: x86_64-apple-darwin
             ext: tar.gz
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
             ext: tar.gz
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
             ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -45,6 +45,10 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --bin smoke --target ${{ matrix.target }}
+
+      - name: Run it on old and small Linux systems
+        if: contains(matrix.target, 'linux')
+        run: bash scripts/check-linux.sh "target/${{ matrix.target }}/release/smoke"
 
       - name: Package Unix tarball
         if: matrix.ext == 'tar.gz'
@@ -71,6 +75,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -81,6 +88,11 @@ jobs:
           cd artifacts
           sha256sum smoke-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Write the Homebrew formula with these checksums
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash source/scripts/homebrew-formula.sh "${TAG#v}" artifacts/SHA256SUMS.txt > artifacts/smoke.rb
 
       - name: Publish GitHub Release
         env:

@@ -4,6 +4,13 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-25
+
+### Install
+- **The Linux downloads run on every distribution.** They needed glibc 2.39, so they only started on systems such as Ubuntu 24.04 or newer. They no longer use the C library of the system, and each release is checked on Debian 11 and Alpine. The files are now `smoke-x86_64-unknown-linux-musl.tar.gz` and `smoke-aarch64-unknown-linux-musl.tar.gz`.
+- `install.sh` compares the download with its checksum and installs nothing when they differ.
+- Each release has `smoke.rb`, a Homebrew formula with the checksums of its files.
+
 ## [1.10.0] - 2026-12-25
 
 ### The language is now called Smoke
@@ -39,6 +46,10 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - `smoke new smokestack <name>` starts a project and `smoke eject [--write]` hands over the source Smokestack writes.
 - `CodeBlock` colors `app` and `resource`.
 - `app` and `resource` are only special at the start of the block. Existing programs that use them as names keep working.
+
+### macOS apps
+- `--target appkit` turns the views of a local app into SwiftUI and AppKit, as a window or a menu bar app, without a web view. Read [docs/appkit.md](docs/appkit.md).
+- `--target desktop` makes a menu bar app from a view that uses `desktop.menubar`, and `clipboard.read` and `clipboard.write` give access to the clipboard. Read [docs/desktop.md](docs/desktop.md).
 
 ### Views
 - `Heading(level: 2)`, from 1 to 6. Every heading was the title of the page before, which left screen readers without an outline.
