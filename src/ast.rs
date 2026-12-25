@@ -36,6 +36,8 @@ pub struct Program {
     pub mono_calls: std::sync::Arc<MonoCallsMap>,
     /// Concrete scalar substitutions for native code generation only.
     pub native_calls: std::sync::Arc<MonoCallsMap>,
+    /// `Result<T, E>` of each `db.transaction` callback, keyed by the callback's span.
+    pub transactions: std::sync::Arc<std::collections::HashMap<Span, String>>,
     /// Inferred types of unannotated `let` / `const` / `state` bindings (`name_span -> type`),
     /// consumed by LSP inlay hints and receiver dot-completion.
     pub inferred_lets: std::sync::Arc<std::collections::HashMap<Span, String>>,

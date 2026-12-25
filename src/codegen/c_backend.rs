@@ -18,15 +18,28 @@
 use super::console;
 use crate::ast::{
     BinaryOp, Block, CallArg, ConstDecl, Expr, ExprKind, FnDecl, HttpHookKind, Item, ModelDecl,
-    Pattern, Program, ScheduleKind, ServiceDecl, Stmt, TemplatePart, TypeExpr, UnaryOp,
+    OnDeletePolicy, Pattern, Program, ScheduleKind, ServiceDecl, Stmt, TemplatePart, TypeExpr,
+    UnaryOp,
 };
 use crate::checker::route_param_names;
+use crate::span::Span;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const C_LIMIT: &str = "C backend supports pure console programs, REST/RPC/SQLite/PostgreSQL services, db.sql/db.exec, @worker/@every/@cron/queue.*, WebSockets (on_channel/realtime.*), net.get/net.post, ai.*, file uploads, and full-stack Web+API apps with Int, Float, Bool, String, List (including nested List<List<T>>), Map<V>, Option, Result<T, E>, generic model<T>, generic enum<T>, type aliases, trait, impl, match, HTTP hooks, @auth, @rate_limit, @cache. Use --target server or --target all for JS-only runtime features.";
+
+thread_local! {
+    /// The first expression the current `emit_c` could not lower.
+    static UNSUPPORTED: Cell<Option<Span>> = const { Cell::new(None) };
+}
+
+/// Where the last failed `emit_c` stopped, when it was inside a function body.
+pub fn take_unsupported() -> Option<Span> {
+    UNSUPPORTED.with(Cell::take)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CTy {
@@ -652,6 +665,7 @@ pub fn can_compile(program: &Program) -> bool {
 }
 
 pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
+    take_unsupported();
     let specialized = crate::traits::native_console(orig_program)?;
     let orig_program = specialized.as_ref();
     let (spec_program, gen_models, gen_enums) = super::c_generics::specialize(orig_program);
@@ -1054,6 +1068,8 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
             models: &models,
             reg: &mut type_reg,
             impl_calls: &program.impl_calls,
+            transactions: &program.transactions,
+            callback: None,
             locals: HashMap::new(),
             next_id: 0,
             expected_ret: Some(ret.clone()),
@@ -1069,6 +1085,8 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
             models: &models,
             reg: &mut type_reg,
             impl_calls: &program.impl_calls,
+            transactions: &program.transactions,
+            callback: None,
             locals: HashMap::new(),
             next_id: 0,
             expected_ret: Some(ret.clone()),
@@ -1076,6 +1094,18 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
             pending: String::new(),
         };
         fn_bodies.push_str(&sc.emit_fn(m, cname, &consts)?);
+    }
+
+    let uses_password = [
+        "ae_auth_hash_password(",
+        "ae_auth_verify_password(",
+        "ae_auth_hmac_sha256(",
+        "ae_auth_timing_safe_eq(",
+    ]
+    .iter()
+    .any(|helper| fn_bodies.contains(helper));
+    if uses_password {
+        out.push_str(C_PASSWORD_RUNTIME);
     }
 
     // Emit all demand-driven container typedefs + helpers (Map, nested List, custom Result/Option).
@@ -1252,7 +1282,7 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
             has_views,
             has_hooks,
             uses_http_ctx,
-            uses_db || fn_bodies.contains("ae_fail("),
+            uses_db || uses_password || fn_bodies.contains("ae_fail("),
         )?);
     }
 
@@ -1619,6 +1649,7 @@ fn emit_c_sqlite_models(
 ) -> Result<String, &'static str> {
     let mut out = String::new();
     let mut pg_init = String::new();
+    let mut pg_links: Vec<String> = Vec::new();
     let mut ddl_stmts: Vec<String> = Vec::new();
     let mut seq_selects: Vec<String> = Vec::new();
     for m in model_order {
@@ -1627,6 +1658,8 @@ fn emit_c_sqlite_models(
                 .iter()
                 .any(|f| f.name == "id" && f.ty.name == "Int");
         let mut ddl = vec!["\"_seq\" BIGINT NOT NULL".to_string()];
+        let mut pg_ddl = ddl.clone();
+        let mut indexes = Vec::new();
         let mut read = String::new();
         let mut read_by_name = String::new();
         let n = &m.name;
@@ -1686,7 +1719,38 @@ fn emit_c_sqlite_models(
             } else {
                 ""
             };
-            ddl.push(format!("{col} {sql_type}{constraint}"));
+            let reference = f.foreign_key.as_ref().and_then(|fk| {
+                let target = model_order.iter().find(|t| t.name == fk.target_model)?;
+                let action = match fk.on_delete {
+                    OnDeletePolicy::Cascade => "CASCADE",
+                    OnDeletePolicy::SetNull => "SET NULL",
+                    OnDeletePolicy::Restrict => "RESTRICT",
+                };
+                Some(format!(
+                    " REFERENCES {}(\"id\") ON DELETE {action}",
+                    sql_name(target.table_name())
+                ))
+            });
+            let table = sql_name(m.table_name());
+            if let Some(reference) = &reference {
+                // PostgreSQL needs the target first, which cycles cannot offer. NOT VALID
+                // starts enforcing without failing on rows written before the constraint.
+                let name = sql_name(&format!("fk_{}_{}", m.table_name(), f.name));
+                pg_links.push(format!(
+                    "DO $$ BEGIN ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY ({col}){reference} NOT VALID; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+                ));
+            }
+            if f.indexed && !f.unique {
+                indexes.push(format!(
+                    "CREATE INDEX IF NOT EXISTS {} ON {table} ({col})",
+                    sql_name(&format!("idx_{}_{}", m.table_name(), f.name))
+                ));
+            }
+            pg_ddl.push(format!("{col} {sql_type}{constraint}"));
+            ddl.push(format!(
+                "{col} {sql_type}{constraint}{}",
+                reference.unwrap_or_default()
+            ));
             let dest = format!("r.f_{}", f.name);
             if matches!(ty, CTy::Option(_)) {
                 read.push_str(&format!(
@@ -1724,10 +1788,20 @@ fn emit_c_sqlite_models(
             let seq_sql = format!("SELECT COALESCE(MAX(\"_seq\"),0) FROM {table}");
             pg_init.push_str(&format!(
                 "  ae_db_init_table({}, {});\n",
-                c_escape(&create_sql),
+                c_escape(&format!(
+                    "CREATE TABLE IF NOT EXISTS {table} ({})",
+                    pg_ddl.join(", ")
+                )),
                 c_escape(&seq_sql)
             ));
             ddl_stmts.push(create_sql);
+            for index in &indexes {
+                pg_init.push_str(&format!(
+                    "  ae_db_init_table({}, \"SELECT 0\");\n",
+                    c_escape(index)
+                ));
+            }
+            ddl_stmts.append(&mut indexes);
             seq_selects.push(format!(
                 "SELECT COALESCE(MAX(\"_seq\"),0) AS s FROM {table}"
             ));
@@ -1737,6 +1811,13 @@ fn emit_c_sqlite_models(
         }
         out.push_str(&format!(
             "static inline M_{n} ae_db_read_M_{n}_by_name(AeArena *a, AeQuery *q) {{\n  M_{n} r={{0}};\n  (void)a; (void)q;\n{read_by_name}  return r;\n}}\n"
+        ));
+    }
+
+    for link in &pg_links {
+        pg_init.push_str(&format!(
+            "  ae_db_init_table({}, \"SELECT 0\");\n",
+            c_escape(link)
         ));
     }
 
@@ -1776,7 +1857,7 @@ fn emit_c_sqlite_models(
         out.push_str(&format!(
             "static void ae_db_ensure_seq(void) {{\n\
   if (__atomic_load_n(&ae_db_seq_ready, __ATOMIC_ACQUIRE) || ae_db_is_pg) return;\n\
-  pthread_mutex_lock(&ae_sqlite_mu);\n\
+  if (!ae_tx_depth) pthread_mutex_lock(&ae_sqlite_mu);\n\
   if (!__atomic_load_n(&ae_db_seq_ready, __ATOMIC_RELAXED)) {{\n\
     sqlite3_stmt *st = NULL;\n\
     if (ae_sqlite.prepare_v2(ae_db, {}, -1, &st, NULL) == 0 && st) {{\n\
@@ -1788,7 +1869,7 @@ fn emit_c_sqlite_models(
     }}\n\
     __atomic_store_n(&ae_db_seq_ready, 1, __ATOMIC_RELEASE);\n\
   }}\n\
-  pthread_mutex_unlock(&ae_sqlite_mu);\n\
+  if (!ae_tx_depth) pthread_mutex_unlock(&ae_sqlite_mu);\n\
 }}\n",
             c_escape(&union_sql)
         ));
@@ -2324,11 +2405,15 @@ fn emit_c_http_server(
         } else {
             ""
         };
+        let abort = if uses_db { "    ae_tx_abort();\n" } else { "" };
         format!(
             r#"{fmt_decl}  ae_in_request = true;
   if (setjmp(ae_request_exit)) {{
-    out->len = 0;
-    const char *message = ae_failure == 409 ? "Conflict" : "Internal server error";
+{abort}    out->len = 0;
+    const char *message = ae_failure == 409 ? "A record with this unique value already exists"
+      : ae_failure == AE_FAIL_LINK ? "A linked record is missing or still in use"
+      : "Internal server error";
+    if (ae_failure == AE_FAIL_LINK) ae_failure = 409;
     {failure}
     ae_sb_puts(out, "{{\"error\":", 9);
     ae_sb_json_str(out, message);
@@ -2508,12 +2593,77 @@ struct CScope<'a> {
     next_id: usize,
     expected_ret: Option<CTy>,
     function_ret: CTy,
+    transactions: &'a HashMap<Span, String>,
+    /// Inside a `db.transaction` callback, `return` and `?` leave the callback only.
+    callback: Option<CallbackExit>,
     // C11 has no statement expressions. Collect declarations and control flow
     // at the evaluation site, including inside branches and loop conditions.
     pending: String,
 }
 
+#[derive(Clone)]
+struct CallbackExit {
+    dest: String,
+    label: String,
+}
+
 impl<'a> CScope<'a> {
+    fn leave(&self, value: &str) -> String {
+        match &self.callback {
+            Some(exit) => format!("{{ {} = {value}; goto {}; }}", exit.dest, exit.label),
+            None => format!("return {value};"),
+        }
+    }
+
+    /// The callback runs in place: `ok` commits, `err` rolls back.
+    fn transaction(&mut self, args: &[CallArg]) -> Result<(String, CTy), &'static str> {
+        let [arg] = args else { return Err(C_LIMIT) };
+        let ExprKind::Lambda { params, body } = &arg.value.kind else {
+            return Err(C_LIMIT);
+        };
+        if !params.is_empty() {
+            return Err(C_LIMIT);
+        }
+        let known = self
+            .transactions
+            .get(&arg.value.span)
+            .and_then(|text| {
+                crate::parser::parse_type_text(&text.replace(", Unknown>", ", String>"))
+            })
+            .and_then(|ty| map_c_ty(&ty, self.models).ok());
+        let ty = match (&self.expected_ret, known) {
+            (Some(ty @ CTy::Result(_, _)), _) => ty.clone(),
+            (_, Some(ty @ CTy::Result(_, _))) => ty,
+            _ => return Err(C_LIMIT),
+        };
+        self.reg.register(&ty);
+        let dest = self.fresh("tx");
+        let label = format!("{dest}_end");
+        let locals = self.locals.clone();
+        let outer = std::mem::take(&mut self.pending);
+        let ret = std::mem::replace(&mut self.function_ret, ty.clone());
+        let hint = self.expected_ret.replace(ty.clone());
+        let exit = self.callback.replace(CallbackExit {
+            dest: dest.clone(),
+            label: label.clone(),
+        });
+        let lowered = match &body.kind {
+            ExprKind::Block(block) => self.statements(&block.stmts, true),
+            _ => self.statement_expr(body, true),
+        };
+        self.callback = exit;
+        self.expected_ret = hint;
+        self.function_ret = ret;
+        self.locals = locals;
+        let inner = std::mem::replace(&mut self.pending, outer);
+        lowered?;
+        self.pending.push_str(&format!(
+            "  {} {dest} = {{0}};\n  ae_tx_begin();\n  {{\n{inner}  }}\n  {label}: ;\n  ae_tx_end({dest}.ok);\n",
+            ty.c_type()
+        ));
+        Ok((dest, ty))
+    }
+
     fn alloc(&mut self, name: &str, ty: CTy) -> String {
         self.reg.register(&ty);
         let cname = format!("v{}", self.next_id);
@@ -3078,7 +3228,8 @@ impl<'a> CScope<'a> {
             _ => {
                 let (val, ty) = self.expr(e)?;
                 if tail && ty != CTy::Void {
-                    self.pending.push_str(&format!("  return {val};\n"));
+                    let leave = self.leave(&val);
+                    self.pending.push_str(&format!("  {leave}\n"));
                 } else {
                     self.pending.push_str(&format!("  (void)({val});\n"));
                 }
@@ -3164,7 +3315,8 @@ impl<'a> CScope<'a> {
                 Stmt::Continue(_) => self.pending.push_str("  continue;\n"),
                 Stmt::Return { value: Some(v), .. } => {
                     let val = self.typed_expr(v, self.function_ret.clone())?;
-                    self.pending.push_str(&format!("  return {val};\n"));
+                    let leave = self.leave(&val);
+                    self.pending.push_str(&format!("  {leave}\n"));
                 }
                 Stmt::Return { value: None, .. } => self.pending.push_str("  return;\n"),
                 Stmt::Expr(e) => self.statement_expr(e, is_tail)?,
@@ -3359,6 +3511,20 @@ impl<'a> CScope<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<(String, CTy), &'static str> {
+        let result = self.lower_expr(expr);
+        UNSUPPORTED.with(|at| match (&result, at.get()) {
+            // The innermost expression fails first and is the one worth pointing at.
+            (Err(_), None) => at.set(Some(expr.span)),
+            // A caller tried one lowering and recovered with another.
+            (Ok(_), Some(s)) if s.start >= expr.span.start && s.end <= expr.span.end => {
+                at.set(None)
+            }
+            _ => {}
+        });
+        result
+    }
+
+    fn lower_expr(&mut self, expr: &Expr) -> Result<(String, CTy), &'static str> {
         match &expr.kind {
             ExprKind::Int(n) => Ok((format!("((int64_t){n}LL)"), CTy::Int)),
             ExprKind::Float(f) => {
@@ -3662,14 +3828,15 @@ impl<'a> CScope<'a> {
                 let ret = self.function_ret.c_type();
                 let inner = match (t, &self.function_ret) {
                     (CTy::Result(inner, _), CTy::Result(_, _)) => {
-                        self.pending.push_str(&format!(
-                            "  if (!{name}.ok) return ({ret}){{.err={name}.err}};\n"
-                        ));
+                        let leave = self.leave(&format!("({ret}){{.err={name}.err}}"));
+                        self.pending
+                            .push_str(&format!("  if (!{name}.ok) {leave}\n"));
                         inner
                     }
                     (CTy::Option(inner), CTy::Option(_)) => {
+                        let leave = self.leave(&format!("({ret}){{0}}"));
                         self.pending
-                            .push_str(&format!("  if (!{name}.some) return ({ret}){{0}};\n"));
+                            .push_str(&format!("  if (!{name}.some) {leave}\n"));
                         inner
                     }
                     _ => return Err(C_LIMIT),
@@ -3777,6 +3944,9 @@ impl<'a> CScope<'a> {
                             return Ok((format!("((E_{em}){{E_{em}_{field},ae_arena_copy(__a,&{tmp},sizeof({tmp}))}})"),CTy::Enum(em)));
                         }
                         if m == "db" {
+                            if field == "transaction" {
+                                return self.transaction(args);
+                            }
                             if field == "exec" {
                                 let (sql_expr, _) =
                                     self.expr(&args.first().ok_or(C_LIMIT)?.value)?;
@@ -3884,6 +4054,23 @@ impl<'a> CScope<'a> {
                                 )),
                                 _ => Err(C_LIMIT),
                             };
+                        }
+                        if m == "auth" {
+                            let (helper, arity, ty) = match field.as_str() {
+                                "hash_password" => ("ae_auth_hash_password(__a, ", 1, CTy::Str),
+                                "verify_password" => ("ae_auth_verify_password(", 2, CTy::Bool),
+                                "hmac_sha256" => ("ae_auth_hmac_sha256(__a, ", 2, CTy::Str),
+                                "timing_safe_eq" => ("ae_auth_timing_safe_eq(", 2, CTy::Bool),
+                                _ => return Err(C_LIMIT),
+                            };
+                            if args.len() != arity {
+                                return Err(C_LIMIT);
+                            }
+                            let mut vals = Vec::with_capacity(arity);
+                            for a in args {
+                                vals.push(self.expr(&a.value)?.0);
+                            }
+                            return Ok((format!("{helper}{})", vals.join(", ")), ty));
                         }
                         if m == "net" && field == "dns" && args.len() == 1 {
                             let (host, _) = self.expr(&args[0].value)?;
@@ -4441,13 +4628,35 @@ impl<'a> CScope<'a> {
                     return match n.as_str() {
                         "floor" => Ok((format!("((int64_t)floor((double)({v})))"), CTy::Int)),
                         "ceil" => Ok((format!("((int64_t)ceil((double)({v})))"), CTy::Int)),
-                        "round" => Ok((format!("((int64_t)llround((double)({v})))"), CTy::Int)),
+                        "round" => Ok((format!("((int64_t)floor((double)({v}) + 0.5))"), CTy::Int)),
                         "abs" if ty == CTy::Float => Ok((format!("fabs({v})"), CTy::Float)),
                         _ => Ok((format!("llabs((long long)({v}))"), CTy::Int)),
                     };
                 }
                 if n == "now" && args.is_empty() {
                     return Ok(("ae_now_ms()".into(), CTy::Int));
+                }
+                if matches!(n.as_str(), "min" | "max") && !args.is_empty() {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args {
+                        let (v, ty) = self.expr(&a.value)?;
+                        if !matches!(ty, CTy::Int | CTy::Float) {
+                            return Err(C_LIMIT);
+                        }
+                        vals.push((self.materialize(&v, &ty), ty));
+                    }
+                    let ty = if vals.iter().any(|(_, t)| *t == CTy::Float) {
+                        CTy::Float
+                    } else {
+                        CTy::Int
+                    };
+                    let best = self.materialize(&vals[0].0, &ty);
+                    let cmp = if n == "min" { "<" } else { ">" };
+                    for (v, _) in &vals[1..] {
+                        self.pending
+                            .push_str(&format!("  if ({v} {cmp} {best}) {best} = {v};\n"));
+                    }
+                    return Ok((best, ty));
                 }
 
                 let resolved_model = self.models.records.get(n.as_str()).copied().or_else(|| {
@@ -4710,6 +4919,8 @@ const C_PRELUDE: &str = r#"/* Generated by Onza C11 + LLVM Full-Stack Native Bac
 static _Thread_local jmp_buf ae_request_exit;
 static _Thread_local int ae_failure;
 static _Thread_local bool ae_in_request;
+/* A 409 with another message. Never sent as a status. */
+#define AE_FAIL_LINK 4091
 static _Noreturn void ae_fail(int status) {
   if (!ae_in_request) { fprintf(stderr, "Onza runtime error (%d)\n", status); exit(1); }
   ae_failure = status;
@@ -4863,6 +5074,14 @@ static size_t ae_b64url_decode(const char *in, size_t len, uint8_t *out, size_t 
   return j;
 }
 
+static inline bool ae_random_bytes(uint8_t *out, size_t len) {
+  FILE *f = fopen("/dev/urandom", "rb");
+  if (!f) return false;
+  bool ok = fread(out, 1, len, f) == len;
+  fclose(f);
+  return ok;
+}
+
 static void ae_auth_init(void) {
   if (ae_auth_secret_len > 0) return;
   const char *s = getenv("ONZA_AUTH_SECRET");
@@ -4875,14 +5094,11 @@ static void ae_auth_init(void) {
     ae_auth_secret_len = n;
     return;
   }
-  FILE *f = fopen("/dev/urandom", "rb");
-  if (f && fread(ae_auth_secret, 1, 32, f) == 32) {
-    ae_auth_secret_len = 32;
-    fclose(f);
-    return;
+  /* A known fallback would let anyone sign tokens. */
+  if (!ae_random_bytes(ae_auth_secret, 32)) {
+    fprintf(stderr, "Set ONZA_AUTH_SECRET: no system randomness is available to sign tokens\n");
+    exit(1);
   }
-  if (f) fclose(f);
-  memcpy(ae_auth_secret, "onza-ephemeral-secret-key-012345", 32);
   ae_auth_secret_len = 32;
 }
 
@@ -5425,7 +5641,12 @@ static inline void ae_sb_json_str(AeStrBuf *b, const char *s) {
         case '\n': ae_sb_puts(b, "\\n", 2); break;
         case '\r': ae_sb_puts(b, "\\r", 2); break;
         case '\t': ae_sb_puts(b, "\\t", 2); break;
-        default:   break;
+        default: {
+          char esc[8];
+          snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
+          ae_sb_puts(b, esc, 6);
+          break;
+        }
       }
       run = p + 1;
     }
@@ -5450,22 +5671,28 @@ static inline void ae_sb_list_str(AeStrBuf *b, AeListStr xs) {
 }
 static inline const char *ae_auth_issue_token(AeArena *a, const char *id, const char *role, int64_t ttl_ms) {
   ae_auth_init();
+  if (!id) id = "";
+  if (!role) role = "user";
+  /* The verifier keeps both in fixed buffers. Never let two ids share a prefix. */
+  if (strlen(id) >= sizeof(ae_tls_user.id) || strlen(role) >= sizeof(ae_tls_user.role)) return "";
   int64_t now = ae_now_ms();
-  int64_t exp = now + ttl_ms;
-  char payload[512];
-  int plen = snprintf(payload, sizeof(payload), "{\"id\":\"%s\",\"role\":\"%s\",\"iat\":%lld,\"exp\":%lld}",
-    id ? id : "", role ? role : "user", (long long)now, (long long)exp);
-  if (plen <= 0 || (size_t)plen >= sizeof(payload)) return "";
-  char b64_body[768];
-  size_t blen = ae_b64url_encode((const uint8_t*)payload, (size_t)plen, b64_body);
+  AeStrBuf json = {0};
+  ae_sb_puts(&json, "{\"id\":", 6);
+  ae_sb_json_str(&json, id);
+  ae_sb_puts(&json, ",\"role\":", 8);
+  ae_sb_json_str(&json, role);
+  ae_sb_puts(&json, ",\"iat\":", 7);
+  ae_sb_i64(&json, now);
+  ae_sb_puts(&json, ",\"exp\":", 7);
+  ae_sb_i64(&json, now + ttl_ms);
+  ae_sb_putc(&json, '}');
+  char *tok = (char*)ae_arena_alloc(a, json.len * 4 / 3 + 4 + 1 + 48);
+  size_t blen = ae_b64url_encode((const uint8_t*)json.data, json.len, tok);
+  free(json.data);
   uint8_t mac[32];
-  ae_hmac_sha256(ae_auth_secret, ae_auth_secret_len, (const uint8_t*)b64_body, blen, mac);
-  char b64_sig[64];
-  size_t slen = ae_b64url_encode(mac, 32, b64_sig);
-  char *tok = (char*)ae_arena_alloc(a, blen + 1 + slen + 1);
-  memcpy(tok, b64_body, blen);
+  ae_hmac_sha256(ae_auth_secret, ae_auth_secret_len, (const uint8_t*)tok, blen, mac);
   tok[blen] = '.';
-  memcpy(tok + blen + 1, b64_sig, slen + 1);
+  ae_b64url_encode(mac, 32, tok + blen + 1);
   return tok;
 }
 
@@ -5513,6 +5740,8 @@ static inline bool ae_hook_matches(const char *pat, const char *path) {
   return strcmp(path, pat) == 0;
 }
 "#;
+
+const C_PASSWORD_RUNTIME: &str = include_str!("c_password.c");
 
 const C_JSON_PARSERS: &str = r#"
 static int ae_hex_val(char c) {
@@ -5783,6 +6012,7 @@ static struct {
   int64_t (*column_int64)(sqlite3_stmt*, int);
   double (*column_double)(sqlite3_stmt*, int);
   int (*changes)(sqlite3*);
+  int (*extended_errcode)(sqlite3*);
 } ae_sqlite;
 
 static struct {
@@ -5831,7 +6061,13 @@ static void ae_pg_checkin(PGconn *conn) {
   pthread_mutex_unlock(&ae_pg_pool.mu);
 }
 
+/* One transaction per thread. Nested calls become savepoints. */
+static _Thread_local int ae_tx_depth;
+static _Thread_local bool ae_tx_changed;
+static _Thread_local PGconn *ae_tx_pg;
+
 static PGresult *ae_pg_query(const char *sql, int n, const char *const *values, bool write) {
+  if (ae_tx_pg) return ae_pq.exec_params(ae_tx_pg, sql, n, NULL, values, NULL, NULL, 0);
   for (int attempt = 0; attempt < 2; ++attempt) {
     PGconn *conn = ae_pg_checkout();
     if (!conn || ae_pq.status(conn) != 0) { ae_pg_checkin(conn); return NULL; }
@@ -5951,6 +6187,7 @@ static bool ae_db_open(void) {
   AE_LOAD_SYM(h, ae_sqlite.column_int64, "sqlite3_column_int64");
   AE_LOAD_SYM(h, ae_sqlite.column_double, "sqlite3_column_double");
   AE_LOAD_SYM(h, ae_sqlite.changes, "sqlite3_changes");
+  AE_LOAD_SYM(h, ae_sqlite.extended_errcode, "sqlite3_extended_errcode");
 
   const char *mem = getenv("ONZA_DB_MEMORY");
   if (!mem || !*mem) mem = getenv("ORKALIO_DB_MEMORY");
@@ -5979,8 +6216,80 @@ static bool ae_db_open(void) {
     ? ae_sqlite.open_v2(ae_db_path_buf, &ae_db, 2 | 4 | 0x00008000, NULL)
     : ae_sqlite.open(ae_db_path_buf, &ae_db);
   if (open_rc != 0 || !ae_db) return false;
-  ae_sqlite.exec(ae_db, "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456;", NULL, NULL, NULL);
+  ae_sqlite.exec(ae_db, "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
   return true;
+}
+
+/* Cached responses and live views may only see committed data. */
+static inline void ae_db_changed(void) {
+  if (ae_tx_depth) { ae_tx_changed = true; return; }
+  __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);
+}
+
+static inline bool ae_tx_command(const char *sql) {
+  if (!ae_db_is_pg) return ae_sqlite.exec(ae_db, sql, NULL, NULL, NULL) == 0;
+  PGresult *r = ae_tx_pg ? ae_pq.exec_params(ae_tx_pg, sql, 0, NULL, NULL, NULL, NULL, 0) : NULL;
+  bool ok = r && ae_pq.result_status(r) == 1;
+  if (r) ae_pq.clear(r);
+  return ok;
+}
+
+static inline void ae_tx_release(void) {
+  ae_tx_depth = 0;
+  if (ae_db_is_pg) {
+    PGconn *conn = ae_tx_pg;
+    ae_tx_pg = NULL;
+    ae_pg_checkin(conn);
+  } else {
+    pthread_mutex_unlock(&ae_sqlite_mu);
+  }
+}
+
+/* A failed operation unwinds past the callback. Its writes must not survive. */
+static inline void ae_tx_abort(void) {
+  if (!ae_tx_depth) return;
+  ae_tx_command("ROLLBACK");
+  ae_tx_release();
+}
+
+static inline void ae_tx_begin(void) {
+  bool ok;
+  if (ae_tx_depth) {
+    char sql[32];
+    snprintf(sql, sizeof(sql), "SAVEPOINT ae_%d", ae_tx_depth);
+    ok = ae_tx_command(sql);
+  } else {
+    if (ae_db_is_pg) ae_tx_pg = ae_pg_checkout();
+    else pthread_mutex_lock(&ae_sqlite_mu);
+    ae_tx_changed = false;
+    ok = ae_tx_command(ae_db_is_pg ? "BEGIN" : "BEGIN IMMEDIATE");
+    if (!ok && ae_db_is_pg) {
+      /* The pooled connection may be one the server has closed. Nothing ran yet. */
+      ae_pg_checkin(ae_tx_pg);
+      ae_tx_pg = ae_pg_checkout();
+      ok = ae_tx_command("BEGIN");
+    }
+    if (!ok) { ae_tx_release(); ae_fail(500); }
+  }
+  if (!ok) { ae_tx_abort(); ae_fail(500); }
+  ++ae_tx_depth;
+}
+
+static inline void ae_tx_end(bool commit) {
+  if (ae_tx_depth > 1) {
+    char sql[64];
+    int n = ae_tx_depth - 1;
+    if (commit) snprintf(sql, sizeof(sql), "RELEASE SAVEPOINT ae_%d", n);
+    else snprintf(sql, sizeof(sql), "ROLLBACK TO SAVEPOINT ae_%d", n);
+    if (!ae_tx_command(sql)) { ae_tx_abort(); ae_fail(500); }
+    --ae_tx_depth;
+    return;
+  }
+  if (!commit) { ae_tx_abort(); return; }
+  if (!ae_tx_command("COMMIT")) { ae_tx_abort(); ae_fail(500); }
+  ae_tx_release();
+  if (ae_tx_changed) ae_db_changed();
 }
 
 static int64_t ae_db_sqlite_user_version(void) {
@@ -5997,13 +6306,30 @@ typedef struct {
   sqlite3_stmt *st;
   PGresult *pg;
   int row, rc;
-  bool write, locked;
+  bool write, locked, once;
 } AeQuery;
 
 static inline const char *ae_db_float(AeArena *a, double value) {
   char *out = ae_arena_alloc(a, 48);
   snprintf(out, 48, "%.17g", value);
   return out;
+}
+
+/* Same answers as the JavaScript server: a repeated unique value and a broken
+   link are conflicts the caller can fix, everything else is internal. */
+static inline int ae_pg_failure(PGresult *r) {
+  const char *state = ae_pq.result_error_field(r, 'C');
+  if (!state) return 500;
+  if (strcmp(state, "23505") == 0) return 409;
+  return strcmp(state, "23503") == 0 || strcmp(state, "23001") == 0 ? AE_FAIL_LINK : 500;
+}
+/* Call with the writer lock held: the code belongs to the last statement. */
+static inline int ae_sqlite_failure(int rc) {
+  if ((rc & 255) != 19) return 500;
+  int code = ae_sqlite.extended_errcode(ae_db);
+  if (code == 2067 || code == 1555) return 409;
+  /* ON DELETE RESTRICT is reported as a trigger failure. */
+  return code == 787 || code == 1811 ? AE_FAIL_LINK : 500;
 }
 
 static AeQuery ae_db_query(sqlite3_stmt **cache, const char *sql, bool write, int n, const char *const *values) {
@@ -6013,18 +6339,19 @@ static AeQuery ae_db_query(sqlite3_stmt **cache, const char *sql, bool write, in
     if (!q.pg) ae_fail(500);
     int status = ae_pq.result_status(q.pg);
     if (status != 1 && status != 2) {
-      const char *state = ae_pq.result_error_field(q.pg, 'C');
-      bool conflict = state && strcmp(state, "23505") == 0;
+      int code = ae_pg_failure(q.pg);
       ae_pq.clear(q.pg);
-      ae_fail(conflict ? 409 : 500);
+      ae_fail(code);
     }
     return q;
   }
-  sqlite3 *db = write ? NULL : ae_db_reader();
+  sqlite3 *db = write || ae_tx_depth ? NULL : ae_db_reader();
   if (!db) {
-    pthread_mutex_lock(&ae_sqlite_mu);
-    q.locked = true;
+    if (!ae_tx_depth) { pthread_mutex_lock(&ae_sqlite_mu); q.locked = true; }
     db = ae_db;
+    /* A read inside a transaction must see its own writes. The cached statement
+       belongs to this thread's reader connection, so prepare another one. */
+    if (ae_tx_depth && !write && !ae_db_is_mem) { q.once = true; cache = &q.st; }
   }
   if (!*cache) q.rc = ae_sqlite.prepare_v2(db, sql, -1, cache, NULL);
   q.st = *cache;
@@ -6065,15 +6392,14 @@ static bool ae_db_finish(AeQuery *q) {
   } else {
     /* Finish UPDATE ... RETURNING before releasing the writer lock. */
     while (!q->rc || q->rc == 100) q->rc = ae_sqlite.step(q->st);
+    if (q->once) { ae_sqlite.finalize(q->st); q->st = NULL; }
     if (q->st) { ae_sqlite.reset(q->st); ae_sqlite.clear_bindings(q->st); }
     changed = q->write && ae_sqlite.changes(ae_db) > 0;
+    int failure = q->rc == 101 ? 0 : ae_sqlite_failure(q->rc);
     if (q->locked) pthread_mutex_unlock(&ae_sqlite_mu);
-    if (q->rc != 101) ae_fail(q->rc == 19 ? 409 : 500);
+    if (failure) ae_fail(failure);
   }
-  if (changed) {
-    __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);
-  }
+  if (changed) ae_db_changed();
   return changed;
 }
 static inline void ae_db_init_table(const char *create, const char *seq) {
@@ -6176,17 +6502,15 @@ static AeQuery ae_db_query_raw(AeArena *a, const char *sql, bool write, int n, c
     if (!q.pg) ae_fail(500);
     int status = ae_pq.result_status(q.pg);
     if (status != 1 && status != 2) {
-      const char *state = ae_pq.result_error_field(q.pg, 'C');
-      bool conflict = state && strcmp(state, "23505") == 0;
+      int code = ae_pg_failure(q.pg);
       ae_pq.clear(q.pg);
-      ae_fail(conflict ? 409 : 500);
+      ae_fail(code);
     }
     return q;
   }
-  sqlite3 *db = write ? NULL : ae_db_reader();
+  sqlite3 *db = write || ae_tx_depth ? NULL : ae_db_reader();
   if (!db) {
-    pthread_mutex_lock(&ae_sqlite_mu);
-    q.locked = true;
+    if (!ae_tx_depth) { pthread_mutex_lock(&ae_sqlite_mu); q.locked = true; }
     db = ae_db;
   }
   q.rc = ae_sqlite.prepare_v2(db, norm, -1, &q.st, NULL);
@@ -6206,13 +6530,11 @@ static int64_t ae_db_finish_raw(AeQuery *q) {
     while (q->st && (!q->rc || q->rc == 100)) q->rc = ae_sqlite.step(q->st);
     if (q->st) { ae_sqlite.finalize(q->st); q->st = NULL; }
     changed = q->write ? (int64_t)ae_sqlite.changes(ae_db) : 0;
+    int failure = q->rc == 101 || q->rc == 0 ? 0 : ae_sqlite_failure(q->rc);
     if (q->locked) pthread_mutex_unlock(&ae_sqlite_mu);
-    if (q->rc != 101 && q->rc != 0) ae_fail(q->rc == 19 ? 409 : 500);
+    if (failure) ae_fail(failure);
   }
-  if (changed > 0) {
-    __atomic_fetch_add(&ae_db_write_gen, 1, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&ae_stat_db_writes, 1, __ATOMIC_RELAXED);
-  }
+  if (changed > 0) ae_db_changed();
   return changed;
 }
 
@@ -6804,6 +7126,21 @@ static bool ae_queue_retry(AeArena *a, const char *topic) {
   return n > 0;
 }
 
+/* The background thread has no request to fail. A rejected write is a failed attempt. */
+static bool ae_queue_run(AeArena *a, const char *topic, const char *payload, int64_t *max_retries, const char **err) {
+  if (ae_in_request) return ae_queue_dispatch(a, topic, payload, max_retries, err);
+  if (setjmp(ae_request_exit)) {
+    ae_tx_abort();
+    ae_in_request = false;
+    *err = "operation failed";
+    return false;
+  }
+  ae_in_request = true;
+  bool ok = ae_queue_dispatch(a, topic, payload, max_retries, err);
+  ae_in_request = false;
+  return ok;
+}
+
 static int64_t ae_queue_drain(AeArena *a, const char *topic) {
   int64_t processed = 0;
   for (int iter = 0; iter < 256; ++iter) {
@@ -6834,7 +7171,7 @@ static int64_t ae_queue_drain(AeArena *a, const char *topic) {
 
     int64_t worker_max = max_att > 0 ? max_att : 3;
     const char *err = NULL;
-    bool ok = ae_queue_dispatch(a, jtopic, jpayload, &worker_max, &err);
+    bool ok = ae_queue_run(a, jtopic, jpayload, &worker_max, &err);
     const char *now1 = ae_i64_to_str(a, ae_now_ms());
     if (ok) {
       const char *done_vals[3] = { ae_i64_to_str(a, attempts + 1), now1, jid };
@@ -7193,12 +7530,12 @@ static void ae_auth_verify_token(AeArena *a, const char *tok, size_t tlen, AeAut
   char exp_sig[64];
   size_t elen = ae_b64url_encode(mac, 32, exp_sig);
   if (slen != elen || !ae_ct_eq(sig, exp_sig, elen)) return;
-  uint8_t raw[512];
+  uint8_t raw[1152];
   size_t rlen = ae_b64url_decode(tok, blen, raw, sizeof(raw));
   if (rlen == 0) return;
   const char *id = ae_json_field(a, (const char*)raw, "id");
   const char *role = ae_json_field(a, (const char*)raw, "role");
-  if (!id || !role) return;
+  if (!id || !role || strlen(id) >= sizeof(u->id) || strlen(role) >= sizeof(u->role)) return;
   const char *exp_s = ae_json_field(a, (const char*)raw, "exp");
   if (exp_s) {
     int64_t exp_ms = strtoll(exp_s, NULL, 10);

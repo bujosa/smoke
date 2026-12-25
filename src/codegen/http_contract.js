@@ -123,5 +123,12 @@ function __ae_dataFailure(error) {
       /^UNIQUE constraint failed:/.test(error?.message || "")) {
     return {status: 409, message: "A record with this unique value already exists"};
   }
+  // A write that points at a missing record, or a delete of one still in use.
+  if (error?.code === "23503" || error?.code === "23001" ||
+      error?.errno === 1451 || error?.errno === 1452 ||
+      error?.code === "SQLITE_CONSTRAINT_FOREIGNKEY" || error?.errcode === 787 ||
+      /^FOREIGN KEY constraint failed/.test(error?.message || "")) {
+    return {status: 409, message: "A linked record is missing or still in use"};
+  }
   return null;
 }

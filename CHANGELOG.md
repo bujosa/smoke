@@ -2,6 +2,24 @@
 
 All notable changes to **Onza (`.oz`)** are documented in this file.
 
+## [Unreleased]
+
+### Security
+- **C11 session tokens**: `auth.issue_token(id, role)` copied `id` into the signed JSON without escaping it. When the id came from user input, a value containing quotes could add its own `role` and pass `auth.admin`. Builds made with `--target c` (or `--target auto` when it picks C) by 1.9.0 or earlier are affected; the JavaScript server is not. **Rebuild those binaries.** Tokens they already issued stay valid until they expire, so change `ONZA_AUTH_SECRET` if ids came from users.
+- C11 binaries stop at startup when the system has no random source, instead of signing tokens with a built-in secret.
+
+### Native C11 Runtime (`--target c`)
+- `db.transaction`, including nested transactions, `return` and `?` inside the callback, on SQLite and PostgreSQL.
+- `auth.hash_password`, `auth.verify_password`, `auth.hmac_sha256`, and `auth.timing_safe_eq`. Password hashes are interchangeable with the JavaScript server.
+- `min` and `max`; `round` now rounds halves up like the JavaScript server.
+- `@ref` rules (`cascade`, `set_null`, `restrict`) are enforced and `@index` creates its index. **Existing SQLite files** keep the tables they have, so they stay without these rules until the table is created again. **Existing PostgreSQL tables** get the rule for new writes; older rows are not checked.
+- A background job whose write is rejected counts as a failed attempt instead of stopping the process.
+- Control characters in strings are escaped in JSON instead of being dropped.
+- When a program cannot be compiled to C, the build names the file, line, and expression.
+
+### All servers
+- A write that points at a missing record, or a delete of a record still in use, answers `409` with `A linked record is missing or still in use`. It was a `500`.
+
 ## [1.9.0] - 2026-12-16
 
 ### Language Cleanliness & Complex Type System

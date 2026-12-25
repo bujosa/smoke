@@ -408,7 +408,22 @@ fn cmd_build(args: &Args) -> i32 {
             }
             0
         }
-        Err(e) => command_error(json_mode, format!("Build failed: {e}")),
+        Err(e) => {
+            let place = aether::codegen::c_backend::take_unsupported()
+                .map(|span| {
+                    let (file, local) = res.files.resolve(span);
+                    let at = file.line_col(local.start);
+                    format!(
+                        "{}:{}:{} is not available in the C backend\n  {}\n",
+                        file.name,
+                        at.line,
+                        at.col,
+                        file.line_text(at.line).trim()
+                    )
+                })
+                .unwrap_or_default();
+            command_error(json_mode, format!("Build failed: {place}{e}"))
+        }
     }
 }
 
