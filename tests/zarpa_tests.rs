@@ -1,4 +1,4 @@
-//! Zarpa: the `app` block, the source it stands for, `onza eject` and the
+//! Zarpa: the `app` block, the source it stands for, `smoke eject` and the
 //! application it makes on both servers.
 
 #[cfg(unix)]
@@ -27,11 +27,11 @@ model Item {
 
 fn with_models(source: &str) -> (String, CompileOutput) {
     let source = format!("{MODELS}{source}");
-    let result = analyze("app.oz", &source);
+    let result = analyze("app.smoke", &source);
     (source, result)
 }
 
-/// The Onza source Zarpa wrote for a program without errors.
+/// The Smoke source Zarpa wrote for a program without errors.
 fn generated(result: &CompileOutput) -> &str {
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
     let file = result
@@ -103,7 +103,7 @@ fn a_mistake_is_reported_once_where_it_was_written() {
 #[test]
 fn app_is_an_ordinary_name_everywhere_else() {
     let source = "fn app(resource: Int) -> Int { resource }\nlet result = app(2)\nprint(result)\n";
-    let result = analyze("app.oz", source);
+    let result = analyze("app.smoke", source);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
 }
 
@@ -154,18 +154,18 @@ fn the_language_of_the_app_reaches_the_document() {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("onza_zarpa_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_zarpa_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn onza(dir: &Path, args: &[&str]) -> (bool, String) {
-    let done = Command::new(env!("CARGO_BIN_EXE_onza"))
+fn smoke(dir: &Path, args: &[&str]) -> (bool, String) {
+    let done = Command::new(env!("CARGO_BIN_EXE_smoke"))
         .args(args)
         .current_dir(dir)
         .output()
-        .expect("run onza");
+        .expect("run smoke");
     let text = [done.stdout, done.stderr].concat();
     (done.status.success(), String::from_utf8_lossy(&text).into())
 }
@@ -173,27 +173,27 @@ fn onza(dir: &Path, args: &[&str]) -> (bool, String) {
 #[test]
 fn eject_gives_the_source_back_without_changing_the_app() {
     let dir = temp_dir("eject");
-    let app = "import { Item, Tag } from \"./models.oz\"\n\napp Shop {\n  title \"Shop\"\n  accent \"#0F766E\"\n  resource Item\n  resource Tag\n}\n\ntest \"mine\" { assert ItemApi.list().is_err() }\n";
-    std::fs::write(dir.join("app.oz"), app).unwrap();
-    std::fs::write(dir.join("models.oz"), MODELS).unwrap();
-    let before = analyze_file(dir.join("app.oz")).unwrap();
+    let app = "import { Item, Tag } from \"./models.smoke\"\n\napp Shop {\n  title \"Shop\"\n  accent \"#0F766E\"\n  resource Item\n  resource Tag\n}\n\ntest \"mine\" { assert ItemApi.list().is_err() }\n";
+    std::fs::write(dir.join("app.smoke"), app).unwrap();
+    std::fs::write(dir.join("models.smoke"), MODELS).unwrap();
+    let before = analyze_file(dir.join("app.smoke")).unwrap();
     assert!(!before.has_errors(), "{:?}", before.diagnostics);
 
-    let (ok, printed) = onza(&dir, &["eject", "app.oz"]);
+    let (ok, printed) = smoke(&dir, &["eject", "app.smoke"]);
     assert!(ok, "{printed}");
     assert!(printed.contains("service ItemApi"));
-    assert_eq!(std::fs::read_to_string(dir.join("app.oz")).unwrap(), app);
+    assert_eq!(std::fs::read_to_string(dir.join("app.smoke")).unwrap(), app);
 
     // A stylesheet with other rules is never overwritten.
     std::fs::write(dir.join("zarpa.css"), "body { color: red }").unwrap();
-    let (ok, message) = onza(&dir, &["eject", "app.oz", "--write"]);
+    let (ok, message) = smoke(&dir, &["eject", "app.smoke", "--write"]);
     assert!(!ok && message.contains("already exists"), "{message}");
-    assert_eq!(std::fs::read_to_string(dir.join("app.oz")).unwrap(), app);
+    assert_eq!(std::fs::read_to_string(dir.join("app.smoke")).unwrap(), app);
     std::fs::remove_file(dir.join("zarpa.css")).unwrap();
 
-    let (ok, message) = onza(&dir, &["eject", "app.oz", "--write"]);
+    let (ok, message) = smoke(&dir, &["eject", "app.smoke", "--write"]);
     assert!(ok, "{message}");
-    let written = std::fs::read_to_string(dir.join("app.oz")).unwrap();
+    let written = std::fs::read_to_string(dir.join("app.smoke")).unwrap();
     assert!(!written.contains("app Shop"));
     assert!(written.contains("test \"mine\""));
     assert_eq!(
@@ -203,13 +203,13 @@ fn eject_gives_the_source_back_without_changing_the_app() {
     );
 
     // The page, its styles and its tests are the same.
-    let after = analyze_file(dir.join("app.oz")).unwrap();
+    let after = analyze_file(dir.join("app.smoke")).unwrap();
     let css = |r: &CompileOutput| aether::codegen::web::emit_web(&r.program).css;
     assert_eq!(css(&before), css(&after));
-    let (ok, tests) = onza(&dir, &["test", "app.oz"]);
+    let (ok, tests) = smoke(&dir, &["test", "app.smoke"]);
     assert!(ok && tests.contains("2 passed"), "{tests}");
 
-    let (ok, message) = onza(&dir, &["eject", "app.oz"]);
+    let (ok, message) = smoke(&dir, &["eject", "app.smoke"]);
     assert!(!ok && message.contains("no 'app' block"), "{message}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -219,8 +219,8 @@ fn the_editor_never_points_at_the_generated_file() {
     use aether::json_parse::parse_json;
     let dir = temp_dir("editor").canonicalize().unwrap();
     let source = "model Tag {\n  id: String\n  name: String\n}\n\napp Shop { resource Tag }\n\nfn who() -> Result<String, String> uses [auth.user, db.read] {\n  let me = zarpa_member()?\n  ok(me.name)\n}\n";
-    std::fs::write(dir.join("app.oz"), source).unwrap();
-    let uri = aether::lsp::path_to_uri(&dir.join("app.oz"));
+    std::fs::write(dir.join("app.smoke"), source).unwrap();
+    let uri = aether::lsp::path_to_uri(&dir.join("app.smoke"));
     let mut server = aether::lsp::LspServer::new();
     let mut ask = |method: &str, line: usize, word: &str| {
         let column = source.lines().nth(line).unwrap().find(word).unwrap() + 1;
@@ -247,7 +247,7 @@ fn the_editor_never_points_at_the_generated_file() {
 mod http {
     use super::servers::Server;
 
-    const PROGRAM: &str = "examples/taller.oz";
+    const PROGRAM: &str = "examples/taller.smoke";
 
     /// The text of a field in a flat JSON answer.
     fn text(json: &str, field: &str) -> String {

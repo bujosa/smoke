@@ -2,7 +2,7 @@ import AppKit
 
 let app = NSApplication.shared
 let desktop = Desktop()
-#if ONZA_MENUBAR
+#if SMOKE_MENUBAR
 app.setActivationPolicy(.accessory)
 #else
 app.setActivationPolicy(.regular)

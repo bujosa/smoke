@@ -1157,8 +1157,8 @@ fn ae_dispatch(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     None => (raw_path, ""),
   };
   let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
-  if path == "/_aether/health" || path == "/_orkalio/health" || path == "/_onza/health" {
-    return (200, "{\"ok\":true,\"runtime\":\"onza-native-rust\"}".to_string());
+  if matches!(path, "/_smoke/health" | "/_onza/health" | "/_orkalio/health" | "/_aether/health") {
+    return (200, "{\"ok\":true,\"runtime\":\"smoke-native-rust\"}".to_string());
   }
   let segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 __DISPATCH__
@@ -1170,14 +1170,15 @@ fn main() {
   use std::net::TcpListener;
   use std::thread;
 
-  let host = std::env::var("ONZA_HOST")
+  let host = std::env::var("SMOKE_HOST")
+    .or_else(|_| std::env::var("ONZA_HOST"))
     .or_else(|_| std::env::var("ORKALIO_HOST"))
     .unwrap_or_else(|_| "127.0.0.1".to_string());
   let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
   let addr = format!("{}:{}", host, port);
   let listener = TcpListener::bind(&addr).expect("bind failed");
   let local = listener.local_addr().unwrap();
-  println!("[onza-native-rust] Listening at http://{}:{}", host, local.port());
+  println!("[smoke-native-rust] Listening at http://{}:{}", host, local.port());
 
   for stream in listener.incoming().flatten() {
     let _ = stream.set_nodelay(true);

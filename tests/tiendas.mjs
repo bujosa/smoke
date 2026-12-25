@@ -12,7 +12,7 @@ test("prepara una copia móvil sin sobrescribir la fuente ni incluir datos local
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const source=path.join(root,"mobile"), target=path.join(root,"tiendas");
   execFileSync(compilerPath(),
-    ["build",path.join(projectRoot,"examples/orbita.oz"),"--target","mobile","--out",root]);
+    ["build",path.join(projectRoot,"examples/orbita.smoke"),"--target","mobile","--out",root]);
   const config=async (dir,name="app.json")=>JSON.parse(await fs.readFile(path.join(dir,name),"utf8"));
   await fs.writeFile(path.join(source,".env"),"");
   await assert.rejects(preparar(source,target,"mal nombre","1"),/identificador/);

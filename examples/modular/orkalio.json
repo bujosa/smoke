@@ -1,6 +1,6 @@
 {
   "name": "modular-notes",
   "version": "0.1.0",
-  "entry": "app.oz",
+  "entry": "app.smoke",
   "target": "all"
 }

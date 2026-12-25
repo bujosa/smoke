@@ -1,0 +1,9 @@
+{
+  "name": "smoke-http",
+  "version": "1.0.0",
+  "description": "Pure RFC 7807 Problem Details, pagination envelopes, and HTTP status helpers for Smoke APIs",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": []
+}

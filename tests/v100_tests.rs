@@ -421,9 +421,9 @@ const oaj = await oa.json();
 if (oaj.openapi !== "3.1.0") throw new Error("bad edge openapi");
 
 const r1 = await worker.fetch(new Request("https://edge.aether.dev/api/notes"));
-if (r1.headers.get("x-onza-cache") !== "MISS") throw new Error("expected MISS");
+if (r1.headers.get("x-smoke-cache") !== "MISS") throw new Error("expected MISS");
 const r2 = await worker.fetch(new Request("https://edge.aether.dev/api/notes"));
-if (r2.headers.get("x-onza-cache") !== "HIT") throw new Error("expected HIT");
+if (r2.headers.get("x-smoke-cache") !== "HIT") throw new Error("expected HIT");
 
 const rp = await worker.fetch(new Request("https://edge.aether.dev/api/notes", {{
   method: "POST",
@@ -433,7 +433,7 @@ const rp = await worker.fetch(new Request("https://edge.aether.dev/api/notes", {
 if (rp.status !== 200) throw new Error("POST failed: " + rp.status);
 
 const r3 = await worker.fetch(new Request("https://edge.aether.dev/api/notes"));
-if (r3.headers.get("x-onza-cache") !== "MISS") throw new Error("cache should invalidate on DB write");
+if (r3.headers.get("x-smoke-cache") !== "MISS") throw new Error("cache should invalidate on DB write");
 const list = await r3.json();
 if (!Array.isArray(list) || list.length !== 1 || list[0].text !== "edge-note") {{
   throw new Error("unexpected edge list: " + JSON.stringify(list));

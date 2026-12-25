@@ -1,9 +1,0 @@
-{
-  "name": "onza-http",
-  "version": "1.0.0",
-  "description": "Pure RFC 7807 Problem Details, pagination envelopes, and HTTP status helpers for Onza APIs",
-  "kind": "package",
-  "entry": "src/lib.oz",
-  "license": "MIT",
-  "permissions": []
-}

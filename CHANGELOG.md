@@ -1,8 +1,17 @@
 # Changelog
 
-All notable changes to **Onza (`.oz`)** are documented in this file.
+All notable changes to **Smoke (`.smoke`)** are documented in this file. The language was called Onza until 1.9.0, Orkalio until 1.5.1, and Toco and Aether before that.
 
 ## [Unreleased]
+
+### The language is now called Smoke
+- The command is `smoke`, source files end in `.smoke`, the manifest is `smoke.json` and the lockfile is `smoke.lock`. Official packages are `smoke-money`, `smoke-auth` and so on. [New logo and colors](brand/README.md).
+- **Projects written for Onza keep working.** The `onza` command, `.oz` and `.onza` files, `onza.json`, `ONZA_*` settings, `/_onza/` routes and `OnzaClient` in the SDK stay. So do the names before Onza.
+- **Stored data keeps its place.** Without a `.smoke-data` directory, servers use an existing `.onza-data`, and open `onza.db` in it. Queue tables are still `onza:jobs` and `onza:queue_totals`, and macOS apps keep their `local.onza.*` identifier.
+- What changes in the output of a build: the headers are `X-Smoke-Cache` and `X-Smoke-Render`, the elements are `smoke-canvas` and `smoke-landscape`, and Expo projects import `smoke-runtime.js`. Update stylesheets or monitors that name the earlier ones.
+- The VS Code extension has a new identifier, `smoke-lang`. Remove the Onza one after installing it. It still reads `onza.binaryPath`.
+- New projects ignore their data directory in Git. The `.gitignore` of earlier starters only named `.aether-data`, so check that `.onza-data` is not in your repository.
+- C11 binaries store uploads next to the database when the data directory has an earlier name.
 
 ### Zarpa, the application framework
 - An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/zarpa.md](docs/zarpa.md).

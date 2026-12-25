@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Runs the program. A failed `?`, `unwrap` or `assert` ends it with one clear line
-/// and exit code 1. `ORKALIO_DEBUG=1` adds the JavaScript trace.
+/// and exit code 1. `SMOKE_DEBUG=1` adds the JavaScript trace.
 const ENTRY_JS: &str = r#"
 try {
   await main();
@@ -16,7 +16,7 @@ try {
     : __e.v && __e.v._tag === "Err" ? __ae_show(__e.v.error, false)
     : "a value is missing (none)";
   console.error("error: " + __why);
-  if (!__bail && (process.env.ONZA_DEBUG || process.env.ORKALIO_DEBUG)) console.error(__e.stack);
+  if (!__bail && (process.env.SMOKE_DEBUG || process.env.ONZA_DEBUG || process.env.ORKALIO_DEBUG)) console.error(__e.stack);
   process.exitCode = 1;
 }
 "#;
@@ -133,7 +133,7 @@ pub fn run(program: &Program) -> Result<i32, String> {
         return Ok(0);
     }
     // Ultra-fast native path: compile directly to machine code in ~1-2 ms with zero JS runtime.
-    if std::env::var_os("ONZA_RUN_JS").is_none() && std::env::var_os("ORKALIO_RUN_JS").is_none() {
+    if std::env::var_os("AETHER_RUN_JS").is_none() {
         if let Ok(arch) = super::direct_native::NativeArch::host() {
             if let Ok(bytes) = super::direct_native::emit_executable(program, arch) {
                 if let Ok(code) = run_native_bytes(&bytes, arch.exe_name()) {
@@ -179,7 +179,7 @@ pub fn run(program: &Program) -> Result<i32, String> {
     } else {
         Command::new("bun")
     };
-    // The program is Orkalio. Keep Node's notices about its own experimental
+    // The program is Smoke. Keep Node's notices about its own experimental
     // modules out of the output unless the caller asked for them.
     if std::env::var_os("NODE_NO_WARNINGS").is_none() {
         cmd.env("NODE_NO_WARNINGS", "1");
@@ -206,7 +206,7 @@ fn run_native_bytes(bytes: &[u8], exe_name: &str) -> Result<i32, String> {
         h1 = h1.wrapping_mul(0x100000001b3);
         h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ (b as u64);
     }
-    let cache_dir = std::env::temp_dir().join("onza-run-cache");
+    let cache_dir = std::env::temp_dir().join("smoke-run-cache");
     let _ = std::fs::create_dir_all(&cache_dir);
     let ext = if exe_name.ends_with(".exe") {
         ".exe"
@@ -235,7 +235,7 @@ pub fn run_compiled(program: &Program, target: super::BuildTarget) -> Result<i32
     if !matches!(target, Bin | C | Native) {
         return Err("Use run --target bin, c or native.".into());
     }
-    let dir = std::env::temp_dir().join(format!("onza-console-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke-console-{}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let result = (|| {
         let artifacts = super::build_program(program, target, &dir)?;

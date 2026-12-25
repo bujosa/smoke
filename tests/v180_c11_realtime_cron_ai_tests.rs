@@ -69,7 +69,7 @@ fn ws_connect(port: u16, channel: &str) -> TcpStream {
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     // Standard RFC 6455 test key -> expected accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
     let req = format!(
-        "GET /_onza/ws?channel={channel} HTTP/1.1\r\n\
+        "GET /_smoke/ws?channel={channel} HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
@@ -226,7 +226,7 @@ view ChatRoom() uses [ui, net] {
 route "/" -> ChatRoom
 "#;
 
-    let analyzed = analyze("hub.oz", src);
+    let analyzed = analyze("hub.smoke", src);
     assert!(
         !analyzed.has_errors(),
         "analyze failed: {:?}",
@@ -234,7 +234,7 @@ route "/" -> ChatRoom
     );
 
     let c_code = emit_c(&analyzed.program).expect("must compile to native C11");
-    let dir = std::env::temp_dir().join(format!("onza_v180_c11_rt_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v180_c11_rt_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let c_path = dir.join("server.c");
@@ -269,7 +269,7 @@ route "/" -> ChatRoom
     let child = Command::new(&bin_path)
         .current_dir(&dir)
         .env("PORT", port.to_string())
-        .env("ONZA_WORKERS", "2")
+        .env("SMOKE_WORKERS", "2")
         .env("AI_BASE_URL", format!("http://127.0.0.1:{ai_port}/v1"))
         .env("AI_API_KEY", "test-key")
         .stdout(Stdio::null())
@@ -305,7 +305,7 @@ route "/" -> ChatRoom
     let mut ws2 = ws_connect(port, "lobby");
     thread::sleep(Duration::from_millis(80));
 
-    let (st_stats, _, body_stats) = http_req(port, "GET", "/_onza/ws/stats", &[], &[]);
+    let (st_stats, _, body_stats) = http_req(port, "GET", "/_smoke/ws/stats", &[], &[]);
     assert_eq!(st_stats, 200);
     let stats_s = String::from_utf8_lossy(&body_stats);
     assert!(

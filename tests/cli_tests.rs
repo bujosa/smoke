@@ -294,7 +294,7 @@ fn simple_pages_find_imported_themes_once_and_keep_css_classes() {
         r#"theme: "Tide", class: "tasks""#,
         r#"class: "tasks", theme: "Tide""#,
     ] {
-        let source = include_str!("../examples/tareas.oz")
+        let source = include_str!("../examples/tareas.smoke")
             .replace("page Home {", &format!("page Home({options}) {{"));
         fs::write(
             root.join("app.oki"),
@@ -474,7 +474,7 @@ fn starter_catalog_matches_dry_run_generated_files_and_build_targets() {
         if targets.contains(&"mobile") {
             let mobile = dest.join("dist/mobile");
             let app = fs::read_to_string(mobile.join("App.tsx")).unwrap();
-            assert!(app.contains("from \"./onza-runtime.js\""));
+            assert!(app.contains("from \"./smoke-runtime.js\""));
             assert!(app.contains("http://localhost:3000"));
             assert!(app.contains("http://10.0.2.2:3000"));
             assert!(app.contains("process.env.EXPO_PUBLIC_ORKALIO_API_URL"));
@@ -489,7 +489,7 @@ fn starter_catalog_matches_dry_run_generated_files_and_build_targets() {
                     .as_bool(),
                 Some(true)
             );
-            assert!(mobile.join("onza-runtime.js").is_file());
+            assert!(mobile.join("smoke-runtime.js").is_file());
         }
         if kind == "mobile" {
             let manifest =

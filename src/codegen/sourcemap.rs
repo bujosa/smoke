@@ -5,7 +5,7 @@
 //! 0x01 never appears in generated code, because string literals escape control
 //! characters, so a marker cannot be confused with program text. Once the file
 //! is assembled the markers are removed and each one becomes a mapping from the
-//! generated position to the `.oki` file, line and column of that offset.
+//! generated position to the `.smoke` file, line and column of that offset.
 //!
 //! The minifier only removes whitespace and comments, so the same mappings are
 //! carried into a minified file by walking both texts together.

@@ -2146,7 +2146,7 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let reserved = ["/_aether", "/_orkalio", "/_onza"]
+        let reserved = ["/_smoke", "/_onza", "/_orkalio", "/_aether"]
             .into_iter()
             .find(|prefix| {
                 route
@@ -7261,7 +7261,7 @@ fn typo_distance(a: &str, b: &str) -> usize {
     rows[av.len()][bv.len()]
 }
 
-/// Names carried over from other languages, with the Orkalio way to write them.
+/// Names carried over from other languages, with the Smoke way to write them.
 fn foreign_name_hint(name: &str) -> Option<&'static str> {
     Some(match name {
         "range" => "Write a range: 'for i in 0..n { ... }'. Use 0..=n to include n.",

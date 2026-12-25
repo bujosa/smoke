@@ -249,7 +249,7 @@ impl<'a> Loader<'a> {
                             Err(msg) => {
                                 let pkg_head = imp.path.split('/').next().unwrap_or(&imp.path);
                                 let cli = crate::brand::Brand::from_source(&canonical)
-                                    .unwrap_or(crate::brand::Brand::Orkalio)
+                                    .unwrap_or(crate::brand::Brand::Smoke)
                                     .binary();
                                 self.diagnostics.push(
                                     Diagnostic::error("E0046", "package", msg, imp.path_span)

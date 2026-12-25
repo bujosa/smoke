@@ -128,7 +128,7 @@ route "/" -> Demo"#
 
 #[test]
 fn formatted_aurora_preserves_motion_defaults_and_explicit_overrides() {
-    let source = format_source(include_str!("../examples/aurora.oz"));
+    let source = format_source(include_str!("../examples/aurora.smoke"));
     assert_eq!(source, format_source(&source));
     let result = analyze("aurora.oki", source);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);

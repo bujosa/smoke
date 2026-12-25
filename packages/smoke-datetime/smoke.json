@@ -1,0 +1,9 @@
+{
+  "name": "smoke-datetime",
+  "version": "1.0.0",
+  "description": "Pure duration, relative time, cron explanation, and calendar helpers for Smoke",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": []
+}

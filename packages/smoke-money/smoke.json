@@ -1,0 +1,9 @@
+{
+  "name": "smoke-money",
+  "version": "1.0.0",
+  "description": "Pure integer-cents currency arithmetic, formatting, tax, discounts, and traits with zero floating-point drift",
+  "kind": "package",
+  "entry": "src/lib.smoke",
+  "license": "MIT",
+  "permissions": []
+}

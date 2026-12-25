@@ -150,10 +150,10 @@ fn model_dsl_contracts_schema_and_mariadb_mongo_migrations() {
     let schema_json = export_schema(app_file.to_str().unwrap(), "Account").expect("Account schema");
     assert!(schema_json.contains("\"writeOnly\": true"));
     assert!(schema_json.contains("\"readOnly\": true"));
-    assert!(schema_json.contains("\"x-onza-db\": \"catalog\""));
-    assert!(schema_json.contains("\"x-onza-table\": \"user_accounts\""));
-    assert!(schema_json.contains("\"x-onza-timestamps\": true"));
-    assert!(schema_json.contains("\"x-onza-soft-delete\": true"));
+    assert!(schema_json.contains("\"x-smoke-db\": \"catalog\""));
+    assert!(schema_json.contains("\"x-smoke-table\": \"user_accounts\""));
+    assert!(schema_json.contains("\"x-smoke-timestamps\": true"));
+    assert!(schema_json.contains("\"x-smoke-soft-delete\": true"));
 
     // MariaDB / MySQL DDL
     let mysql = build_migration_with_dialect(&checked.program, SqlDialect::Mysql);
@@ -181,7 +181,7 @@ fn model_dsl_contracts_schema_and_mariadb_mongo_migrations() {
 
     // Dates in milliseconds arrive as doubles, and absent values are not repeated ones.
     let dated = analyze(
-        "app.oz",
+        "app.smoke",
         "@timestamps\nmodel Client { id: String @unique email: Option<String> = None visits: Option<Int> = None }\n",
     );
     assert!(!dated.has_errors(), "{:?}", dated.diagnostics);

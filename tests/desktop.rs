@@ -10,7 +10,7 @@ impl Project {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "onza desktop {} {}",
+            "smoke desktop {} {}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -19,11 +19,16 @@ impl Project {
     }
 
     fn build(&self, src: &str, target: &str) -> Output {
-        fs::write(self.0.join("app.oz"), src).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_onza"))
+        fs::write(self.0.join("app.smoke"), src).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_smoke"))
             .current_dir(&self.0)
             .args([
-                "build", "app.oz", "--strict", "--minify", "--target", target,
+                "build",
+                "app.smoke",
+                "--strict",
+                "--minify",
+                "--target",
+                target,
             ])
             .output()
             .unwrap()
@@ -54,7 +59,7 @@ fn clipboard_checks_effects_types_and_async_boundaries() {
         ("let t = [1].map((n) => clipboard.read_text())", "E0305"),
     ] {
         let source = format!("view Demo() uses [ui, clipboard.write] {{ on_mount {{ {body} }} render {{ Text(\"a\") }} }}");
-        let result = analyze("app.oz", source);
+        let result = analyze("app.smoke", source);
         assert!(
             result.diagnostics.iter().any(|d| d.code == code),
             "{body}: {:?}",
@@ -81,7 +86,7 @@ fn clipboard_checks_effects_types_and_async_boundaries() {
             "E0111",
         ),
     ] {
-        let result = analyze("app.oz", source);
+        let result = analyze("app.smoke", source);
         assert!(
             result.diagnostics.iter().any(|d| d.code == code),
             "{source}: {:?}",
@@ -93,13 +98,13 @@ fn clipboard_checks_effects_types_and_async_boundaries() {
 #[test]
 fn opt_in_menu_and_clipboard_are_desktop_only() {
     let project = Project::new();
-    let src = include_str!("../examples/clip-shelf/app.oz");
+    let src = include_str!("../examples/clip-shelf/app.smoke");
     let out = project.desktop(src);
     let shell = fs::read_to_string(out.join("build.sh")).unwrap();
     for flag in [
-        "ONZA_MENUBAR",
-        "ONZA_CLIPBOARD_READ",
-        "ONZA_CLIPBOARD_WRITE",
+        "SMOKE_MENUBAR",
+        "SMOKE_CLIPBOARD_READ",
+        "SMOKE_CLIPBOARD_WRITE",
         "NSPasteboardUsageDescription",
         "LSUIElement",
     ] {
@@ -126,7 +131,7 @@ fn opt_in_menu_and_clipboard_are_desktop_only() {
     }
     let out = project.desktop("view Plain() uses [ui] { render { Text(\"hi\") } }");
     let shell = fs::read_to_string(out.join("build.sh")).unwrap();
-    assert!(!shell.contains("ONZA_") && !shell.contains("LSUIElement"));
+    assert!(!shell.contains("SMOKE_") && !shell.contains("LSUIElement"));
     assert!(!fs::read_to_string(out.join("app.js"))
         .unwrap()
         .contains("__ae_clipboard"));
@@ -159,8 +164,8 @@ fn native_permissions_are_independent_and_owned_by_the_root_view() {
         let src = format!("view App() uses [ui, clipboard.{capability}] {{ on_mount {{ let r = clipboard.{operation} }} render {{ Text(\"ok\") }} }}");
         let out = project.desktop(&src);
         let shell = fs::read_to_string(out.join("build.sh")).unwrap();
-        assert!(shell.contains(&format!("-D ONZA_CLIPBOARD_{enabled}")));
-        assert!(!shell.contains(&format!("-D ONZA_CLIPBOARD_{disabled}")));
+        assert!(shell.contains(&format!("-D SMOKE_CLIPBOARD_{enabled}")));
+        assert!(!shell.contains(&format!("-D SMOKE_CLIPBOARD_{disabled}")));
         assert_eq!(
             shell.contains("NSPasteboardUsageDescription"),
             capability == "read"
@@ -215,7 +220,7 @@ view Hello() uses [ui, client.greeting, storage.local] {
 #[test]
 fn macos_build_and_private_pasteboard_round_trip() {
     let project = Project::new();
-    let out = project.desktop(include_str!("../examples/clip-shelf/app.oz"));
+    let out = project.desktop(include_str!("../examples/clip-shelf/app.smoke"));
     let run = |tool: &str, args: &[&str]| {
         let result = Command::new(tool)
             .current_dir(&out)
@@ -261,9 +266,9 @@ view Probe() uses [ui, clipboard.read, clipboard.write, storage.local, client.pr
             "6",
             "-warnings-as-errors",
             "-D",
-            "ONZA_CLIPBOARD_READ",
+            "SMOKE_CLIPBOARD_READ",
             "-D",
-            "ONZA_CLIPBOARD_WRITE",
+            "SMOKE_CLIPBOARD_WRITE",
             "Host.swift",
             "Probe.swift",
             "-o",

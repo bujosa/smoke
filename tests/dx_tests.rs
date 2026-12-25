@@ -479,7 +479,7 @@ fn dev_targets_are_ultralight_without_mobile_bloat() {
     let hook_src = fs::read_to_string(hook_path).unwrap();
     assert!(hook_src.contains("fs.watch"));
     assert!(hook_src.contains("swapCss"));
-    assert!(hook_src.contains("Onza Compile Error"));
+    assert!(hook_src.contains("Smoke Compile Error"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -489,7 +489,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
     let dir = std::env::temp_dir().join(format!("aether_treeshake_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
 
-    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.oz");
+    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.smoke");
     let res = analyze_file(&hello).unwrap();
     assert!(!res.has_errors(), "{:#?}", res.diagnostics);
 
@@ -506,7 +506,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
     let server_js = fs::read_to_string(out.join("server/server.mjs")).unwrap();
     let web_js = fs::read_to_string(out.join("web/app.js")).unwrap();
     let web_css = fs::read_to_string(out.join("web/styles.css")).unwrap();
-    let mobile_rt = fs::read_to_string(out.join("mobile/onza-runtime.js")).unwrap();
+    let mobile_rt = fs::read_to_string(out.join("mobile/smoke-runtime.js")).unwrap();
 
     // Server omits unused tasks/channels, SQLite/JSON DB, AI/email, net, crypto, Turso sync
     for forbidden in [
@@ -637,7 +637,7 @@ fn runtime_and_css_tree_shaking_keeps_simple_apps_ultralight() {
         out.join("server/server.mjs"),
         out.join("web/app.js"),
         out.join("edge/worker.mjs"),
-        out.join("mobile/onza-runtime.js"),
+        out.join("mobile/smoke-runtime.js"),
     ] {
         let chk = std::process::Command::new("node")
             .arg("--check")

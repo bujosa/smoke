@@ -129,13 +129,10 @@ function __aeFsSafeRel(rel) {
   return clean;
 }
 function __aeFsDefaultDataDir() {
-  if (typeof path === "undefined" || typeof process === "undefined") return ".onza-data";
-  const onzaDir = path.resolve(process.cwd(), ".onza-data");
-  const legacyDir = path.resolve(process.cwd(), ".aether-data");
-  if (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(onzaDir) && __aeNodeFs.existsSync(legacyDir)) {
-    return legacyDir;
-  }
-  return onzaDir;
+  if (typeof path === "undefined" || typeof process === "undefined") return ".smoke-data";
+  const names = [".smoke-data", ".onza-data", ".aether-data"].map((name) => path.resolve(process.cwd(), name));
+  // A directory written under an earlier name of the language keeps its place.
+  return (typeof __aeNodeFs !== "undefined" && names.find((dir) => __aeNodeFs.existsSync(dir))) || names[0];
 }
 function __aeFsResolve(rel) {
   const clean = __aeFsSafeRel(rel);
@@ -1505,15 +1502,13 @@ async function createAetherDb() {
   function openNamedStore(storeName) {
     const safeName = String(storeName || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
     const __aeDefaultDataDir = () => {
-      if (typeof path === "undefined" || typeof process === "undefined") return ".onza-data";
-      const onzaDir = path.resolve(process.cwd(), ".onza-data");
-      const legacyDir = path.resolve(process.cwd(), ".aether-data");
-      if (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(onzaDir) && __aeNodeFs.existsSync(legacyDir)) {
-        return legacyDir;
-      }
-      return onzaDir;
+      if (typeof path === "undefined" || typeof process === "undefined") return ".smoke-data";
+      const names = [".smoke-data", ".onza-data", ".aether-data"].map((name) => path.resolve(process.cwd(), name));
+      // A directory written under an earlier name of the language keeps its place.
+      return (typeof __aeNodeFs !== "undefined" && names.find((dir) => __aeNodeFs.existsSync(dir))) || names[0];
     };
-    const envKey = "ONZA_DB_" + safeName.toUpperCase() + "_PATH";
+    // Newer names are copied to this one at startup.
+    const envKey = "AETHER_DB_" + safeName.toUpperCase() + "_PATH";
     const namedPath = typeof process !== "undefined" ? (process.env[envKey] || "") : "";
     if (SqliteCtor) {
       let dbPath;
@@ -1521,9 +1516,7 @@ async function createAetherDb() {
         dbPath = ":memory:";
       } else if (storeName === "default") {
         const ddir = __aeDefaultDataDir();
-        const defaultFile = (typeof __aeNodeFs !== "undefined" && !__aeNodeFs.existsSync(path.join(ddir, "onza.db")) && __aeNodeFs.existsSync(path.join(ddir, "aether.db")))
-          ? "aether.db"
-          : "onza.db";
+        const defaultFile = (typeof __aeNodeFs !== "undefined" && ["smoke.db", "onza.db", "aether.db"].find((name) => __aeNodeFs.existsSync(path.join(ddir, name)))) || "smoke.db";
         dbPath = envPath || (typeof path !== "undefined" && typeof process !== "undefined"
           ? path.join(ddir, defaultFile)
           : ":memory:");
@@ -2733,7 +2726,7 @@ const __aeOrigins = process.env.ORKALIO_ORIGINS === undefined ? null : new Set(
     let url;
     try { url = new URL(text); } catch {}
     if (!url || !["https:", "http:"].includes(url.protocol) || url.origin !== text) {
-      throw new Error("ORKALIO_ORIGINS expects a comma-separated list of exact HTTP(S) origins");
+      throw new Error("SMOKE_ORIGINS expects a comma-separated list of exact HTTP(S) origins");
     }
     return text;
   })
@@ -3121,7 +3114,7 @@ const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB RPC body limit
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB binary upload limit
 const UPLOAD_ACCESS = process.env.ORKALIO_UPLOAD_ACCESS ?? "public";
 if (UPLOAD_ACCESS !== "public" && UPLOAD_ACCESS !== "private") {
-  throw new Error("ORKALIO_UPLOAD_ACCESS must be public or private");
+  throw new Error("SMOKE_UPLOAD_ACCESS must be public or private");
 }
 const UPLOADS_DIR = process.env.AETHER_UPLOADS_DIR
   ? path.resolve(process.env.AETHER_UPLOADS_DIR)
@@ -3402,8 +3395,7 @@ const __aeHandleHttp = async (req, res) => {
   let pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
   const search = qIdx === -1 ? "" : rawUrl.slice(qIdx);
   if (pathname.charCodeAt(1) === 95) {
-    if (pathname.startsWith("/_orkalio/")) pathname = "/_aether/" + pathname.slice(10);
-    else if (pathname.startsWith("/_onza/")) pathname = "/_aether/" + pathname.slice(7);
+    pathname = pathname.replace(/^\/_(smoke|onza|orkalio)\//, "/_aether/");
   }
   let __cachedUrl = null;
   const getUrl = () => __cachedUrl || (__cachedUrl = new URL(pathname + search, "http://localhost"));
@@ -3769,7 +3761,7 @@ const __aeHandleHttp = async (req, res) => {
           __aeMetrics.cacheHits += 1;
           __aeMetrics.rpcCalls += 1;
           if (!extraHdrs) extraHdrs = {};
-          extraHdrs["X-Onza-Cache"] = "HIT";
+          extraHdrs["X-Smoke-Cache"] = "HIT";
           sendJson(res, hit.status, hit.payload, extraHdrs);
           return;
         }
@@ -3805,7 +3797,7 @@ const __aeHandleHttp = async (req, res) => {
           __aeMetrics.cacheMisses += 1;
           __ae_cacheSet(cacheKey, 200, payload, policy.cacheTtl, genBefore);
           if (!extraHdrs) extraHdrs = {};
-          extraHdrs["X-Onza-Cache"] = "MISS";
+          extraHdrs["X-Smoke-Cache"] = "MISS";
         }
         if (__aeHasHooks) await __ae_runAfterHooks(pathname, 200);
         sendJson(res, 200, payload, __ae_mergeReqHeaders(reqCtx, extraHdrs));
@@ -3889,7 +3881,7 @@ const __aeHandleHttp = async (req, res) => {
             __aeMetrics.cacheHits += 1;
             __aeMetrics.restCalls += 1;
             if (!extraHdrs) extraHdrs = {};
-            extraHdrs["X-Onza-Cache"] = "HIT";
+            extraHdrs["X-Smoke-Cache"] = "HIT";
             if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, extraHdrs);
             else sendJson(res, hit.status, hit.payload, extraHdrs);
             return;
@@ -3934,7 +3926,7 @@ const __aeHandleHttp = async (req, res) => {
             if (hit) {
               __aeMetrics.cacheHits += 1;
               if (!extraHdrs) extraHdrs = {};
-              extraHdrs["X-Onza-Cache"] = "HIT";
+              extraHdrs["X-Smoke-Cache"] = "HIT";
               await __ae_runAfterHooks(pathname, hit.status);
               const hdrs = __ae_mergeReqHeaders(reqCtx, extraHdrs);
               if (typeof hit.payload === "string") sendRawJson(res, hit.status, hit.payload, hdrs);
@@ -3956,7 +3948,7 @@ const __aeHandleHttp = async (req, res) => {
             __aeMetrics.cacheMisses += 1;
             __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
             if (!extraHdrs) extraHdrs = {};
-            extraHdrs["X-Onza-Cache"] = "MISS";
+            extraHdrs["X-Smoke-Cache"] = "MISS";
           }
           if (__aeHasHooks) await __ae_runAfterHooks(pathname, outStatus);
           sendRawJson(res, outStatus, outJson, __ae_mergeReqHeaders(reqCtx, extraHdrs));
@@ -4048,7 +4040,7 @@ const __aeHandleHttp = async (req, res) => {
         "Cache-Control": "no-cache",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin",
-        "X-Onza-Render": "server",
+        "X-Smoke-Render": "server",
       };
       if (useGzip) {
         hdrs["Content-Encoding"] = "gzip";
@@ -4103,8 +4095,7 @@ function __aeWsEncodeText(text) {
 
 function __aeNodeWsUpgrade(req, socket) {
   const url = new URL(req.url || "/", "http://localhost");
-  if (url.pathname.startsWith("/_orkalio/")) url.pathname = "/_aether/" + url.pathname.slice(10);
-  else if (url.pathname.startsWith("/_onza/")) url.pathname = "/_aether/" + url.pathname.slice(7);
+  url.pathname = url.pathname.replace(/^\/_(smoke|onza|orkalio)\//, "/_aether/");
   if (url.pathname !== "/_aether/ws" || !__aeOriginAllowed(req.headers.origin)) {
     socket.destroy();
     return;
@@ -4241,7 +4232,7 @@ if (__useBunNative) {
       __aeMetrics.cacheMisses += 1;
       __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
       if (!extraHdrs) extraHdrs = {};
-      extraHdrs["X-Onza-Cache"] = "MISS";
+      extraHdrs["X-Smoke-Cache"] = "MISS";
     }
     return __aeBunRawJson(webReq, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
   };
@@ -4293,8 +4284,7 @@ if (__useBunNative) {
       let pathname = qIdx === -1 ? pathAndQuery : pathAndQuery.slice(0, qIdx);
       const search = qIdx === -1 ? "" : pathAndQuery.slice(qIdx);
       if (pathname.charCodeAt(1) === 95) {
-        if (pathname.startsWith("/_orkalio/")) pathname = "/_aether/" + pathname.slice(10);
-        else if (pathname.startsWith("/_onza/")) pathname = "/_aether/" + pathname.slice(7);
+        pathname = pathname.replace(/^\/_(smoke|onza|orkalio)\//, "/_aether/");
       }
       if (pathname.charCodeAt(1) === 95 && pathname === "/_aether/ws") {
         const ch = (new URL(rawUrl)).searchParams.get("channel") || "default";
@@ -4347,7 +4337,7 @@ if (__useBunNative) {
               __aeMetrics.cacheHits += 1;
               __aeMetrics.restCalls += 1;
               if (!extraHdrs) extraHdrs = {};
-              extraHdrs["X-Onza-Cache"] = "HIT";
+              extraHdrs["X-Smoke-Cache"] = "HIT";
               return typeof hit.payload === "string"
                 ? __aeBunRawJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs)
                 : __aeBunJson(webReq, pathname, method, __reqHrStart, __reqId, hit.status, hit.payload, extraHdrs);
@@ -4535,7 +4525,7 @@ if (__useBunNative) {
       __aeMetrics.cacheMisses += 1;
       __ae_cacheSet(cacheKey, outStatus, outJson, r.cacheTtl, genBefore);
       if (!extraHdrs) extraHdrs = {};
-      extraHdrs["X-Onza-Cache"] = "MISS";
+      extraHdrs["X-Smoke-Cache"] = "MISS";
     }
     __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, outStatus, outJson, extraHdrs);
   };
@@ -4588,7 +4578,7 @@ if (__useBunNative) {
                 __aeMetrics.cacheHits += 1;
                 __aeMetrics.restCalls += 1;
                 if (!extraHdrs) extraHdrs = {};
-                extraHdrs["X-Onza-Cache"] = "HIT";
+                extraHdrs["X-Smoke-Cache"] = "HIT";
                 __aeNodeSendDirect(req, res, pathname, method, reqHrStart, reqId, hit.status, typeof hit.payload === "string" ? hit.payload : JSON.stringify(hit.payload), extraHdrs);
                 return;
               }

@@ -100,7 +100,7 @@ fn c11_native_db_sql_workers_every_net_http_and_uploads() {
         }
     });
 
-    // 2. Write Onza app exercising ALL 4 new C11 parity pillars!
+    // 2. Write Smoke app exercising ALL 4 new C11 parity pillars!
     let src = format!(
         r#"
 model Note {{
@@ -165,11 +165,11 @@ service App {{
 "#
     );
 
-    let res = analyze("c11_parity.oz", &src);
+    let res = analyze("c11_parity.smoke", &src);
     assert!(!res.has_errors(), "analyze errors: {:?}", res.diagnostics);
 
     let c_code = emit_c(&res.program).expect("emit_c should support all v1.7.0 C11 features");
-    let dir = std::env::temp_dir().join(format!("onza_v170_c11_parity_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v170_c11_parity_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let c_file = dir.join("server.c");
@@ -207,9 +207,9 @@ service App {{
     let uploads_dir = dir.join("uploads");
     let child = Command::new(&bin_file)
         .env("PORT", port.to_string())
-        .env("ONZA_DB_PATH", db_path.to_str().unwrap())
-        .env("ONZA_UPLOADS_DIR", uploads_dir.to_str().unwrap())
-        .env("ONZA_WORKERS", "2")
+        .env("SMOKE_DB_PATH", db_path.to_str().unwrap())
+        .env("SMOKE_UPLOADS_DIR", uploads_dir.to_str().unwrap())
+        .env("SMOKE_WORKERS", "2")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -245,7 +245,7 @@ service App {{
         "db.sql output: {qtxt}"
     );
 
-    // 3b. @worker + queue.enqueue + /_onza/queues + @every 1
+    // 3b. @worker + queue.enqueue + /_smoke/queues + @every 1
     let (st, _, b) = http_req(
         port,
         "POST",
@@ -280,14 +280,14 @@ service App {{
     );
     assert!(tick_done, "@every 1 job did not fire on background thread");
 
-    let (st, _, b) = http_req(port, "GET", "/_onza/queues", &[], b"");
+    let (st, _, b) = http_req(port, "GET", "/_smoke/queues", &[], b"");
     assert_eq!(st, 200);
     let qstats = String::from_utf8_lossy(&b);
     assert!(
         qstats.contains("\"ok\":true")
             && qstats.contains("\"pending\":0")
             && qstats.contains("\"audit\""),
-        "/_onza/queues: {qstats}"
+        "/_smoke/queues: {qstats}"
     );
 
     // 3c. net.get & net.post via dlopen(libcurl)
@@ -315,7 +315,7 @@ service App {{
     let (st, _, b) = http_req(
         port,
         "POST",
-        "/_onza/upload?filename=logo.png",
+        "/_smoke/upload?filename=logo.png",
         &[("Content-Type", "application/octet-stream")],
         raw_bytes,
     );
@@ -325,7 +325,7 @@ service App {{
     let url_end = ujson[url_start..].find('"').unwrap() + url_start;
     let file_url = &ujson[url_start..url_end];
     assert!(
-        file_url.starts_with("/_onza/files/") && file_url.ends_with("-logo.png"),
+        file_url.starts_with("/_smoke/files/") && file_url.ends_with("-logo.png"),
         "{file_url}"
     );
 
@@ -342,7 +342,7 @@ service App {{
     let (st, _, b) = http_req(
         port,
         "POST",
-        "/_onza/upload",
+        "/_smoke/upload",
         &[("Content-Type", "multipart/form-data; boundary=BOUND42")],
         mp,
     );
@@ -355,16 +355,16 @@ service App {{
     assert_eq!(st, 200);
     assert_eq!(mp_dl.as_slice(), b"multipart-content-ok");
 
-    // 4. Verify ONZA_UPLOAD_ACCESS=private enforces Bearer auth on C11!
+    // 4. Verify SMOKE_UPLOAD_ACCESS=private enforces Bearer auth on C11!
     drop(_guard);
     let priv_port = free_port();
     let priv_child = Command::new(&bin_file)
         .env("PORT", priv_port.to_string())
-        .env("ONZA_DB_PATH", db_path.to_str().unwrap())
-        .env("ONZA_UPLOADS_DIR", uploads_dir.to_str().unwrap())
-        .env("ONZA_UPLOAD_ACCESS", "private")
-        .env("ONZA_DISABLE_JOBS", "1")
-        .env("ONZA_WORKERS", "2")
+        .env("SMOKE_DB_PATH", db_path.to_str().unwrap())
+        .env("SMOKE_UPLOADS_DIR", uploads_dir.to_str().unwrap())
+        .env("SMOKE_UPLOAD_ACCESS", "private")
+        .env("SMOKE_DISABLE_JOBS", "1")
+        .env("SMOKE_WORKERS", "2")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -376,7 +376,7 @@ service App {{
     let (st, _, _) = http_req(
         priv_port,
         "POST",
-        "/_onza/upload?filename=secret.txt",
+        "/_smoke/upload?filename=secret.txt",
         &[],
         b"top-secret",
     );
@@ -393,7 +393,7 @@ service App {{
     let (st, _, ub) = http_req(
         priv_port,
         "POST",
-        "/_onza/upload?filename=secret.txt",
+        "/_smoke/upload?filename=secret.txt",
         &[("Authorization", auth_val.as_str())],
         b"top-secret",
     );

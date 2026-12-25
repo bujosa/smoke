@@ -13,7 +13,7 @@ body { background: #020911; }
   padding: clamp(22px, 4vw, 72px);
   overflow: hidden;
 }
-.norte orkalio-landscape {
+.norte smoke-landscape {
   position: absolute;
   z-index: -2;
   inset: 0;
@@ -83,13 +83,13 @@ body { background: #020911; }
 }
 @media (max-aspect-ratio: 1/1) {
   .norte.ae-page { min-height: min(100svh, 128vw); }
-  .norte orkalio-landscape { height: 75%; }
+  .norte smoke-landscape { height: 75%; }
   .norte::before { background: linear-gradient(0deg, #020911 25%, transparent 49%); }
   .norte .mandos { padding: 0; }
 }
 @media (max-width: 560px) {
   .norte.ae-page { min-height: max(540px, 93svh); }
-  .norte orkalio-landscape { height: 65%; }
+  .norte smoke-landscape { height: 65%; }
   .norte::before { background: linear-gradient(0deg, #020911 35%, transparent 57%); }
   .norte .mandos { display: grid; grid-template-columns: 1fr 1fr; }
   .norte .ae-tabs { grid-column: 1/-1; }

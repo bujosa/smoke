@@ -18,7 +18,7 @@ function offline() {
     if (init.redirect !== "error" || init.headers.Authorization !== "Bearer " + process.env.STRIPE_SECRET_KEY) throw Error();
     if (url === endpoint && init.method === "POST") {
       const ref = init.body.get("client_reference_id");
-      if (!/^[a-f0-9]{64}$/.test(ref) || init.headers["Idempotency-Key"] !== "orkalio-checkout-" + ref ||
+      if (!/^[a-f0-9]{64}$/.test(ref) || init.headers["Idempotency-Key"] !== "smoke-checkout-" + ref ||
           init.body.get("line_items[0][price_data][unit_amount]") !== "2500" ||
           init.body.get("success_url") !== "https://app.example/gracias" || session) throw Error();
       session = {id:"cs_test_123", object:"checkout.session", status:"open", payment_status:"unpaid",
@@ -36,11 +36,11 @@ function offline() {
 }
 
 test("Checkout devuelve el mismo pedido y confirma solo con datos válidos del proveedor", async t => {
-  const cwd = mkdtempSync(join(tmpdir(), "orkalio-checkout-"));
+  const cwd = mkdtempSync(join(tmpdir(), "smoke-checkout-"));
   t.after(() => rmSync(cwd, {recursive:true,force:true}));
-  execFileSync(bin, ["build", join(root,"examples/checkout/app.oz"),"--target","server","--out",cwd,"--strict","--minify"]);
+  execFileSync(bin, ["build", join(root,"examples/checkout/app.smoke"),"--target","server","--out",cwd,"--strict","--minify"]);
   writeFileSync(join(cwd,"mock.mjs"), "(" + offline.toString() + ")();");
-  const options = {NODE_OPTIONS:"--import=./mock.mjs", ORKALIO_CHECKOUT_ORIGIN:"https://app.example"};
+  const options = {NODE_OPTIONS:"--import=./mock.mjs", SMOKE_CHECKOUT_ORIGIN:"https://app.example"};
   const post = (request, path, token) => request("/api/" + path, {
     method:"POST", headers: token ? {Authorization:"Bearer " + token} : {},
   });

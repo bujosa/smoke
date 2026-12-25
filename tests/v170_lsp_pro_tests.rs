@@ -18,12 +18,12 @@ fn send(srv: &mut LspServer, payload: &str) -> Vec<JsonVal> {
 
 #[test]
 fn lsp_supports_references_rename_inlay_hints_and_impl_completion() {
-    let dir = std::env::temp_dir().join(format!("onza_v170_lsp_pro_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v170_lsp_pro_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let models_path = dir.join("models.oz");
-    let app_path = dir.join("app.oz");
+    let models_path = dir.join("models.smoke");
+    let app_path = dir.join("app.smoke");
     let models_src = r#"model Rect {
   width: Float
   height: Float
@@ -39,7 +39,7 @@ impl Rect {
   }
 }
 "#;
-    let app_src = r#"import "./models.oz"
+    let app_src = r#"import "./models.smoke"
 
 fn run_demo() -> Float {
   let r = Rect.square(4.0)
@@ -88,7 +88,7 @@ fn run_demo() -> Float {
         ),
     );
 
-    // 1. Inlay hints on app.oz (`let r` -> `: Rect`, `let total` -> `: Float`)
+    // 1. Inlay hints on app.smoke (`let r` -> `: Rect`, `let total` -> `: Float`)
     let hints_resp = send(
         &mut srv,
         &format!(
@@ -111,7 +111,7 @@ fn run_demo() -> Float {
         labels
     );
 
-    // 2. Cross-file Find All References for `Rect` (cursor on `Rect` at app.oz line 3 col 11)
+    // 2. Cross-file Find All References for `Rect` (cursor on `Rect` at app.smoke line 3 col 11)
     let refs_resp = send(
         &mut srv,
         &format!(
@@ -129,9 +129,9 @@ fn run_demo() -> Float {
         .filter_map(|r| r.get("uri").and_then(|v| v.as_str()))
         .collect();
     assert!(
-        ref_uris.iter().any(|u| u.ends_with("models.oz"))
-            && ref_uris.iter().any(|u| u.ends_with("app.oz")),
-        "expected refs across both models.oz and app.oz, got {:?}",
+        ref_uris.iter().any(|u| u.ends_with("models.smoke"))
+            && ref_uris.iter().any(|u| u.ends_with("app.smoke")),
+        "expected refs across both models.smoke and app.smoke, got {:?}",
         ref_uris
     );
 
@@ -179,7 +179,7 @@ fn run_demo() -> Float {
         comp_labels
     );
 
-    // 5. Go-to-definition on `r.area()` jumps to `fn area` in models.oz!
+    // 5. Go-to-definition on `r.area()` jumps to `fn area` in models.smoke!
     let def = send(
         &mut srv,
         &format!(
@@ -192,8 +192,8 @@ fn run_demo() -> Float {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     assert!(
-        def_uri.ends_with("models.oz"),
-        "expected go-to-definition on r.area() to jump to models.oz, got {def_uri:?}"
+        def_uri.ends_with("models.smoke"),
+        "expected go-to-definition on r.area() to jump to models.smoke, got {def_uri:?}"
     );
 
     let _ = fs::remove_dir_all(&dir);

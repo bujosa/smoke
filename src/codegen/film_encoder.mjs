@@ -6,7 +6,7 @@ import { once as __ae_once } from "node:events";
 import { pipeline as __ae_pipe } from "node:stream/promises";
 
 function __ae_canvasModule() {
-  const load = __ae_import(__ae_path.resolve("target/render/orkalio.cjs"));
+  const load = __ae_import(__ae_path.resolve("target/render/smoke.cjs"));
   try {
     return load("@napi-rs/canvas");
   } catch {
@@ -85,7 +85,7 @@ async function __ae_encode(file, audio) {
   const destination = __ae_path.resolve(file);
   const dir = __ae_path.dirname(destination);
   __ae_fs.mkdirSync(dir, { recursive: true });
-  const temp = __ae_fs.mkdtempSync(__ae_path.join(dir, ".onza-video-"));
+  const temp = __ae_fs.mkdtempSync(__ae_path.join(dir, ".smoke-video-"));
   const movie = __ae_path.join(temp, "render.mp4");
   try {
     const encoder = __ae_spawn(
@@ -137,7 +137,7 @@ async function __ae_encode(file, audio) {
     // Create atomically, never replace a file created while encoding.
     __ae_fs.linkSync(movie, destination);
     console.log(
-      "__ONZA_VIDEO__" +
+      "__SMOKE_VIDEO__" +
         JSON.stringify({
           ok: true,
           path: file,

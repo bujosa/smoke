@@ -1,6 +1,6 @@
-if (typeof customElements !== "undefined" && !customElements.get("onza-canvas")) {
+if (typeof customElements !== "undefined" && !customElements.get("smoke-canvas")) {
   customElements.define(
-    "onza-canvas",
+    "smoke-canvas",
     class extends HTMLElement {
       constructor() {
         super();
@@ -26,7 +26,7 @@ if (typeof customElements !== "undefined" && !customElements.get("onza-canvas"))
 function __ae_film(spec, key, cssClass) {
   const o = __ae_filmOptions(spec);
   return __ae_h(
-    "onza-canvas",
+    "smoke-canvas",
     {
       role: "img",
       "aria-label": spec.alt || "Canvas",

@@ -69,7 +69,7 @@ test "enum impl static and instance methods" {
   assert c.label() == "closed: done"
 }
 "#;
-    let res = analyze("impl_test.oz", src);
+    let res = analyze("impl_test.smoke", src);
     assert!(
         !res.has_errors(),
         "unexpected errors: {:?}",
@@ -96,7 +96,7 @@ impl Ghost {
   fn greet(self) -> String { "hi" }
 }
 "#;
-    let r1 = analyze("bad_target.oz", bad_target);
+    let r1 = analyze("bad_target.smoke", bad_target);
     assert!(
         r1.diagnostics.iter().any(|d| d.code == "E0150"),
         "expected E0150, got {:?}",
@@ -110,7 +110,7 @@ impl Item {
   fn tag(self) -> String { self.name }
 }
 "#;
-    let r2 = analyze("dup.oz", dup_method);
+    let r2 = analyze("dup.smoke", dup_method);
     assert!(
         r2.diagnostics.iter().any(|d| d.code == "E0151"),
         "expected E0151, got {:?}",
@@ -123,7 +123,7 @@ impl Item {
   fn with(self) -> Item { self }
 }
 "#;
-    let r3 = analyze("bad_with.oz", bad_with);
+    let r3 = analyze("bad_with.smoke", bad_with);
     assert!(
         r3.diagnostics.iter().any(|d| d.code == "E0151"),
         "expected E0151 for .with override, got {:?}",
@@ -142,7 +142,7 @@ fn main() {
   let _b = c.zero()
 }
 "#;
-    let r4 = analyze("mismatch.oz", mismatch);
+    let r4 = analyze("mismatch.smoke", mismatch);
     let e0102_count = r4.diagnostics.iter().filter(|d| d.code == "E0102").count();
     assert!(
         e0102_count >= 2,
@@ -185,14 +185,14 @@ view Home {
 
 route "/" -> Home
 "#;
-    let res = analyze("fullstack_impl.oz", src);
+    let res = analyze("fullstack_impl.smoke", src);
     assert!(
         !res.has_errors(),
         "unexpected errors: {:?}",
         res.diagnostics
     );
 
-    let tmp = std::env::temp_dir().join(format!("onza_v170_impl_fs_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("smoke_v170_impl_fs_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = build_program(&res.program, BuildTarget::All, &tmp).expect("build all");
     let server_js = std::fs::read_to_string(tmp.join("server/server.mjs")).expect("server.mjs");
@@ -228,10 +228,10 @@ fn main() {
   print("{b.area()}")
 }
 "#;
-    let cres = analyze("console_impl.oz", console_src);
+    let cres = analyze("console_impl.smoke", console_src);
     assert!(!cres.has_errors(), "{:?}", cres.diagnostics);
     let c_code = emit_c(&cres.program).expect("emit_c");
-    let c_dir = std::env::temp_dir().join(format!("onza_v170_impl_c_{}", std::process::id()));
+    let c_dir = std::env::temp_dir().join(format!("smoke_v170_impl_c_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&c_dir);
     let c_file = c_dir.join("main.c");
     let bin_file = c_dir.join("app");
@@ -265,16 +265,16 @@ fn main() {
 
 #[test]
 fn cli_repl_and_test_filter_work() {
-    let bin = env!("CARGO_BIN_EXE_onza");
+    let bin = env!("CARGO_BIN_EXE_smoke");
 
-    // 1. Test `onza repl` piped stdin session
+    // 1. Test `smoke repl` piped stdin session
     let mut child = Command::new(bin)
         .arg("repl")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn onza repl");
+        .expect("spawn smoke repl");
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, "model Pt {{\n  x: Int\n  y: Int\n}}").unwrap();
@@ -299,8 +299,8 @@ fn cli_repl_and_test_filter_work() {
         "expected '42' in repl stdout, got:\n{stdout}"
     );
 
-    // 2. Test `onza test --filter`
-    let tmp = std::env::temp_dir().join(format!("onza_v170_filter_{}.oz", std::process::id()));
+    // 2. Test `smoke test --filter`
+    let tmp = std::env::temp_dir().join(format!("smoke_v170_filter_{}.smoke", std::process::id()));
     std::fs::write(
         &tmp,
         r#"
@@ -316,11 +316,11 @@ test "beta string" {
     let tout = Command::new(bin)
         .args(["test", tmp.to_str().unwrap(), "--filter", "beta", "--json"])
         .output()
-        .expect("run onza test --filter");
+        .expect("run smoke test --filter");
     let _ = std::fs::remove_file(&tmp);
     assert!(
         tout.status.success(),
-        "onza test --filter failed: {}",
+        "smoke test --filter failed: {}",
         String::from_utf8_lossy(&tout.stderr)
     );
     let j = String::from_utf8_lossy(&tout.stdout);
@@ -332,11 +332,11 @@ test "beta string" {
 
 #[test]
 fn impl_works_across_imported_modules_and_aliases() {
-    let dir = std::env::temp_dir().join(format!("onza_v170_xfile_impl_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v170_xfile_impl_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        dir.join("models.oz"),
+        dir.join("models.smoke"),
         r#"
 model Money {
   cents: Int
@@ -354,9 +354,9 @@ impl Money {
     )
     .unwrap();
     std::fs::write(
-        dir.join("app.oz"),
+        dir.join("app.smoke"),
         r#"
-import "./models.oz" as m
+import "./models.smoke" as m
 
 impl m.Money {
   fn doubled(self) -> m.Money {
@@ -372,7 +372,7 @@ test "cross-file impl via module alias" {
 "#,
     )
     .unwrap();
-    let res = aether::analyze_file(dir.join("app.oz")).expect("analyze_file");
+    let res = aether::analyze_file(dir.join("app.smoke")).expect("analyze_file");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         !res.has_errors(),

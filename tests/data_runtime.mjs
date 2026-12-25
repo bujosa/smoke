@@ -32,5 +32,5 @@ for (let i = 1; i <= 3; i++) {
   assert.equal(await reintentar(job.clave, job.reserva), true);
 }
 assert.equal(await reservar(10), null);
-assert.deepEqual(JSON.parse(await pg_rows("SELECT estado FROM orkalio_trabajos WHERE clave = $1", ["dos"])), [{ estado: "agotado" }]);
+assert.deepEqual(JSON.parse(await pg_rows("SELECT estado FROM smoke_trabajos WHERE clave = $1", ["dos"])), [{ estado: "agotado" }]);
 console.log("PostgreSQL, Redis, lease expiry, stale acknowledgements, retries and dead letters passed");

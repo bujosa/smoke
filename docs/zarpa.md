@@ -1,18 +1,18 @@
-# Zarpa, the application framework of Onza
+# Zarpa, the application framework of Smoke
 
-Zarpa turns models into the internal tool you would otherwise write by hand: accounts, permissions, an HTTP API, lists, forms and a page frame. You say which models a person works with, and Zarpa writes ordinary Onza source before the compiler checks your program. Every target compiles that source, and you can read it or take it over at any time.
+Zarpa turns models into the internal tool you would otherwise write by hand: accounts, permissions, an HTTP API, lists, forms and a page frame. You say which models a person works with, and Zarpa writes ordinary Smoke source before the compiler checks your program. Every target compiles that source, and you can read it or take it over at any time.
 
 ```sh
-onza new zarpa workshop
+smoke new zarpa workshop
 cd workshop
-onza dev
+smoke dev
 ```
 
 Open `http://localhost:3000`. The first account you create is the administrator, so create it before you give anybody the address.
 
 ## An app in one file
 
-```onza
+```smoke
 enum JobStatus { Open, InProgress, Done }
 
 model Client {
@@ -44,12 +44,12 @@ That program has:
 
 - A first-run page, sign-in, a **Team** page to add and remove people, and an account page to change the password and sign out.
 - For each resource, a list with search, a filter by its first enum field, pages of 25 and live updates; a form to create, edit and delete; and on the page of a client, its latest jobs.
-- The same operations as an HTTP API with OpenAPI at `/_onza/docs`.
-- A test, run by `onza test`, that calls every operation without a valid session and expects `401`.
+- The same operations as an HTTP API with OpenAPI at `/_smoke/docs`.
+- A test, run by `smoke test`, that calls every operation without a valid session and expects `401`.
 
-It runs as a JavaScript server (`onza dev`, `--target server` or `--target postgres`) or as one native binary with the pages inside (`--target c`), on SQLite or PostgreSQL.
+It runs as a JavaScript server (`smoke dev`, `--target server` or `--target postgres`) or as one native binary with the pages inside (`--target c`), on SQLite or PostgreSQL.
 
-[`examples/taller.oz`](../examples/taller.oz) is a complete app in Spanish with a page of its own.
+[`examples/taller.smoke`](../examples/taller.smoke) is a complete app in Spanish with a page of its own.
 
 ## The `app` block
 
@@ -107,13 +107,13 @@ The address comes from the title of the resource. `Órdenes de trabajo` lives at
 
 Send the token as `Authorization: Bearer ...`. Sessions last seven days and live in the database: signing out, removing a person or changing a password ends them at once. The role is read from the database on every request.
 
-Set `ONZA_AUTH_SECRET` to a random value of at least 32 characters when you deploy, so that sessions survive a restart.
+Set `SMOKE_AUTH_SECRET` to a random value of at least 32 characters when you deploy, so that sessions survive a restart.
 
 ## Your own pages and services
 
 Everything Zarpa writes is available to the rest of your program.
 
-```onza
+```smoke
 service Reports {
   @get "/api/reports/pending"
   fn pending() -> Result<Int, String> uses [auth.user, db.read] {
@@ -147,8 +147,8 @@ route "/reports" -> ReportsPage
 ## Eject
 
 ```sh
-onza eject            # print the source Zarpa writes
-onza eject --write    # put it in your file, in place of the app block
+smoke eject            # print the source Zarpa writes
+smoke eject --write    # put it in your file, in place of the app block
 ```
 
 The second form also saves the styles as `zarpa.css` beside the file. It checks the result first and changes nothing when there is an error. From then on it is your code: Zarpa has no runtime and no hidden parts to depend on.
@@ -157,7 +157,7 @@ The second form also saves the styles as `zarpa.css` beside the file. It checks 
 
 - One `app` block and two roles. For rules on single records write a service.
 - A form edits one record. Lists inside a record are other models that point at it.
-- Renaming a model or a field starts an empty table or column, as in any Onza program. See `onza migrate --from`.
+- Renaming a model or a field starts an empty table or column, as in any Smoke program. See `smoke migrate --from`.
 - `--target mongo` works, but MongoDB has no links between records: removing a person leaves their id in the records that named them. `--target mysql` compiles and has not been tried with Zarpa on a real server.
 - The frame and the forms are styled for the web. `--target mobile` compiles the same pages with the plain look of the mobile components.
 - An address that Zarpa uses (`/team`, `/account`, `/sign-in`, `/api`) cannot be the address of a resource. The compiler reports it as `E0054`.

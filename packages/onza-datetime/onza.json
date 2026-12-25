@@ -1,9 +1,0 @@
-{
-  "name": "onza-datetime",
-  "version": "1.0.0",
-  "description": "Pure duration, relative time, cron explanation, and calendar helpers for Onza",
-  "kind": "package",
-  "entry": "src/lib.oz",
-  "license": "MIT",
-  "permissions": []
-}

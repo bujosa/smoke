@@ -1,14 +1,14 @@
 # Native macOS apps
 
-The `appkit` target turns checked Onza views into SwiftUI and AppKit code. Swift 6 compiles that code into a macOS 14+ app. Users can run the resulting app without Onza, Xcode, Node.js, a local server or a web view.
+The `appkit` target turns checked Smoke views into SwiftUI and AppKit code. Swift 6 compiles that code into a macOS 14+ app. Users can run the resulting app without Smoke, Xcode, Node.js, a local server or a web view.
 
 ## Build Clip Shelf
 
-[Clip Shelf](../examples/clip-shelf/app.oz) is written entirely in Onza. It keeps up to ten distinct text clips in memory. On a Mac with Xcode and Rust installed, run these commands from the repository root.
+[Clip Shelf](../examples/clip-shelf/app.smoke) is written entirely in Smoke. It keeps up to ten distinct text clips in memory. On a Mac with Xcode and Rust installed, run these commands from the repository root.
 
 ```sh
-cargo build --release --bin onza
-target/release/onza build examples/clip-shelf/app.oz --target appkit
+cargo build --release --bin smoke
+target/release/smoke build examples/clip-shelf/app.smoke --target appkit
 bash dist/appkit/build.sh test
 bash dist/appkit/build.sh
 open dist/appkit/ClipShelf.app
@@ -16,7 +16,7 @@ open dist/appkit/ClipShelf.app
 
 Choose **Add current** in the menu bar or choose **Add next** and copy text within a minute. Type in the search field to filter clips and turn on **Match case** for a case-sensitive search. Click an entry to copy it. **Quit** clears the list.
 
-Use `"target": "appkit"` in `onza.json` to set the project default. An explicit `--target appkit` also works for a single file. The `auto` target recognizes local Swift bindings. Existing [desktop projects](desktop.md) with CSS and JavaScript can keep using `desktop`. AppKit rejects CSS imports, web themes, remote modules and server capabilities.
+Use `"target": "appkit"` in `smoke.json` to set the project default. An explicit `--target appkit` also works for a single file. The `auto` target recognizes local Swift bindings. Existing [desktop projects](desktop.md) with CSS and JavaScript can keep using `desktop`. AppKit rejects CSS imports, web themes, remote modules and server capabilities.
 
 ## Views and data
 
@@ -24,8 +24,8 @@ Start with a root view that takes no parameters. Add `desktop.menubar` for a men
 
 - Compose `Page`, `Row`, `Column`, `Heading`, `Subheading`, `Text`, `Button`, `Input`, `Textarea`, `Checkbox`, `Select`, `Image`, `CodeBlock`, child views and `Slot`. Use `if` and `for` for conditional and repeated controls. Give repeated rows a unique string `key` when reordering or filtering them.
 - Use `state`, `derived`, `bind`, `on_mount` and actions. Actions run on the main actor. `ui.focus` accepts a `control_id`. Declare field labels for accessibility.
-- Use plain concrete models, pure functions, unconstrained generic helpers, `List`, `Option` and `Result`. Common operations include `map`, `filter`, `concat`, `slice`, `first`, `last`, `unwrap_or` and matching `ok` and `err`. The target supports a subset of Onza. Unsupported expressions or signatures can surface during emission or Swift compilation.
-- Native `class` tokens include `scroll`, `stretch`, `fill`, `card`, `inset`, `primary`, `danger` and `symbol:bookmark`. A `swipe` row can reveal a button label with `reveal`. A drag alone never invokes that button. `Textarea` with `source onza` uses a plain-text editor with line numbers and highlighting for shorter snippets. Unrecognized styling tokens have no effect.
+- Use plain concrete models, pure functions, unconstrained generic helpers, `List`, `Option` and `Result`. Common operations include `map`, `filter`, `concat`, `slice`, `first`, `last`, `unwrap_or` and matching `ok` and `err`. The target supports a subset of Smoke. Unsupported expressions or signatures can surface during emission or Swift compilation.
+- Native `class` tokens include `scroll`, `stretch`, `fill`, `card`, `inset`, `primary`, `danger` and `symbol:bookmark`. A `swipe` row can reveal a button label with `reveal`. A drag alone never invokes that button. `Textarea` with `source smoke` uses a plain-text editor with line numbers and highlighting for shorter snippets. Unrecognized styling tokens have no effect.
 - `Image` resolves a file name in the app bundle. Copy resources into `Contents/Resources` before signing when using a custom build. A custom host can supply an asynchronous `OzUI.image` resolver for local identifiers.
 
 ## Native forms
@@ -58,7 +58,7 @@ view Filters() uses [ui] {
 
 `clipboard.read` enables `clipboard.read_text()` and `clipboard.next_text()`. The latter waits for one new copy for up to 60 seconds and accepts one pending request. Reads skip known confidential, transient and automatically generated types. Unmarked sensitive text can still appear. `clipboard.write` enables `clipboard.write_text(value)`. Both directions limit text to 256 KiB. Handle each result explicitly.
 
-`storage.local` enables `storage.get(key)`, `storage.set(key, value)` and `storage.remove(key)`. Values are strings under the `onza.local.` prefix in the app's UserDefaults. Missing keys return an empty string. Use this for preferences, never for secrets.
+`storage.local` enables `storage.get(key)`, `storage.set(key, value)` and `storage.remove(key)`. Values are strings under the `smoke.local.` prefix in the app's UserDefaults. Missing keys return an empty string. Use this for preferences, never for secrets.
 
 ## Custom macOS integrations
 
@@ -69,7 +69,7 @@ extern fn greet(name: String) -> String from "./HostAPI.swift" uses [client.loca
 
 view Welcome() uses [ui, client.local] {
   state greeting: String = ""
-  on_mount { greeting = greet("Onza") }
+  on_mount { greeting = greet("Smoke") }
   render { Text(greeting) }
 }
 ```
@@ -82,11 +82,11 @@ Implement the function in `HostAPI.swift`. Swift checks the generated call again
 }
 ```
 
-Onza checks declared capabilities. Swift code runs with the process's privileges. Review all local bindings before building and running an app. The generated build script uses an ad hoc signature for local testing. Distribution requires separate signing and packaging.
+Smoke checks declared capabilities. Swift code runs with the process's privileges. Review all local bindings before building and running an app. The generated build script uses an ad hoc signature for local testing. Distribution requires separate signing and packaging.
 
 ## Native tests
 
-For an AppKit project, `onza test` runs pure Onza tests with Swift, and `onza verify` runs them before emitting the app sources. For a single file use `onza test app.oz --target appkit`. The CLI supports `--filter` and `--json`. It excludes views and external bindings from the test executable, so tests can exercise domain logic without opening a window or using a live pasteboard.
+For an AppKit project, `smoke test` runs pure Smoke tests with Swift, and `smoke verify` runs them before emitting the app sources. For a single file use `smoke test app.smoke --target appkit`. The CLI supports `--filter` and `--json`. It excludes views and external bindings from the test executable, so tests can exercise domain logic without opening a window or using a live pasteboard.
 
 Run `bash dist/appkit/build.sh test` to compile the generated views and bindings alongside the tests. Run the normal build script to compile and sign the app itself. A custom host should supply its own equivalent build and integration tests.
 
@@ -95,8 +95,8 @@ Run `bash dist/appkit/build.sh test` to compile the generated views and bindings
 Use a specific target to require native execution. Unsupported code stops with an error. The direct `bin` target emits machine code for supported scalar programs without invoking a compiler. The `c` target uses a POSIX C toolchain. The `native` target uses the Rust compiler at build time and also works on Windows.
 
 ```sh
-target/release/onza run examples/genericos.oz --target c
-target/release/onza run examples/genericos.oz --target native
+target/release/smoke run examples/genericos.smoke --target c
+target/release/smoke run examples/genericos.smoke --target native
 ```
 
-Both commands print `Luna` and `42` on separate lines. The compiler specializes supported generic calls for concrete scalar types, including nested helpers over lists. The direct machine-code target still has a smaller feature set. Without an explicit target, `onza run` may still use a JavaScript runtime for other programs.
+Both commands print `Luna` and `42` on separate lines. The compiler specializes supported generic calls for concrete scalar types, including nested helpers over lists. The direct machine-code target still has a smaller feature set. Without an explicit target, `smoke run` may still use a JavaScript runtime for other programs.

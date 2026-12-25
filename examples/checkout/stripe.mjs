@@ -28,11 +28,11 @@ function matches(session, ref) {
 
 export async function crear_checkout(clave) {
   const ref = reference(clave);
-  const origin = process.env.ORKALIO_CHECKOUT_ORIGIN;
+  const origin = process.env.SMOKE_CHECKOUT_ORIGIN;
   let url;
   try { url = new URL(origin); } catch {}
   if (!url || url.protocol !== "https:" || url.origin !== origin) {
-    throw Error("Configura ORKALIO_CHECKOUT_ORIGIN con el origen HTTPS de tu web de prueba.");
+    throw Error("Configura SMOKE_CHECKOUT_ORIGIN con el origen HTTPS de tu web de prueba.");
   }
   const form = new URLSearchParams({
     mode:"payment", client_reference_id:ref, success_url:origin+"/gracias", cancel_url:origin+"/cancelado",
@@ -40,7 +40,7 @@ export async function crear_checkout(clave) {
     "line_items[0][price_data][unit_amount]":String(cents),
     "line_items[0][price_data][product_data][name]":"Entrada de prueba"
   });
-  const session = await call("",form,"orkalio-checkout-"+ref);
+  const session = await call("",form,"smoke-checkout-"+ref);
   if (!matches(session,ref) || !sessionId.test(session.id) || session.status !== "open" ||
       typeof session.url !== "string" || !session.url.startsWith("https://checkout.stripe.com/")) throw failure();
   return {referencia:session.id, enlace:session.url};

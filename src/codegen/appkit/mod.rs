@@ -96,18 +96,18 @@ pub(super) fn build(
     let mut flags = Vec::new();
     let mut plist = String::new();
     if declares("desktop.menubar") {
-        flags.push("-D ONZA_MENUBAR");
+        flags.push("-D SMOKE_MENUBAR");
         plist.push_str("<key>LSUIElement</key><true/>");
     }
     if declares("clipboard.read") {
-        flags.push("-D ONZA_CLIPBOARD_READ");
+        flags.push("-D SMOKE_CLIPBOARD_READ");
         plist.push_str("<key>NSPasteboardUsageDescription</key><string>This app can read clipboard text when requested.</string>");
     }
     if declares("clipboard.write") {
-        flags.push("-D ONZA_CLIPBOARD_WRITE");
+        flags.push("-D SMOKE_CLIPBOARD_WRITE");
     }
     if declares("storage.local") {
-        flags.push("-D ONZA_STORAGE");
+        flags.push("-D SMOKE_STORAGE");
     }
     let name: String = root
         .name
@@ -206,7 +206,7 @@ impl Emitter<'_> {
 }
 
 fn test_entry(tests: &str) -> String {
-    format!("#if ONZA_TEST\n{}\n@MainActor func ozRunTests() async {{\nlet suite = OzTestSuite()\n{tests}suite.finish()\n}}\n#endif\n", include_str!("Tests.swift"))
+    format!("#if SMOKE_TEST\n{}\n@MainActor func ozRunTests() async {{\nlet suite = OzTestSuite()\n{tests}suite.finish()\n}}\n#endif\n", include_str!("Tests.swift"))
 }
 
 /// The command-line harness omits the host and all externs. Testing the

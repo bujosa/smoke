@@ -150,7 +150,7 @@ route "/items/new" -> Form
   window.dispatchEvent(new window.PopStateEvent("popstate"));
   assert.equal(window.document.querySelector("h1").textContent, "item-café");
 
-  const native = await import("data:text/javascript;base64," + Buffer.from(read("mobile/onza-runtime.js")).toString("base64"));
+  const native = await import("data:text/javascript;base64," + Buffer.from(read("mobile/smoke-runtime.js")).toString("base64"));
   const routes = native.__ae_routeTable([{path: "/items/:id"}, {path: "/items/new"}]);
   assert.equal(native.__ae_matchRoute(routes, "/items/new/?source=x#tab").route.path, "/items/new");
   assert.equal(native.__ae_matchRoute(routes, "/items/azul%2Fmar").params.id, "azul/mar");
@@ -219,7 +219,7 @@ service Calls {
     const other = await bob();
     assert.equal(other.status, 200);
     assert.notEqual(await other.json(), id);
-    assert.equal((await alice()).headers.get("x-onza-cache"), "HIT");
+    assert.equal((await alice()).headers.get("x-smoke-cache"), "HIT");
   }
 });
 
@@ -327,7 +327,7 @@ test("simple syncs a typed checkbox with SQLite, RPC, REST and live changes", as
 function example(t, name) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-example-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  execFileSync(compiler, ["verify", path.resolve("examples", name + ".oz"), "--strict", "--minify"], { cwd });
+  execFileSync(compiler, ["verify", path.resolve("examples", name + ".smoke"), "--strict", "--minify"], { cwd });
   return cwd;
 }
 
@@ -392,7 +392,7 @@ test("guest sessions can book and simulate payment without exposing the admin pa
 test("admin access is opt-in and the dashboard shows confirmed slots only once", async t => {
   const cwd = example(t, "reservas");
   const key = require("node:crypto").randomUUID();
-  const server = await start(cwd, { ORKALIO_DEMO_ADMIN: key });
+  const server = await start(cwd, { SMOKE_DEMO_ADMIN: key });
   try {
     const rpc = async (method, args) => {
       const res = await fetch(server.base + "/_aether/rpc/Agenda/" + method, {

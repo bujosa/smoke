@@ -415,8 +415,8 @@ const marks = ["data-ae-ssr", "data-ae-ssr-view", "data-ae-ssr-route"];
     tags.forEach((tag, i) => assert.equal(root.find(tag), kept[i], tag + " is the served one"));
     assert.deepEqual(kinds(), [], "no placeholder is left");
     assert.equal(root.all().some((el) => el.className.includes("ae-ssr-hole")), false);
-    const engines = root.all().map((el) => el.localName).filter((tag) => tag.startsWith("onza-"));
-    assert.deepEqual(engines, ["onza-canvas", "onza-solid", "onza-landscape"]);
+    const engines = root.all().map((el) => el.localName).filter((tag) => tag.startsWith("smoke-"));
+    assert.deepEqual(engines, ["smoke-canvas", "smoke-solid", "smoke-landscape"]);
     assert.ok(root.textContent.includes("Hidden until opened"), "the open modal is drawn by the browser");
   } else {
     assert.fail("unknown mode " + mode);
@@ -454,7 +454,7 @@ for (const [name, path, init] of cases) {
     name,
     status: res.status,
     type: res.headers.get("content-type") || "",
-    render: res.headers.get("x-onza-render") || "",
+    render: res.headers.get("x-smoke-render") || "",
     body: await res.text(),
     node: node.page(doc, path.split("?")[0]) || "",
   });
@@ -803,7 +803,7 @@ fn assert_kit_page(html: &str) {
     );
     assert_eq!(root.matches("data-ae-hole=").count(), 4);
     assert_lacks(root, "<canvas");
-    assert_lacks(root, "<onza-");
+    assert_lacks(root, "<smoke-");
     assert_lacks(root, "<svg");
     assert_lacks(root, "Hidden until opened");
 
@@ -1311,7 +1311,7 @@ fn node_server_renders_every_route_into_the_document() {
         home.header("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert_eq!(home.header("x-onza-render"), Some("server"));
+    assert_eq!(home.header("x-smoke-render"), Some("server"));
     assert_eq!(
         home.header("content-length"),
         Some(home.body.len().to_string().as_str())
@@ -1331,7 +1331,7 @@ fn node_server_renders_every_route_into_the_document() {
     // A clean URL is a page even when the client does not ask for HTML.
     let about = server.request("GET", "/about", &[]);
     assert_eq!(about.status, 200);
-    assert_eq!(about.header("x-onza-render"), Some("server"));
+    assert_eq!(about.header("x-smoke-render"), Some("server"));
     assert_ne!(about.header("etag"), Some(etag.as_str()));
     let about = about.text();
     assert_has(
@@ -1373,7 +1373,7 @@ fn node_server_renders_every_route_into_the_document() {
 
     let head = server.request("HEAD", "/", &[("Accept", "text/html")]);
     assert_eq!(head.status, 200);
-    assert_eq!(head.header("x-onza-render"), Some("server"));
+    assert_eq!(head.header("x-smoke-render"), Some("server"));
     assert_eq!(
         head.header("content-length"),
         Some(home.body.len().to_string().as_str())
@@ -1387,7 +1387,7 @@ fn node_server_renders_every_route_into_the_document() {
         api.header("content-type"),
         Some("application/json; charset=utf-8")
     );
-    assert_eq!(api.header("x-onza-render"), None);
+    assert_eq!(api.header("x-smoke-render"), None);
     assert_eq!(api.text(), "\"Hello, Z\"");
 }
 
@@ -1403,7 +1403,7 @@ fn node_server_serves_source_maps_as_json() {
         map.header("content-type"),
         Some("application/json; charset=utf-8")
     );
-    assert_eq!(map.header("x-onza-render"), None);
+    assert_eq!(map.header("x-smoke-render"), None);
     assert_eq!(map.text(), read(&out.join("web/app.js.map")));
     let json = Json::parse(&map.text());
     assert_eq!(json.get("version").number(), 3.0);
@@ -1450,7 +1450,7 @@ fn node_server_falls_back_to_the_shell() {
         for path in ["/", "/about", "/items/7"] {
             let reply = server.page(path);
             assert_eq!(reply.status, 200, "{why}: {path}");
-            assert_eq!(reply.header("x-onza-render"), None, "{why}: {path}");
+            assert_eq!(reply.header("x-smoke-render"), None, "{why}: {path}");
             assert_eq!(reply.text(), shell, "{why}: {path}");
         }
         assert_eq!(server.page("/api/hello?name=Z").text(), "\"Hello, Z\"");
@@ -1488,7 +1488,7 @@ fn node_server_falls_back_to_the_shell() {
     // Put back, the same build renders again.
     fs::write(&renderer, working).expect("restore the renderer");
     let server = Server::start(&project, &out, &[]);
-    assert_eq!(server.page("/").header("x-onza-render"), Some("server"));
+    assert_eq!(server.page("/").header("x-smoke-render"), Some("server"));
 }
 
 #[test]
@@ -2136,7 +2136,7 @@ fn minified_builds_keep_exact_maps() {
     // The minified build renders and takes over like the plain one.
     let server = Server::start(&project, &out, &[]);
     let home = server.page("/");
-    assert_eq!(home.header("x-onza-render"), Some("server"));
+    assert_eq!(home.header("x-smoke-render"), Some("server"));
     assert_home_page(&home.text(), "/");
     assert_eq!(
         server
@@ -2263,7 +2263,7 @@ route "/" -> Feed
     let project = Project { dir: dir.clone() };
     let server = Server::start(&project, &out, &[]);
     let res = server.page("/");
-    assert_eq!(res.header("x-onza-render"), Some("server"));
+    assert_eq!(res.header("x-smoke-render"), Some("server"));
     let html = res.text();
     assert_has(&html, "Prefetched Headline");
     assert_has(&html, "Zero-Flicker SSR");

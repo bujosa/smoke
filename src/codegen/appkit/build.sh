@@ -20,7 +20,7 @@ PLIST
 sources=(Program.swift Runtime.swift Controls.swift Source.swift Host.swift __MODULES__)
 options=(-swift-version 6 -target "$(uname -m)-apple-macosx14.0" -parse-as-library __FLAGS__)
 if [[ ${1:-} == test ]]; then
-    swiftc "${options[@]}" -D ONZA_TEST "${sources[@]}" -o tests
+    swiftc "${options[@]}" -D SMOKE_TEST "${sources[@]}" -o tests
     ./tests
     exit
 fi

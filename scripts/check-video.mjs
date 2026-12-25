@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
-const bin = resolve(process.env.ORKALIO_BIN || join(root, "target/release/orkalio"));
-const dir = mkdtempSync(join(tmpdir(), "orkalio-film-"));
-const entry = join(dir, "app.oki");
+const bin = resolve(process.env.SMOKE_BIN || join(root, "target/release/smoke"));
+const dir = mkdtempSync(join(tmpdir(), "smoke-film-"));
+const entry = join(dir, "app.smoke");
 const source = (x, clock = "") => `view Film() {
   state base: Int = 8
   derived x = base + 2
@@ -197,7 +197,7 @@ try {
   assert.equal(again.status, 1);
   assert.match(JSON.parse(again.stdout).error, /already exists/);
   assert.ok(kept.equals(readFileSync(join(dir, "long-track.mp4"))));
-  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith(".orkalio-video-")), []);
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith(".smoke-video-")), []);
   console.log(
     "MP4 metadata, frame expressions, seeking, pause, field samples, seeded effects, exclusive output and optional audio OK",
   );

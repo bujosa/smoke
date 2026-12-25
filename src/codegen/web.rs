@@ -206,10 +206,8 @@ pub(super) fn emit_html(program: &Program) -> String {
     let heading_esc = html_escape(seo.heading.as_deref().unwrap_or(&title));
     let generator = format!("{} v{}", format.title(), env!("CARGO_PKG_VERSION"));
     let symbol = match format {
-        crate::brand::Brand::Onza | crate::brand::Brand::Orkalio | crate::brand::Brand::Toco => {
-            Some(include_str!("../../brand/onza-symbol-dark.svg"))
-        }
-        _ => None,
+        crate::brand::Brand::Aether | crate::brand::Brand::OrcaPreview => None,
+        _ => Some(include_str!("../../brand/smoke-app.svg")),
     };
     let encoded_icon;
     let favicon_svg = if let Some(svg) = symbol {
@@ -3237,7 +3235,7 @@ function __ae_applyProps(el, prevProps, nextProps) {
   const keys = new Set([...Object.keys(prevProps || {}), ...Object.keys(nextProps || {})]);
   for (const k of keys) {
     const v = nextProps[k];
-    if (k === "__film" && el.localName === "onza-canvas") {
+    if (k === "__film" && el.localName === "smoke-canvas") {
       el.scene = v;
       continue;
     }
@@ -3755,7 +3753,7 @@ const WEB_CODEBLOCK_HL_JS: &str = r##"
 function __ae_hlCode(code, lang) {
   const src = String(code ?? "");
   const l = String(lang || "ae").toLowerCase();
-  if (!["ae", "aether", "toco", "oki", "orkalio", "oz", "onza"].includes(l)) return [src];
+  if (!["ae", "aether", "toco", "oki", "orkalio", "oz", "onza", "smoke"].includes(l)) return [src];
   const re = new RegExp(
     "(\\/\\/[^\\n]*)|(r#\"(?:[^\"]|\"(?!#))*\"#|r\"[^\"]*\"|\"(?:\\\\.|[^\"\\\\])*\")|(@[a-z_]+)|\\b(model|api|crud|page|service|view|enum|route|test|import|as|from|extern|fn|let|mut|state|derived|render|on_mount|on_live|uses|requires|ensures|where|if|else|match|for|in|while|break|continue|return|assert|bind|true|false|ok|err|some|None|Ok|Err|Some)\\b|\\b(String|Int|Float|Bool|Void|List|Map|Option|Result|Action|Page|Column|Row|Grid|Split|Card|Motion|Scene|Shape|Solid|Landscape|Canvas|Circle|Rect|Line|Particles|Shader|Divider|Slot|Heading|Subheading|Text|Badge|Stat|ProgressBar|Banner|EmptyState|Image|Price|SpecRow|Link|Spinner|Avatar|Table|CodeBlock|Splash|Modal|Input|Textarea|Select|Button|Checkbox|Tabs)\\b|\\b(\\d+(?:\\.\\d+)?)\\b",
     "g"

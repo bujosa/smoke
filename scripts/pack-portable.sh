@@ -3,43 +3,43 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target="$PWD/target"
-base="$target/orkalio-macos-arm64.zip"
+base="$target/smoke-macos-arm64.zip"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-kit="$stage/Orkalio"
+kit="$stage/Smoke"
 mkdir -p "$kit/bin"
 unzip -q "$base" -x '*/bin/*' -d "$stage"
-cp -R "$stage/orkalio-macos-arm64/." "$kit/"
-install -m 755 "$target/orkalio-macos-universal" "$kit/bin/orkalio-macos"
-install -m 755 "$target/windows/x86_64-pc-windows-gnu/release/orkalio.exe" "$kit/bin/orkalio.exe"
+cp -R "$stage/smoke-macos-arm64/." "$kit/"
+install -m 755 "$target/smoke-macos-universal" "$kit/bin/smoke-macos"
+install -m 755 "$target/windows/x86_64-pc-windows-gnu/release/smoke.exe" "$kit/bin/smoke.exe"
 for arch in aarch64 x86_64; do
-  install -m 755 "$target/$arch-unknown-linux-musl/release/orkalio" "$kit/bin/orkalio-linux-$arch"
+  install -m 755 "$target/$arch-unknown-linux-musl/release/smoke" "$kit/bin/smoke-linux-$arch"
 done
-cat > "$kit/bin/orkalio" <<'LAUNCHER'
+cat > "$kit/bin/smoke" <<'LAUNCHER'
 #!/bin/sh
 set -eu
 base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64|Darwin/x86_64) exec "$base/orkalio-macos" "$@" ;;
-  Linux/aarch64|Linux/arm64) exec "$base/orkalio-linux-aarch64" "$@" ;;
-  Linux/x86_64|Linux/amd64) exec "$base/orkalio-linux-x86_64" "$@" ;;
-  *) echo "Orkalio requires macOS or Linux on ARM64 or x86-64." >&2; exit 1 ;;
+  Darwin/arm64|Darwin/x86_64) exec "$base/smoke-macos" "$@" ;;
+  Linux/aarch64|Linux/arm64) exec "$base/smoke-linux-aarch64" "$@" ;;
+  Linux/x86_64|Linux/amd64) exec "$base/smoke-linux-x86_64" "$@" ;;
+  *) echo "Smoke requires macOS or Linux on ARM64 or x86-64." >&2; exit 1 ;;
 esac
 LAUNCHER
-chmod 755 "$kit/bin/orkalio"
+chmod 755 "$kit/bin/smoke"
 python3 scripts/pack-source.py
-cp "$target/orkalio-fuentes.zip" docs/ESTADO.md "$kit/"
+cp "$target/smoke-fuentes.zip" docs/ESTADO.md "$kit/"
 cp -R "$target/Marea.app" "$target/Orbita.app" "$kit/"
 (
   cd "$kit"
   codesign --verify --strict Marea.app
   codesign --verify --strict Orbita.app
-  codesign --verify --strict bin/orkalio-macos
-  ./bin/orkalio run examples/hola.oz --strict | grep -Fx 'Hello, world!'
-  ./bin/orkalio verify examples/genericos.oz --strict --out "$stage/demo"
+  codesign --verify --strict bin/smoke-macos
+  ./bin/smoke run examples/hola.smoke --strict | grep -Fx 'Hello, world!'
+  ./bin/smoke verify examples/genericos.smoke --strict --out "$stage/demo"
   node scripts/check-mcp.mjs
-  shasum -a 256 bin/* orkalio-fuentes.zip *.vsix Marea.app/Contents/MacOS/Marea Orbita.app/Contents/MacOS/Orbita > SHA256SUMS
+  shasum -a 256 bin/* smoke-fuentes.zip *.vsix Marea.app/Contents/MacOS/Marea Orbita.app/Contents/MacOS/Orbita > SHA256SUMS
 )
-(cd "$stage" && zip -qr Orkalio.zip Orkalio)
-install -m 644 "$stage/Orkalio.zip" "$target/Orkalio.zip"
-unzip -tq "$target/Orkalio.zip"
+(cd "$stage" && zip -qr Smoke.zip Smoke)
+install -m 644 "$stage/Smoke.zip" "$target/Smoke.zip"
+unzip -tq "$target/Smoke.zip"

@@ -65,11 +65,11 @@ extension String {
     }
   }
   static func hasControl(_ id: String) -> Bool { mounted[id] != nil }
-  static let commandEvent = Notification.Name("Onza.Command")
+  static let commandEvent = Notification.Name("Smoke.Command")
   static func activate(_ id: String) {
     NotificationCenter.default.post(name: commandEvent, object: id)
   }
-  static let focusEvent = Notification.Name("Onza.Focus")
+  static let focusEvent = Notification.Name("Smoke.Focus")
   static func focus(_ id: String) {
     DispatchQueue.main.async {
       NotificationCenter.default.post(name: focusEvent, object: id)
@@ -77,7 +77,7 @@ extension String {
   }
 }
 
-#if ONZA_STORAGE
+#if SMOKE_STORAGE
   enum OzStorage {
     private static func key(_ name: String) -> String { "onza.local." + name }
     static func get(_ name: String) -> String {
@@ -93,7 +93,7 @@ extension String {
 @MainActor enum OzClipboard {
   static var board = NSPasteboard.general
   private static let limit = 256 * 1024
-  #if ONZA_CLIPBOARD_READ
+  #if SMOKE_CLIPBOARD_READ
     private static var waiting = false
     private static var ignored: Int?
     private static let excluded: Set<String> = [
@@ -132,12 +132,12 @@ extension String {
     }
   #endif
 
-  #if ONZA_CLIPBOARD_WRITE
+  #if SMOKE_CLIPBOARD_WRITE
     static func write_text(_ value: String) -> OzResult<Bool, String> {
       guard value.utf8.count <= limit else { return .err("Expected up to 256 KiB of text.") }
       board.clearContents()
       let copied = board.setString(value, forType: .string)
-      #if ONZA_CLIPBOARD_READ
+      #if SMOKE_CLIPBOARD_READ
         ignored = board.changeCount
       #endif
       return copied ? .ok(true) : .err("Could not copy text.")

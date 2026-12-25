@@ -20,7 +20,7 @@ route "/" -> Form
 
 #[test]
 fn controls_say_what_they_hold_on_web_and_mobile() {
-    let result = analyze("app.oz", FORM);
+    let result = analyze("app.smoke", FORM);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
     let web = emit_web(&result.program).js;
     assert!(web.contains(r#""aria-current": (__ae_eq(state.plan, "a")) ? "page" : null"#));
@@ -48,14 +48,14 @@ fn wrong_values_are_reported() {
     ] {
         let source = FORM.replace(right, wrong);
         assert_ne!(source, FORM, "{right}");
-        assert!(analyze("app.oz", source).has_errors(), "{wrong}");
+        assert!(analyze("app.smoke", source).has_errors(), "{wrong}");
     }
 }
 
 #[test]
 fn the_language_of_a_layout_reaches_the_document() {
     let source = "view Frame() { render { Page(title: \"Panel\", lang: \"es\") { Slot() } } }\nview Home() { render { Frame() { Text(\"Hola\") } } }\nroute \"/\" -> Home\n";
-    let result = analyze("app.oz", source);
+    let result = analyze("app.smoke", source);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
     let html = emit_web(&result.program).html;
     assert!(html.contains("<html lang=\"es\""), "{}", &html[..200]);
@@ -64,7 +64,7 @@ fn the_language_of_a_layout_reaches_the_document() {
 #[test]
 fn functions_that_use_the_screen_work_on_mobile() {
     let source = "fn go(place: String) uses [ui] { ui.navigate(place) }\nview Home() uses [ui] { render { Page(title: \"x\") { Button(label: \"a\", on_click: () => go(\"/\")) } } }\nroute \"/\" -> Home\n";
-    let result = analyze("app.oz", source);
+    let result = analyze("app.smoke", source);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
     let app = emit_mobile(&result.program);
     let (lent, used) = (app.find("let ui: any = null;"), app.find("function go("));
@@ -72,7 +72,7 @@ fn functions_that_use_the_screen_work_on_mobile() {
     assert!(app.contains("  __ae_lendUi(ui);\n"));
 
     let plain = analyze(
-        "app.oz",
+        "app.smoke",
         "view Home() uses [ui] { render { Text(\"a\") } }\nroute \"/\" -> Home\n",
     );
     assert!(!emit_mobile(&plain.program).contains("__ae_lendUi"));

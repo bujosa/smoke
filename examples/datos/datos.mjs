@@ -6,9 +6,9 @@ import { createClient } from "redis";
 // and driver exceptions out of user-facing Result values.
 let pool;
 async function query(text, values) {
-  const connectionString = process.env.ORKALIO_POSTGRES_URL;
+  const connectionString = process.env.SMOKE_POSTGRES_URL;
   if (!connectionString && !process.env.PGHOST?.startsWith("/")) {
-    throw new Error("Configura ORKALIO_POSTGRES_URL o PGHOST para un socket local");
+    throw new Error("Configura SMOKE_POSTGRES_URL o PGHOST para un socket local");
   }
   try {
     if (!pool) {
@@ -30,9 +30,9 @@ export async function pg_rows(sql, params) {
 // Short-lived connections let scripts exit immediately. The client never
 // retries an ambiguous write automatically.
 async function cache(operation) {
-  const url = process.env.ORKALIO_REDIS_URL;
-  const path = process.env.ORKALIO_REDIS_SOCKET;
-  if (!url && !path) throw new Error("Configura ORKALIO_REDIS_URL u ORKALIO_REDIS_SOCKET");
+  const url = process.env.SMOKE_REDIS_URL;
+  const path = process.env.SMOKE_REDIS_SOCKET;
+  if (!url && !path) throw new Error("Configura SMOKE_REDIS_URL u SMOKE_REDIS_SOCKET");
   let client;
   try {
     const socket = { reconnectStrategy: false, connectTimeout: 3000 };
@@ -56,7 +56,7 @@ export const cache_get = key => cache(c => c.get(key));
 export const cache_remove = key => cache(async c => (await c.del(key)) > 0);
 
 export async function enviar(key, payload) {
-  const result = await query(`INSERT INTO orkalio_trabajos (clave, carga) VALUES ($1, $2)
+  const result = await query(`INSERT INTO smoke_trabajos (clave, carga) VALUES ($1, $2)
     ON CONFLICT (clave) DO NOTHING`, [key, payload]);
   return result.rowCount === 1;
 }
@@ -66,14 +66,14 @@ export async function enviar(key, payload) {
 export async function reservar(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400) throw new Error("Plazo inválido");
   const result = await query(`WITH expired AS (
-    UPDATE orkalio_trabajos SET estado = 'agotado', reserva = NULL
+    UPDATE smoke_trabajos SET estado = 'agotado', reserva = NULL
     WHERE estado = 'reservado' AND disponible <= now() AND intento >= 3
   ), next_job AS (
-    SELECT clave FROM orkalio_trabajos
+    SELECT clave FROM smoke_trabajos
     WHERE estado IN ('pendiente', 'reservado') AND disponible <= now() AND intento < 3
     ORDER BY creado, clave FOR UPDATE SKIP LOCKED LIMIT 1
   )
-  UPDATE orkalio_trabajos j SET estado = 'reservado', intento = intento + 1,
+  UPDATE smoke_trabajos j SET estado = 'reservado', intento = intento + 1,
     disponible = now() + $1::int * interval '1 second', reserva = $2
   FROM next_job WHERE j.clave = next_job.clave
   RETURNING j.clave, j.carga, j.intento, j.reserva`, [seconds, randomUUID()]);
@@ -81,7 +81,7 @@ export async function reservar(seconds) {
 }
 
 async function finish(key, lease, success) {
-  const result = await query(`UPDATE orkalio_trabajos SET
+  const result = await query(`UPDATE smoke_trabajos SET
     estado = CASE WHEN $3 THEN 'hecho' WHEN intento >= 3 THEN 'agotado' ELSE 'pendiente' END,
     disponible = now(), reserva = NULL
     WHERE clave = $1 AND reserva = $2 AND estado = 'reservado' AND disponible > now()`,

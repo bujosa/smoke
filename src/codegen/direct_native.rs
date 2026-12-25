@@ -1,6 +1,6 @@
 //! Zero-toolchain direct native machine-code compiler (`--target bin`).
 //!
-//! Compiles Orkalio `.oki` AST directly into standalone native executable binaries
+//! Compiles Smoke `.smoke` AST directly into standalone native executable binaries
 //! with **ZERO external toolchain** (no `clang`, no `gcc`, no `rustc`, no `ld`, no `codesign`):
 //! - macOS Apple Silicon (`aarch64-apple-darwin`): ARM64 Mach-O with pure-Rust SHA-256 ad-hoc
 //!   `LC_CODE_SIGNATURE` (`CS_ADHOC | CS_LINKER_SIGNED`).
@@ -332,7 +332,7 @@ fn emit_macho_arm64(code: &[u8]) -> Vec<u8> {
 
     let text_seg_size = (CODE_OFF + code.len()).div_ceil(PAGE) * PAGE;
     let linkedit_vmaddr = TEXT_VMADDR + text_seg_size as u64;
-    let ident = b"onza-bin\0";
+    let ident = b"smoke-bin\0";
     let n_code_slots = text_seg_size / CS_PAGE;
     let cd_hdr_size: u32 = 88;
     let ident_off = cd_hdr_size;
@@ -1918,7 +1918,7 @@ mod arm64 {
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
-                            // Orkalio semantics: Int / Int produces Float (matches typeck.rs & JS)
+                            // Smoke semantics: Int / Int produces Float (matches typeck.rs & JS)
                             self.asm.emit(0x9E62_0000 | (lreg << 5)); // scvtf d0, lreg
                             self.asm.emit(0x9E62_0001 | (rreg << 5)); // scvtf d1, rreg
                             self.asm.emit(0x1E61_1800); // fdiv d0, d0, d1
@@ -2996,7 +2996,7 @@ mod x86_64 {
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
-                            // Orkalio semantics: Int / Int produces Float (matches typeck.rs & JS)
+                            // Smoke semantics: Int / Int produces Float (matches typeck.rs & JS)
                             self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
                             self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC9]); // cvtsi2sd xmm1, rcx
                             self.asm.emit(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1

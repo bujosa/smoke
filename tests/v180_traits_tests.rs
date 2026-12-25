@@ -1,12 +1,12 @@
 use std::process::Command;
 
-fn onza_bin() -> &'static str {
+fn smoke_bin() -> &'static str {
     env!("CARGO_BIN_EXE_aether")
 }
 
 #[test]
 fn traits_default_methods_overrides_and_generic_bounds_run_in_js_and_c11() {
-    let dir = std::env::temp_dir().join(format!("onza_v180_traits_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v180_traits_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -104,29 +104,29 @@ test "traits, default methods, overrides, enums, and multi-bounds" {
 }
 "#;
 
-    let app = dir.join("app.oz");
+    let app = dir.join("app.smoke");
     std::fs::write(&app, src).unwrap();
 
     // 1. Check
-    let check = Command::new(onza_bin())
+    let check = Command::new(smoke_bin())
         .args(["check", app.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(
         check.status.success(),
-        "onza check failed:\n{}\n{}",
+        "smoke check failed:\n{}\n{}",
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
 
     // 2. Test runner (JS)
-    let test = Command::new(onza_bin())
+    let test = Command::new(smoke_bin())
         .args(["test", app.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(
         test.status.success(),
-        "onza test failed:\n{}\n{}",
+        "smoke test failed:\n{}\n{}",
         String::from_utf8_lossy(&test.stdout),
         String::from_utf8_lossy(&test.stderr)
     );
@@ -134,7 +134,7 @@ test "traits, default methods, overrides, enums, and multi-bounds" {
     // 3. C11 native compilation + execution (zero warnings!)
     #[cfg(unix)]
     {
-        let analyzed = aether::analyze("app.oz", src);
+        let analyzed = aether::analyze("app.smoke", src);
         assert!(
             !analyzed.has_errors(),
             "analyze errors: {:?}",
@@ -186,7 +186,7 @@ trait Named {
 model Item { id: Int }
 impl Named for Item {}
 "#;
-    let out = aether::analyze("test.oz", missing_method);
+    let out = aether::analyze("test.smoke", missing_method);
     assert!(
         out.diagnostics.iter().any(|d| d.code == "E0153"),
         "Expected E0153 for missing required trait method, got: {:?}",
@@ -199,7 +199,7 @@ impl MissingTrait for Item {
   fn foo(self) -> String { "x" }
 }
 "#;
-    let out2 = aether::analyze("test.oz", unknown_trait);
+    let out2 = aether::analyze("test.smoke", unknown_trait);
     assert!(
         out2.diagnostics.iter().any(|d| d.code == "E0152"),
         "Expected E0152 for unknown trait, got: {:?}",
@@ -215,7 +215,7 @@ impl Named for Item {
   fn name(self) -> Int { self.id }
 }
 "#;
-    let out3 = aether::analyze("test.oz", bad_sig);
+    let out3 = aether::analyze("test.smoke", bad_sig);
     assert!(
         out3.diagnostics.iter().any(|d| d.code == "E0154"),
         "Expected E0154 for mismatched trait return type, got: {:?}",
@@ -233,7 +233,7 @@ fn main() {
   print(greet(d))
 }
 "#;
-    let out4 = aether::analyze("test.oz", unsatisfied_bound);
+    let out4 = aether::analyze("test.smoke", unsatisfied_bound);
     assert!(
         out4.diagnostics.iter().any(|d| d.code == "E0155"),
         "Expected E0155 for unsatisfied trait bound, got: {:?}",
@@ -243,12 +243,12 @@ fn main() {
 
 #[test]
 fn traits_work_across_imported_modules() {
-    let dir = std::env::temp_dir().join(format!("onza_v180_traits_mod_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_v180_traits_mod_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
     std::fs::write(
-        dir.join("contracts.oz"),
+        dir.join("contracts.smoke"),
         r#"
 trait Describable {
   fn title(self) -> String
@@ -260,7 +260,7 @@ trait Describable {
     )
     .unwrap();
 
-    let main_oz = dir.join("main.oz");
+    let main_oz = dir.join("main.smoke");
     std::fs::write(
         &main_oz,
         r#"
@@ -279,14 +279,14 @@ fn show<T: c.Describable>(x: T) -> String {
 }
 
 test "cross-file trait impl and bound" {
-  let b = Book(name: "Onza")
-  assert(show(b) == "Card: Onza")
+  let b = Book(name: "Smoke")
+  assert(show(b) == "Card: Smoke")
 }
 "#,
     )
     .unwrap();
 
-    let test = Command::new(onza_bin())
+    let test = Command::new(smoke_bin())
         .args(["test", main_oz.to_str().unwrap()])
         .output()
         .unwrap();

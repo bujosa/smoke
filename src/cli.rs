@@ -59,7 +59,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
             &["--port 3000"], "dev --port 4000"),
         command("check", Project, "Find errors without running the app", "Busca errores sin ejecutar la app", &["--json"], "check"),
         command("test", Project, "Run the tests in your code", "Ejecuta las pruebas del proyecto", &["--filter pattern", "--watch", "--target appkit", "--json"], "test --filter auth"),
-        command("repl", Nothing, "Start an interactive Onza REPL", "Inicia un REPL interactivo de Onza", &[], "repl"),
+        command("repl", Nothing, "Start an interactive Smoke REPL", "Inicia un REPL interactivo de Smoke", &[], "repl"),
         command("build", Project, "Compile your app into dist/", "Compila la app en dist/",
             &["--target all|auto|web|server|mobile|edge|console|native|c|zig|wasm|bin|desktop|appkit|html|postgres|mysql|mariadb|mongo", "--out dist", "--minify", "--json"], "build --target web"),
         command("video", Project, "Render one Canvas or Landscape to MP4", "Graba un Canvas o Landscape en MP4",
@@ -99,7 +99,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
         command("pkg search", OptionalQuery, "Search packages in a local or HTTP registry", "Busca paquetes en un registro local o HTTP",
             &["--registry dir|url", "--json"], "pkg search money"),
         command("pkg info", Package, "Show permissions, versions, and integrity for a package", "Muestra permisos, versiones e integridad de un paquete",
-            &["--registry dir|url", "--json"], "pkg info onza-money"),
+            &["--registry dir|url", "--json"], "pkg info smoke-money"),
         command("pkg audit", Directory, "Check dependency permissions and integrity", "Revisa permisos e integridad de las dependencias", &["--locked", "--json"], "pkg audit --json"),
         command("pkg publish", Directory, "Save a version to a local registry", "Guarda una versión en un registro local",
             &["--registry dir"], "pkg publish utils --registry ./registry"),
@@ -115,11 +115,7 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
 ];
 
 fn available(cmd: &Command) -> bool {
-    cmd.name != "run"
-        || matches!(
-            brand(),
-            aether::brand::Brand::Onza | aether::brand::Brand::Orkalio
-        )
+    cmd.name != "run" || brand().modern()
 }
 
 fn commands() -> impl Iterator<Item = &'static Command> {
@@ -540,13 +536,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         subcommand = format!("pkg {sub}");
         name = &subcommand;
     }
-    if helping
-        && name == "run"
-        && !matches!(
-            brand(),
-            aether::brand::Brand::Onza | aether::brand::Brand::Orkalio
-        )
-    {
+    if helping && name == "run" && !brand().modern() {
         name = "dev";
     }
     let cmd = GROUPS

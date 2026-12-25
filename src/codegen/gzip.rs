@@ -1,7 +1,7 @@
 //! Zero-dependency RFC 1952 Gzip encoder using RFC 1951 LZ77 + Fixed-Huffman Deflate.
 //!
 //! Emits 100% standard `.gz` streams (BTYPE=01 fixed Huffman) compatible with every browser,
-//! Node `zlib.gunzipSync`, `curl --compressed`, and Orkalio's 65-line pure-C11 fallback decoder.
+//! Node `zlib.gunzipSync`, `curl --compressed`, and Smoke's 65-line pure-C11 fallback decoder.
 
 const LEN_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,

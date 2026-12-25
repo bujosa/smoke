@@ -1,4 +1,6 @@
 .aether-dev/
+.smoke-data/
+.onza-data/
 .aether-data/
 dist/
 .env

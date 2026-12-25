@@ -8,12 +8,20 @@ pub enum Brand {
     Toco,
     Orkalio,
     Onza,
+    Smoke,
     // Read existing local previews. There is no global 'orca' executable or editor association.
     OrcaPreview,
 }
 
 impl Brand {
-    pub const CURRENT: [Self; 4] = [Self::Onza, Self::Orkalio, Self::Toco, Self::Aether];
+    /// The current name first, then every earlier one. Projects written under any of them still work.
+    pub const CURRENT: [Self; 5] = [
+        Self::Smoke,
+        Self::Onza,
+        Self::Orkalio,
+        Self::Toco,
+        Self::Aether,
+    ];
 
     pub fn binary(self) -> &'static str {
         match self {
@@ -21,6 +29,7 @@ impl Brand {
             Self::Toco => "toco",
             Self::Orkalio => "orkalio",
             Self::Onza => "onza",
+            Self::Smoke => "smoke",
             Self::OrcaPreview => "orca",
         }
     }
@@ -31,6 +40,7 @@ impl Brand {
             Self::Toco => "Toco",
             Self::Orkalio => "Orkalio",
             Self::Onza => "Onza",
+            Self::Smoke => "Smoke",
             Self::OrcaPreview => "Orca",
         }
     }
@@ -46,6 +56,7 @@ impl Brand {
 
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
+            Self::Smoke => &["smoke"],
             Self::Onza => &["oz", "onza"],
             Self::Orkalio => &["oki"],
             Self::Toco => &["toco"],
@@ -60,6 +71,7 @@ impl Brand {
             Self::Toco => "toco.json",
             Self::Orkalio => "orkalio.json",
             Self::Onza => "onza.json",
+            Self::Smoke => "smoke.json",
             Self::OrcaPreview => "orca.json",
         }
     }
@@ -85,6 +97,20 @@ impl Brand {
             .first()
             .and_then(|module| Self::from_source(Path::new(&module.name)))
             .unwrap_or_default()
+    }
+
+    /// Prefix of the built-in routes, such as `/_smoke/docs`.
+    pub fn routes(self) -> &'static str {
+        match self {
+            Self::Smoke => "/_smoke/",
+            Self::Onza => "/_onza/",
+            _ => "/_orkalio/",
+        }
+    }
+
+    /// Whether this name came after the console runner and the shorter imports.
+    pub fn modern(self) -> bool {
+        matches!(self, Self::Smoke | Self::Onza | Self::Orkalio)
     }
 
     pub fn compiler_label(self) -> String {

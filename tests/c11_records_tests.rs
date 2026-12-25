@@ -7,7 +7,7 @@ mod servers;
 
 use servers::Server;
 
-const PROGRAM: &str = "tests/fixtures/c11_records.oz";
+const PROGRAM: &str = "tests/fixtures/c11_records.smoke";
 
 fn add(server: &Server, body: &str) -> (u16, String) {
     server.post("/deals", body)

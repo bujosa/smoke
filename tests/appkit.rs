@@ -10,7 +10,7 @@ impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "onza appkit {} {}",
+            "smoke appkit {} {}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -18,10 +18,10 @@ impl Scratch {
         Self(dir)
     }
     fn build(&self, source: &str) -> std::process::Output {
-        fs::write(self.0.join("app.oz"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_onza"))
+        fs::write(self.0.join("app.smoke"), source).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_smoke"))
             .current_dir(&self.0)
-            .args(["build", "app.oz", "--target", "appkit"])
+            .args(["build", "app.smoke", "--target", "appkit"])
             .output()
             .unwrap()
     }
@@ -35,7 +35,7 @@ impl Drop for Scratch {
 #[test]
 fn emits_only_native_code_and_compiles_the_clipboard_example() {
     let dir = Scratch::new();
-    let out = dir.build(include_str!("../examples/clip-shelf/app.oz"));
+    let out = dir.build(include_str!("../examples/clip-shelf/app.smoke"));
     assert!(out.status.success(), "{out:?}");
     let kit = dir.0.join("dist/appkit");
     assert!(fs::read_dir(&kit).unwrap().all(|f| matches!(
@@ -43,7 +43,9 @@ fn emits_only_native_code_and_compiles_the_clipboard_example() {
         Some("swift" | "sh")
     )));
     let build = fs::read_to_string(kit.join("build.sh")).unwrap();
-    assert!(build.contains("-D ONZA_CLIPBOARD_READ") && build.contains("-D ONZA_CLIPBOARD_WRITE"));
+    assert!(
+        build.contains("-D SMOKE_CLIPBOARD_READ") && build.contains("-D SMOKE_CLIPBOARD_WRITE")
+    );
     if cfg!(target_os = "macos") {
         let result = Command::new("bash")
             .current_dir(&kit)
@@ -129,7 +131,7 @@ fn native_binding_and_local_storage_are_checked_by_swift() {
 view Notes() uses [ui, storage.local, client.local] {
   state name: String = ""
   on_mount {
-    let message = greet("Onza")
+    let message = greet("Smoke")
     storage.set("note", message)
     name = storage.get("note")
     storage.remove("note")
@@ -146,9 +148,9 @@ view Notes() uses [ui, storage.local, client.local] {
             .unwrap();
         assert!(compilation.status.success(), "{compilation:?}");
     }
-    let web = Command::new(env!("CARGO_BIN_EXE_onza"))
+    let web = Command::new(env!("CARGO_BIN_EXE_smoke"))
         .current_dir(&dir.0)
-        .args(["build", "app.oz", "--target", "web"])
+        .args(["build", "app.smoke", "--target", "web"])
         .output()
         .unwrap();
     assert!(!web.status.success());
@@ -160,8 +162,8 @@ view Notes() uses [ui, storage.local, client.local] {
 fn project_test_and_verify_report_native_failures_without_node() {
     let dir = Scratch::new();
     fs::write(
-        dir.0.join("onza.json"),
-        r#"{"name":"notes","version":"0.1.0","entry":"app.oz","target":"appkit"}"#,
+        dir.0.join("smoke.json"),
+        r#"{"name":"notes","version":"0.1.0","entry":"app.smoke","target":"appkit"}"#,
     )
     .unwrap();
     let source = r#"fn second<T>(a: T, b: T) -> T { b }
@@ -171,9 +173,9 @@ test "named arguments" {
 test "failed assertion" { assert 2 == 3 }
 test "after failure" { assert true }
 view Home() uses [ui] { render { Text("Hello") } }"#;
-    fs::write(dir.0.join("app.oz"), source).unwrap();
+    fs::write(dir.0.join("app.smoke"), source).unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_onza"))
+        Command::new(env!("CARGO_BIN_EXE_smoke"))
             .current_dir(&dir.0)
             .env("PATH", "/usr/bin:/bin")
             .args(args)
@@ -192,10 +194,17 @@ view Home() uses [ui] { render { Text("Hello") } }"#;
         "{json:?}"
     );
     assert_eq!(json.get("failed").and_then(|v| v.as_u32()), Some(1));
-    let selected = run(&["test", "app.oz", "--target", "appkit", "--filter", "NAMED"]);
+    let selected = run(&[
+        "test",
+        "app.smoke",
+        "--target",
+        "appkit",
+        "--filter",
+        "NAMED",
+    ]);
     assert!(selected.status.success(), "{selected:?}");
     assert!(String::from_utf8_lossy(&selected.stdout).contains("1 passed, 0 failed"));
-    fs::write(dir.0.join("app.oz"), source.replace("2 == 3", "2 != 3")).unwrap();
+    fs::write(dir.0.join("app.smoke"), source.replace("2 == 3", "2 != 3")).unwrap();
     let verified = run(&["verify"]);
     assert!(verified.status.success(), "{verified:?}");
     assert!(dir.0.join("dist/appkit/Program.swift").is_file());

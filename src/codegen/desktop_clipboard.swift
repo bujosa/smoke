@@ -7,11 +7,11 @@ final class ClipboardHandler: NSObject, WKScriptMessageHandlerWithReply {
     init(board: NSPasteboard) { self.board = board }
 
     func install(in controller: WKUserContentController) {
-        #if ONZA_CLIPBOARD_READ
+        #if SMOKE_CLIPBOARD_READ
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "read_text")
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "next_text")
         #endif
-        #if ONZA_CLIPBOARD_WRITE
+        #if SMOKE_CLIPBOARD_WRITE
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "write_text")
         #endif
     }
@@ -27,7 +27,7 @@ final class ClipboardHandler: NSObject, WKScriptMessageHandlerWithReply {
 
     func handle(_ action: String, body: Any, reply: @escaping Reply) {
         switch action {
-        #if ONZA_CLIPBOARD_READ
+        #if SMOKE_CLIPBOARD_READ
         case "read_text":
             read(reply)
         case "next_text":
@@ -43,7 +43,7 @@ final class ClipboardHandler: NSObject, WKScriptMessageHandlerWithReply {
             self.timer = timer
             RunLoop.main.add(timer, forMode: .common)
         #endif
-        #if ONZA_CLIPBOARD_WRITE
+        #if SMOKE_CLIPBOARD_WRITE
         case "write_text":
             guard let text = body as? String, text.utf8.count <= Self.limit else {
                 reply(nil, "Expected up to 256 KiB of text.")
@@ -51,7 +51,7 @@ final class ClipboardHandler: NSObject, WKScriptMessageHandlerWithReply {
             }
             board.clearContents()
             let copied = board.setString(text, forType: .string)
-            #if ONZA_CLIPBOARD_READ
+            #if SMOKE_CLIPBOARD_READ
             previous = board.changeCount
             #endif
             if copied { reply(true, nil) } else { reply(nil, "Could not copy text.") }
@@ -61,7 +61,7 @@ final class ClipboardHandler: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
-    #if ONZA_CLIPBOARD_READ
+    #if SMOKE_CLIPBOARD_READ
     private var timer: Timer?
     private var waiting: Reply?
     private var previous = 0

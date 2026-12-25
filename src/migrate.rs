@@ -1,4 +1,4 @@
-//! Deterministic SQLite, PostgreSQL, MariaDB/MySQL, and MongoDB schema/migration generator (`orkalio migrate`).
+//! Deterministic SQLite, PostgreSQL, MariaDB/MySQL, and MongoDB schema/migration generator (`smoke migrate`).
 //!
 //! Topologically orders models so `@ref(Parent)` tables are created before child tables,
 //! emits idempotent DDL / MongoDB `$jsonSchema` + indexes,

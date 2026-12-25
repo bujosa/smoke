@@ -1,19 +1,19 @@
-# Orkalio · Especificación del lenguaje
+# Smoke · Especificación del lenguaje
 
-Orkalio (`.oki`) comparte modelos, servicios, vistas y pruebas entre servidor, web y móvil. [Primeros pasos y editor](ONZA.md). También se admiten proyectos de Toco (`.toco`) y Aether (`.ae`).
+Smoke (`.smoke`) comparte modelos, servicios, vistas y pruebas entre servidor, web y móvil. [Primeros pasos y editor](SMOKE.md). También se admiten proyectos de Toco (`.toco`) y Aether (`.ae`).
 
 ## Una lista compartida en un archivo
 
 ```sh
-orkalio new simple tareas --es
+smoke new simple tareas --es
 cd tareas
-orkalio verify
-orkalio dev
+smoke verify
+smoke dev
 ```
 
-Abre [Mis tareas](http://localhost:3000), escribe una tarea y pulsa **Enter** o **+**. Márcala y recarga la página. La lista se conserva en SQLite. En el proyecto solo necesitas editar `app.oki`.
+Abre [Mis tareas](http://localhost:3000), escribe una tarea y pulsa **Enter** o **+**. Márcala y recarga la página. La lista se conserva en SQLite. En el proyecto solo necesitas editar `app.smoke`.
 
-```oki
+```smoke
 model Task {
   title: String
   done: Bool = false
@@ -60,13 +60,13 @@ La API de esta plantilla es pública. Cualquier cliente con acceso al servidor p
 
 `create` toma los campos obligatorios y aplica los valores iniciales del modelo. Recorta las cadenas obligatorias y rechaza las vacías. `update` reemplaza los campos editables. Cada booleano tiene una operación individual. Repetir el mismo valor conserva el estado y los cambios de otros campos. Dos solicitudes de creación pueden crear dos filas.
 
-`Button` acepta `accessibility_label` y `on_long_press`. La pulsación larga dura 500 ms. En la web también puedes usar Mayús+Enter. Ofrece un botón visible alternativo para cualquier acción importante. Consulta `examples/panel.oki`.
+`Button` acepta `accessibility_label` y `on_long_press`. La pulsación larga dura 500 ms. En la web también puedes usar Mayús+Enter. Ofrece un botón visible alternativo para cualquier acción importante. Consulta `examples/panel.smoke`.
 
 ## Zarpa, aplicaciones con cuentas y formularios
 
-El bloque `app` convierte modelos en una herramienta interna completa. La [guía de Zarpa](zarpa.md) explica cada opción y [`examples/taller.oz`](../examples/taller.oz) es una aplicación en español lista para ejecutar.
+El bloque `app` convierte modelos en una herramienta interna completa. La [guía de Zarpa](zarpa.md) explica cada opción y [`examples/taller.smoke`](../examples/taller.smoke) es una aplicación en español lista para ejecutar.
 
-```onza
+```smoke
 model Cliente {
   id: String
   nombre: String
@@ -83,24 +83,24 @@ app Taller {
 
 - Un proyecto tiene un solo bloque `app`. Acepta `title`, `lang` (`"en"` o `"es"`), `accent` (`"#RRGGBB"`), `link "Texto" -> "/ruta"` y uno o más `resource Modelo { ... }`.
 - `resource` acepta `title` (plural, del que sale la dirección), `one` (singular), `named_by campo`, `columns a, b`, `label campo_o_valor "Texto"` y `write "members"` o `"admin"`.
-- El compilador lo sustituye por código Onza antes de comprobar el programa. `onza eject` muestra ese código y `onza eject --write` lo deja en tu archivo junto con `zarpa.css`.
+- El compilador lo sustituye por código Smoke antes de comprobar el programa. `smoke eject` muestra ese código y `smoke eject --write` lo deja en tu archivo junto con `zarpa.css`.
 - `app` y `resource` siguen siendo nombres válidos fuera del bloque.
 - `E0050` señala una forma incorrecta del bloque. `E0054` señala un modelo, campo, color, idioma o dirección que Zarpa no puede usar.
 
 ## Consola y tipos genéricos
 
-`orkalio run hola.oki` ejecuta `print("Hello, world!")`. Las sentencias escritas fuera de una función se ejecutan en orden y forman el punto de entrada del programa. Se admiten `let`, `for`, `while`, `if`, `match`, `spawn`, asignaciones y llamadas. También puedes definir `fn main()` sin parámetros. Elige una de las dos formas. Si aparecen ambas, el compilador lo indica con `E0100`.
+`smoke run hola.smoke` ejecuta `print("Hello, world!")`. Las sentencias escritas fuera de una función se ejecutan en orden y forman el punto de entrada del programa. Se admiten `let`, `for`, `while`, `if`, `match`, `spawn`, asignaciones y llamadas. También puedes definir `fn main()` sin parámetros. Elige una de las dos formas. Si aparecen ambas, el compilador lo indica con `E0100`.
 
 - **Constantes.** Un `let` del nivel superior con un valor fijo es una constante. Puede ser un número, un texto, una lista, un mapa, un modelo, un valor de un `enum` o una operación con otras constantes. La leen todas las funciones, las pruebas, las vistas y los archivos que importan el suyo, sin importar el orden en que se escriban. Nadie puede cambiarla (`E0112`). Dos constantes con el mismo nombre, o una constante con el nombre de una función, producen `E0100`. El código del cliente solo incluye las constantes que usa.
 - **Ámbito.** Una variable del nivel superior que cambia (`let mut`) o que se calcula al ejecutar, como `let ahora = time.now()`, solo es visible para las sentencias del nivel superior. Pásala a las funciones como argumento.
-- **Resultados.** Un `Result` escrito como sentencia produce `E0123`, porque su fallo quedaría oculto. Trátalo con `match`, propágalo con `?` o descártalo a propósito con `let _ = guardar(x)`. En una prueba, `orkalio fix` añade `.unwrap()`. En el punto de entrada, `?` detiene el programa, escribe `error: motivo` y termina con código 1. Un `unwrap()` sobre `none`, un `assert` incumplido y un contrato incumplido terminan igual. `ORKALIO_DEBUG=1` añade la traza de JavaScript.
+- **Resultados.** Un `Result` escrito como sentencia produce `E0123`, porque su fallo quedaría oculto. Trátalo con `match`, propágalo con `?` o descártalo a propósito con `let _ = guardar(x)`. En una prueba, `smoke fix` añade `.unwrap()`. En el punto de entrada, `?` detiene el programa, escribe `error: motivo` y termina con código 1. Un `unwrap()` sobre `none`, un `assert` incumplido y un contrato incumplido terminan igual. `SMOKE_DEBUG=1` añade la traza de JavaScript.
 - **Efectos.** El punto de entrada no necesita `uses [...]` porque el compilador deduce sus efectos. Las demás funciones los declaran.
 - **Módulos.** Solo el archivo que se ejecuta tiene punto de entrada. Un archivo importado puede declarar constantes. Si tiene otras sentencias sueltas produce `E0048`.
 - **Salida.** `print` muestra `ok(5)`, `some("x")`, `none` y `["a", "b"]` como se escriben en el código. Un modelo o un mapa se muestra como `{nombre: "Ana"}`. Un `Float` sin decimales se muestra sin ellos, de modo que `9.0` aparece como `9`.
 - **Pruebas.** Una aserción `assert a == b` que falla muestra la expresión y los valores de ambos lados. Llama a los métodos de un servicio como `Servicio.metodo(argumentos)`, también en las pruebas.
 - **Errores.** Cuando el compilador no puede leer una parte del archivo, informa de un error por línea y omite los errores de tipos derivados hasta que se corrige.
 
-```oki
+```smoke
 fn primero<T>(valores: List<T>, defecto: T) -> T {
   valores.first().unwrap_or(defecto)
 }
@@ -117,13 +117,13 @@ test "usa el valor de respaldo para una lista vacía" {
 
 Cada llamada infiere sus propios argumentos de tipo. En `primero([1], true)` el primer argumento fija `T` a `Int` y el segundo produce `E0111`. Las funciones de nivel superior pueden declarar varios parámetros de tipo. Cada uno debe aparecer en algún parámetro de entrada. Los métodos y las declaraciones `extern` requieren tipos concretos. `outline --json` expone la lista `type_params` de las funciones genéricas.
 
-`orkalio build --target native` invoca a `rustc` y el enlazador local para generar `dist/native/main` (`main.exe` en Windows). Solo acepta un subconjunto experimental de consola con funciones puras, variables locales inmutables, `print`, literales e interpolación de `String`, `Int` y `Bool`. Los programas fuera del subconjunto generan un error.
+`smoke build --target native` invoca a `rustc` y el enlazador local para generar `dist/native/main` (`main.exe` en Windows). Solo acepta un subconjunto experimental de consola con funciones puras, variables locales inmutables, `print`, literales e interpolación de `String`, `Int` y `Bool`. Los programas fuera del subconjunto generan un error.
 
-`orkalio build --target console` genera `dist/console/main.mjs`. Un programa sin vistas ni servicios que tiene entrada de consola elige ese destino automáticamente. Para una app sin entrada de consola, `run` inicia el servidor. Para una pantalla local en macOS, usa `--target desktop` y luego `bash dist/desktop/build.sh`.
+`smoke build --target console` genera `dist/console/main.mjs`. Un programa sin vistas ni servicios que tiene entrada de consola elige ese destino automáticamente. Para una app sin entrada de consola, `run` inicia el servidor. Para una pantalla local en macOS, usa `--target desktop` y luego `bash dist/desktop/build.sh`.
 
 ### Modelos parametrizados y límites numéricos
 
-```oki
+```smoke
 model Caja<T> { valor: T }
 fn doble<T: Number>(n: T) -> T { n + n }
 fn abrir<T>(caja: Caja<T>) -> T { caja.valor }
@@ -140,7 +140,7 @@ test "dos cajas independientes" {
 
 `sorted()` crea una copia ascendente de números, cadenas o booleanos. Para modelos usa un comparador numérico, por ejemplo `items.sorted((a, b) => a.precio - b.precio)`. Las operaciones de listas aceptan funciones síncronas y comprueban sus parámetros y su resultado. Usa un bucle `for` si la operación necesita esperar a una llamada asíncrona.
 
-```oki
+```smoke
 fn par(n: Int) -> Bool { n % 2 == 0 }
 fn doble<T: Number>(n: T) -> T { n * 2 }
 fn sumar(a: Int, b: Int) -> Int { a + b }
@@ -161,7 +161,7 @@ Una función con nombre conserva sus parámetros, su resultado y sus efectos cua
 
 `toFixed` acepta de 0 a 100 decimales. `toString` acepta una base de 2 a 36. Ambos límites son inclusivos y el argumento se puede omitir. `E0145` indica que un literal entero está fuera del intervalo. Cuando el valor se calcula en ejecución, comprueba el intervalo antes de llamar al método.
 
-```oki
+```smoke
 fn cuadrado(n: Int) -> Int { n * n }
 
 test "combina listas y cambia de base" {
@@ -179,7 +179,7 @@ Cuando una función devuelve un valor, cada rama debe producirlo o salir de la f
 
 ### Tareas con un plazo compartido
 
-```oki
+```smoke
 fn esperar(n: Int) -> Result<Int, String> uses [time] {
   time.wait(n)
   ok(n)
@@ -208,7 +208,7 @@ El plazo y el límite son opcionales. `parallel.all([a(), b()])`, `parallel.race
 
 Las tres primeras operaciones reciben una lista literal con 1 a 32 llamadas, referencias a funciones sin parámetros o lambdas como `() => esperar(5)`. Cada operación arranca dentro del grupo. Para listas de longitud dinámica, `map` y `settle` toman una función de un parámetro y un límite de 1 a 32 tareas activas. Conservan el orden y los duplicados. Una lista vacía produce `ok([])`.
 
-```oki
+```smoke
 test "una tarea por elemento" {
   let factor = 2
   let doble = (n) => ok(n * factor)
@@ -241,7 +241,7 @@ En `parallel.any([doble(buscar()?), doble(21)], 500)`, la primera tarea evalúa 
 
 En consola y servidor, una rutina iniciada con `spawn { ... }` pertenece a su bloque léxico. Fuera del punto de entrada, declara `server.tasks` además de los efectos que use el cuerpo. El cuerpo devuelve un valor simple o `Result<T, String>`, y `join()` siempre entrega `Result<T, String>`. Escribe `let tarea = spawn { ... }` para guardar el identificador o `spawn { ... }` como instrucción independiente. El identificador no representa un proceso separado. Las tareas de cálculo intensivo pueden bloquear el hilo de JavaScript.
 
-```oki
+```smoke
 test "seleccionar conserva los mensajes de las otras fuentes" {
   let alertas = channel<String>(1)
   let noticias = channel<String>(1)
@@ -273,51 +273,51 @@ test "seleccionar conserva los mensajes de las otras fuentes" {
 
 ## Tu primera app
 
-Desde la carpeta del compilador, instala esta versión de desarrollo con `cargo install --path . --bin orkalio`. Necesitas Rust con Cargo y un entorno Bun o Node.js. Compruébalo con `orkalio doctor`.
+Desde la carpeta del compilador, instala esta versión de desarrollo con `cargo install --path . --bin smoke`. Necesitas Rust con Cargo y un entorno Bun o Node.js. Compruébalo con `smoke doctor`.
 
 ```sh
-orkalio new hello
+smoke new hello
 cd hello
-orkalio dev
+smoke dev
 ```
 
-Abre [localhost:3000](http://localhost:3000), crea una nota y cambia el título en `src/views.oki`. Al guardar verás el cambio. Pulsa **Ctrl+C** para detener el servidor.
+Abre [localhost:3000](http://localhost:3000), crea una nota y cambia el título en `src/views.smoke`. Al guardar verás el cambio. Pulsa **Ctrl+C** para detener el servidor.
 
-- Prueba `orkalio help --es` para explorar los comandos por tarea o `orkalio help build --es` para consultar un ejemplo concreto.
-- Consulta las propiedades de cada componente con `orkalio help ui` y `orkalio help ui Button --es`. Usa `Heading("Mis notas", control_id: "titulo")` con `ui.focus("titulo")` para enfocar el título al cambiar de sección.
-- Usa `orkalio check` para revisar el código y `orkalio test` para ejecutar las pruebas. Los agentes pueden consultar `orkalio help --json` y `orkalio test --json`.
-- Ejecuta `orkalio build` para compilar en `dist/`. En un proyecto usa el campo opcional `target` de `orkalio.json`. Sin ese campo, o si indicas el archivo, el destino es `all` (servidor, web y móvil). La opción `--target` tiene prioridad.
-- Si quieres empezar con un único archivo, usa `orkalio new demo --template minimal`.
+- Prueba `smoke help --es` para explorar los comandos por tarea o `smoke help build --es` para consultar un ejemplo concreto.
+- Consulta las propiedades de cada componente con `smoke help ui` y `smoke help ui Button --es`. Usa `Heading("Mis notas", control_id: "titulo")` con `ui.focus("titulo")` para enfocar el título al cambiar de sección.
+- Usa `smoke check` para revisar el código y `smoke test` para ejecutar las pruebas. Los agentes pueden consultar `smoke help --json` y `smoke test --json`.
+- Ejecuta `smoke build` para compilar en `dist/`. En un proyecto usa el campo opcional `target` de `smoke.json`. Sin ese campo, o si indicas el archivo, el destino es `all` (servidor, web y móvil). La opción `--target` tiene prioridad.
+- Si quieres empezar con un único archivo, usa `smoke new demo --template minimal`.
 
-La CLI busca `orkalio.json`, `toco.json` o `aether.json` en la carpeta actual y usa su campo `entry`. El valor por defecto es `app.oki` para apps y `src/lib.oki` para paquetes. Sin manifiesto, busca `app.oki` y luego `app.ae`. Si indicas un archivo como `orkalio check demo.oki`, se usa ese archivo.
+La CLI busca `smoke.json`, `toco.json` o `aether.json` en la carpeta actual y usa su campo `entry`. El valor por defecto es `app.smoke` para apps y `src/lib.smoke` para paquetes. Sin manifiesto, busca `app.smoke` y luego `app.ae`. Si indicas un archivo como `smoke check demo.smoke`, se usa ese archivo.
 
 ## Elige una plantilla
 
-Usa `orkalio new --list --es` para ver las opciones. Ejecuta uno de estos comandos desde la carpeta donde guardarás el proyecto.
+Usa `smoke new --list --es` para ver las opciones. Ejecuta uno de estos comandos desde la carpeta donde guardarás el proyecto.
 
 | Quiero crear | Comando | Primer archivo que puedo editar |
 |---|---|---|
-| Un programa de consola | `orkalio new console hola` | `app.oki` |
-| Una app de notas con API, web y móvil | `orkalio new notas` | `src/views.oki` |
-| Una herramienta interna con cuentas, listas y formularios | `onza new zarpa taller --es` | `app.oz` |
-| Una API REST con SQLite y OpenAPI | `orkalio new api tienda` | `src/services.oki` |
-| Una web con tareas guardadas en el navegador | `orkalio new web portada` | `app.oki` |
-| Una app móvil de Expo que funciona sin conexión | `orkalio new mobile movil` | `app.oki` |
-| Un servicio HTTP sin estado | `orkalio new edge saludo` | `app.oki` |
-| Un procesador de tareas con reintentos | `orkalio new worker articulos` | `app.oki` |
-| Un saludo en un archivo | `orkalio new minimal hola` | `app.oki` |
-| Una biblioteca reutilizable | `orkalio new package utilidades` | `src/lib.oki` |
+| Un programa de consola | `smoke new console hola` | `app.smoke` |
+| Una app de notas con API, web y móvil | `smoke new notas` | `src/views.smoke` |
+| Una herramienta interna con cuentas, listas y formularios | `smoke new zarpa taller --es` | `app.smoke` |
+| Una API REST con SQLite y OpenAPI | `smoke new api tienda` | `src/services.smoke` |
+| Una web con tareas guardadas en el navegador | `smoke new web portada` | `app.smoke` |
+| Una app móvil de Expo que funciona sin conexión | `smoke new mobile movil` | `app.smoke` |
+| Un servicio HTTP sin estado | `smoke new edge saludo` | `app.smoke` |
+| Un procesador de tareas con reintentos | `smoke new worker articulos` | `app.smoke` |
+| Un saludo en un archivo | `smoke new minimal hola` | `app.smoke` |
+| Una biblioteca reutilizable | `smoke new package utilidades` | `src/lib.smoke` |
 
-Con un nombre, `orkalio new tienda` crea la app `fullstack`. Para elegir la API también puedes usar `orkalio new tienda --template api`. Revisa qué archivos se crearán con `orkalio new api tienda --dry-run --json`. El generador respeta las carpetas con contenido.
+Con un nombre, `smoke new tienda` crea la app `fullstack`. Para elegir la API también puedes usar `smoke new tienda --template api`. Revisa qué archivos se crearán con `smoke new api tienda --dry-run --json`. El generador respeta las carpetas con contenido.
 
-Después de crear la API, ejecuta `cd tienda` y `orkalio dev`. Abre [la referencia local](http://localhost:3000/_orkalio/docs). Las rutas del ejemplo son públicas. En otra terminal puedes crear y consultar un artículo.
+Después de crear la API, ejecuta `cd tienda` y `smoke dev`. Abre [la referencia local](http://localhost:3000/_smoke/docs). Las rutas del ejemplo son públicas. En otra terminal puedes crear y consultar un artículo.
 
 ```sh
 curl -X POST http://localhost:3000/api/items -H 'Content-Type: application/json' -d '{"name":"Cuaderno"}'
 curl http://localhost:3000/api/items
 ```
 
-Para [probar las notas en el móvil](ONZA.md#prueba-las-notas-en-el-móvil) usa Expo Go para SDK 52 y deja la API en ejecución. Para móvil ejecuta `orkalio build` desde el proyecto, entra en `dist/mobile` y usa `npm install`, `npm run typecheck` y `npm start`. Para paquetes usa `orkalio test` y `orkalio pkg pack`. La plantilla `worker` usa SQLite para conservar las tareas en un archivo local.
+Para [probar las notas en el móvil](SMOKE.md#prueba-las-notas-en-el-móvil) usa Expo Go para SDK 52 y deja la API en ejecución. Para móvil ejecuta `smoke build` desde el proyecto, entra en `dist/mobile` y usa `npm install`, `npm run typecheck` y `npm start`. Para paquetes usa `smoke test` y `smoke pkg pack`. La plantilla `worker` usa SQLite para conservar las tareas en un archivo local.
 
 ## Colas y workers
 
@@ -335,7 +335,7 @@ Encola dentro de `db.transaction` para que una cancelación también descarte la
 
 `@retries 3` fija el máximo de **tres intentos en total**, incluido el primero. Es el valor por defecto. Un `err(...)` o una excepción consume un intento. Los reintentos son inmediatos. Un trabajo agotado pasa a `dead`. Los efectos que ya se confirmaron pueden repetirse si el proceso se interrumpe. Diseña cada operación para que repetirla con la misma clave sea seguro.
 
-Al usar un archivo de SQLite, la cola crea las tablas locales `orkalio:jobs` y `orkalio:queue_totals`. Un consumidor reserva el trabajo durante 30 segundos y renueva la reserva cada 10. Si deja de renovarla, otro consumidor puede retomarlo tras el vencimiento. La entrega es al menos una vez y el orden de finalización puede variar. Al completarse se elimina el contenido del trabajo y se incrementa un contador. Las tareas agotadas conservan su contenido. Evita encolar secretos.
+Al usar un archivo de SQLite, la cola crea las tablas locales `smoke:jobs` y `smoke:queue_totals`. Un consumidor reserva el trabajo durante 30 segundos y renueva la reserva cada 10. Si deja de renovarla, otro consumidor puede retomarlo tras el vencimiento. La entrega es al menos una vez y el orden de finalización puede variar. Al completarse se elimina el contenido del trabajo y se incrementa un contador. Las tareas agotadas conservan su contenido. Evita encolar secretos.
 
 `GET /_aether/queues` muestra `pending`, `running`, `completed`, `dead`, `total`, `workers` y `storage`. Solo `sqlite` conserva tareas al reiniciar con el mismo archivo. SQLite en memoria, el controlador JSON y Edge usan colas volátiles. No hay replicación de la cola entre archivos o servidores independientes.
 
@@ -344,21 +344,21 @@ Al usar un archivo de SQLite, la cola crea las tablas locales `orkalio:jobs` y `
 En la carpeta de la API, prueba el generador. La primera orden muestra el código y el cambio propuesto en el archivo de entrada.
 
 ```sh
-orkalio generate crud Product --dry-run
-orkalio generate crud Product
-orkalio verify --minify
+smoke generate crud Product --dry-run
+smoke generate crud Product
+smoke verify --minify
 ```
 
-El archivo `src/product.oki` contiene el modelo, las rutas de `/api/products` y dos pruebas. También puedes generar un `model`, un `service` o una `view`. La verificación se detiene si falla el análisis o una prueba. En bibliotecas omite la compilación por defecto.
+El archivo `src/product.smoke` contiene el modelo, las rutas de `/api/products` y dos pruebas. También puedes generar un `model`, un `service` o una `view`. La verificación se detiene si falla el análisis o una prueba. En bibliotecas omite la compilación por defecto.
 
-## 1. Cómo trabaja un agente con Orkalio
+## 1. Cómo trabaja un agente con Smoke
 
-1. Lee `orkalio spec` y `orkalio context --json` para conocer la sintaxis, los módulos, los tipos y las rutas del proyecto.
-2. Consulta las propiedades de un componente con `orkalio help ui Button --json`. Inspecciona un módulo nuevo con `orkalio generate crud Product --dry-run --json`.
-3. Revisa los diagnósticos con `orkalio check --json`. Tanto `orkalio fix` como `orkalio fmt --write` modifican el código.
-4. En un proyecto de confianza, ejecuta `orkalio verify --json`. El comando detiene el proceso si falla la comprobación o una prueba.
+1. Lee `smoke spec` y `smoke context --json` para conocer la sintaxis, los módulos, los tipos y las rutas del proyecto.
+2. Consulta las propiedades de un componente con `smoke help ui Button --json`. Inspecciona un módulo nuevo con `smoke generate crud Product --dry-run --json`.
+3. Revisa los diagnósticos con `smoke check --json`. Tanto `smoke fix` como `smoke fmt --write` modifican el código.
+4. En un proyecto de confianza, ejecuta `smoke verify --json`. El comando detiene el proceso si falla la comprobación o una prueba.
 
-El cliente MCP puede [consultar los esquemas de las herramientas y crear una API](ONZA.md#agentes-de-ia-y-mcp). Para el editor, `orkalio lsp` ofrece diagnósticos, definiciones y sugerencias por stdio.
+El cliente MCP puede [consultar los esquemas de las herramientas y crear una API](SMOKE.md#agentes-de-ia-y-mcp). Para el editor, `smoke lsp` ofrece diagnósticos, definiciones y sugerencias por stdio.
 
 ### Decisiones de diseño
 
@@ -369,7 +369,7 @@ El cliente MCP puede [consultar los esquemas de las herramientas y crear una API
 
 ## 2. Referencia del lenguaje
 
-Cada bloque de código de esta sección es independiente. Guárdalo en `demo.oki` y ejecuta `orkalio check demo.oki`. Si incluye una prueba, ejecútala con `orkalio test demo.oki`. Para los comandos que mencionan `apps` o `examples`, usa la raíz del compilador.
+Cada bloque de código de esta sección es independiente. Guárdalo en `demo.smoke` y ejecuta `smoke check demo.smoke`. Si incluye una prueba, ejecútala con `smoke test demo.smoke`. Para los comandos que mencionan `apps` o `examples`, usa la raíz del compilador.
 
 ### Comprobaciones de tipos
 
@@ -382,15 +382,15 @@ Todas las comprobaciones están siempre activas en `run`, `check`, `test`, `buil
 
 ### Importaciones y paquetes
 
-Las rutas relativas parten de la carpeta del archivo que importa. `import "./src/models"` busca primero un módulo con la misma extensión. Escribe la extensión si quieres elegir explícitamente entre `models.oki` y `models.ae`.
+Las rutas relativas parten de la carpeta del archivo que importa. `import "./src/models"` busca primero un módulo con la misma extensión. Escribe la extensión si quieres elegir explícitamente entre `models.smoke` y `models.ae`.
 
-Después de añadir una biblioteca con `orkalio add utils --path ../utils`, usa `import "utils"` para cargarla o `import { clamp } from "utils/lib"` para seleccionar una función. El [ejemplo completo](ONZA.md#comparte-una-función-entre-proyectos) incluye una prueba de la biblioteca. Revisa `orkalio.lock` y usa `orkalio pkg audit` para inspeccionar los permisos.
+Después de añadir una biblioteca con `smoke add utils --path ../utils`, usa `import "utils"` para cargarla o `import { clamp } from "utils/lib"` para seleccionar una función. El [ejemplo completo](SMOKE.md#comparte-una-función-entre-proyectos) incluye una prueba de la biblioteca. Revisa `smoke.lock` y usa `smoke pkg audit` para inspeccionar los permisos.
 
 ### Estados y patrones
 
 `enum` enumera las variantes posibles. Una variante puede transportar un dato. `match` exige cubrir todos los casos, tanto en una función como en `render`. Si falta uno, el compilador emite `E0120`.
 
-```oki
+```smoke
 enum OrderStatus {
   Confirmed
   Shipped
@@ -414,7 +414,7 @@ test "explica la cancelación" {
 
 Un modelo con identificador puede guardarse en SQLite. `@unique` exige valores distintos, `@index` crea un índice y `where` restringe los valores admitidos.
 
-```oki
+```smoke
 model Task {
   id: String
   @unique slug: String
@@ -435,14 +435,14 @@ Un campo `@ref(Product, cascade)` referencia un producto y permite eliminar en c
 ### Migraciones incrementales
 
 ```bash
-orkalio migrate examples/migrations/after.ae --from examples/migrations/before.ae --json
-orkalio migrate examples/migrations/after.ae --from examples/migrations/before.ae --dialect postgres --out migrations/
+smoke migrate examples/migrations/after.ae --from examples/migrations/before.ae --json
+smoke migrate examples/migrations/after.ae --from examples/migrations/before.ae --dialect postgres --out migrations/
 ```
 
 Cada entrada debe resolver sus propios módulos de la versión correspondiente.
 El compilador compara ambos programas sin conectarse a una base de datos. Con
 `--from` genera un plan incremental. Sin ese argumento sigue generando el esquema
-inicial completo. La herramienta MCP `orkalio_migrate` acepta los mismos archivos
+inicial completo. La herramienta MCP `smoke_migrate` acepta los mismos archivos
 en `file` y `from`, además de `dialect`.
 
 | Estado | Resultado |
@@ -477,11 +477,11 @@ histórico.
 ### Contratos JSON para agentes
 
 ```bash
-orkalio schema apps/ai-studio.ae --model Insight
-orkalio schema apps/shop.ae --model OrderStatus --out status.schema.json
+smoke schema apps/ai-studio.ae --model Insight
+smoke schema apps/shop.ae --model OrderStatus --out status.schema.json
 ```
 
-La herramienta MCP `orkalio_schema` acepta `file` y `model`. Tanto la CLI como MCP
+La herramienta MCP `smoke_schema` acepta `file` y `model`. Tanto la CLI como MCP
 devuelven JSON Schema 2020-12. La raíz puede ser un `model` o un `enum`.
 Las referencias en `$defs` incluyen solo los tipos alcanzables, incluso cuando
 hay ciclos. OpenAPI reutiliza las mismas reglas con referencias a
@@ -497,7 +497,7 @@ hay ciclos. OpenAPI reutiliza las mismas reglas con referencias a
 
 Este servicio reserva existencias. Si la cantidad no es válida o supera las disponibles, devuelve un error. `db.transaction` revierte las escrituras cuando el resultado es `Err`.
 
-```oki
+```smoke
 model Product {
   id: String
   stock: Int
@@ -530,7 +530,7 @@ test "solo descuenta reservas válidas" {
 
 Usa `json.decode` para convertir texto en un modelo. En esta prueba `net.mock` responde sin acceder a un servidor externo.
 
-```oki
+```smoke
 model Article {
   id: String
   title: String
@@ -542,8 +542,8 @@ fn fetch_article() -> Result<Article, String> uses [net] {
 }
 
 test "lee un artículo" {
-  net.mock("https://example.test/article", 200, r#"{"id":"a1","title":"Orkalio"}"#)
-  assert fetch_article().unwrap().title == "Orkalio"
+  net.mock("https://example.test/article", 200, r#"{"id":"a1","title":"Smoke"}"#)
+  assert fetch_article().unwrap().title == "Smoke"
 }
 ```
 
@@ -551,9 +551,9 @@ Lee la configuración del servidor con `env.get` o `env.require` y declara `uses
 
 ### Vistas para web y móvil
 
-El estado de la vista guarda el texto. `bind` lo mantiene sincronizado con el campo y `derived` recalcula la longitud. Ejecuta `orkalio dev demo.oki` para ver el contador.
+El estado de la vista guarda el texto. `bind` lo mantiene sincronizado con el campo y `derived` recalcula la longitud. Ejecuta `smoke dev demo.smoke` para ver el contador.
 
-```oki
+```smoke
 view HomePage() uses [ui] {
   state note: String = ""
   derived count = note.len()
@@ -571,13 +571,13 @@ view HomePage() uses [ui] {
 route "/" -> HomePage
 ```
 
-`orkalio help ui` enumera los componentes disponibles. Usa `orkalio help ui Textarea --es` para comprobar sus propiedades. El diagnóstico `E0137` identifica valores de diseño incompatibles, trazados SVG literales incorrectos y operaciones no admitidas en una fórmula de color. Las capacidades `device.*` requieren probar el comportamiento en el dispositivo elegido.
+`smoke help ui` enumera los componentes disponibles. Usa `smoke help ui Textarea --es` para comprobar sus propiedades. El diagnóstico `E0137` identifica valores de diseño incompatibles, trazados SVG literales incorrectos y operaciones no admitidas en una fórmula de color. Las capacidades `device.*` requieren probar el comportamiento en el dispositivo elegido.
 
 ### Temas compartidos
 
 Desde `1.5.0-dev.2`, `theme` declara un conjunto de valores de diseño en el nivel superior de un módulo. El nombre distingue mayúsculas de minúsculas y debe ser único entre los módulos cargados. Los nombres `focus`, `store`, `dark`, `ocean` y `docs` están reservados para los temas integrados. Para reutilizar una declaración, importa el módulo que la contiene.
 
-```oki
+```smoke
 theme Claro { primary: "#124951" }
 theme Noche { primary: "#8DECCF" background: "#081731" motion: "spring" }
 
@@ -612,7 +612,7 @@ Todos los campos son opcionales. Los colores se escriben como cadenas `"#RRGGBB"
 
 Coloca `Page` en la raíz de `render` de cada pantalla. `Page(theme: ...)` acepta una expresión de tipo `String`. La forma breve `page Home(theme: "Claro")` usa una cadena literal. Una vista hija hereda los estilos y los valores de `Motion` de la pantalla. Cada propiedad explícita, por ejemplo `gap: 8` o `Motion(duration: 900)`, reemplaza solo su valor correspondiente. Se respeta la preferencia del sistema de reducir movimiento. Las fuentes personalizadas deben estar disponibles en el dispositivo. El compilador no descarga fuentes.
 
-En web y macOS, el tema define variables de CSS como `--accent`, `--on-primary`, `--bg`, `--surface`, `--text`, `--muted`, `--surface-border`, `--spacing` y `--radius`. Las hojas importadas se cargan después y siguen las reglas normales de la cascada. En iOS y Android, Orkalio genera estilos nativos una vez por tema.
+En web y macOS, el tema define variables de CSS como `--accent`, `--on-primary`, `--bg`, `--surface`, `--text`, `--muted`, `--surface-border`, `--spacing` y `--radius`. Las hojas importadas se cargan después y siguen las reglas normales de la cascada. En iOS y Android, Smoke genera estilos nativos una vez por tema.
 
 `E0052` señala un campo desconocido, un valor inválido o una declaración duplicada. `E0053` identifica una referencia literal desconocida, también dentro de ramas de `if` y `match`. Un nombre calculado que no se reconoce durante la ejecución usa `dark`. `context --json` enumera los nombres declarados en `themes` y `outline --json` añade el archivo y la línea de cada declaración.
 
@@ -622,11 +622,11 @@ Con `import "./styles.css"` se carga una hoja global. Los componentes integrados
 
 - **Organización.** Empieza por una hoja. Al dividirla, importa cada archivo desde un módulo local de la app. Usa una clase raíz por pantalla y selectores como `.lectura .titulo` para evitar que una regla afecte a otras vistas. Los nombres internos `ae-*` pueden cambiar.
 - **Carga.** Las rutas parten del archivo que importa y deben resolver a un archivo `.css` UTF-8 dentro de la carpeta de la entrada. El compilador recorre las importaciones en profundidad, incluye una sola copia por ruta canónica y conserva el orden de la primera aparición. Las importaciones de CSS son locales, sin alias, símbolos ni dependencias de paquetes.
-- **Cascada.** Tras los estilos de Orkalio se añaden las hojas de la app. Se aplican la especificidad y el orden normales de CSS. Los valores de diseño explícitos que generan estilos en línea, como `Column(gap: 12)`, tienen prioridad sobre las reglas ordinarias. Omite el valor si quieres controlarlo desde CSS.
+- **Cascada.** Tras los estilos de Smoke se añaden las hojas de la app. Se aplican la especificidad y el orden normales de CSS. Los valores de diseño explícitos que generan estilos en línea, como `Column(gap: 12)`, tienen prioridad sobre las reglas ordinarias. Omite el valor si quieres controlarlo desde CSS.
 - **Estado.** Una sola cadena admite varias clases, por ejemplo `class: if favorito { "libro marcado" } else { "libro" }`. El cambio se aplica al mismo elemento y conserva las clases base. En `page` abreviado solo se admite una cadena literal.
 - **Salidas.** `web` y `desktop` escriben `styles.css`. Con `--minify` se compactan los estilos del compilador y se conserva el CSS de la app. `mobile` usa los estilos nativos de React Native e ignora las clases web. Los destinos comparten las comprobaciones de tipos y archivos.
-- **Límites.** El navegador interpreta las reglas. El compilador no valida los selectores, no procesa `@import` de CSS ni copia recursos referenciados por `url()`. Para combinar hojas usa varias declaraciones `import` en Orkalio. Las URL relativas de la web se resuelven desde la hoja generada. La app local de macOS restringe los recursos externos.
-- **Herramientas.** `orkalio context --json` incluye `stylesheets` en orden de carga. `orkalio dev` vigila las hojas. `E0041` señala un archivo ausente o ilegible, `E0047` una importación CSS no permitida, `E0111` un tipo incompatible y `E0131` un nombre de propiedad no admitido o una clase duplicada.
+- **Límites.** El navegador interpreta las reglas. El compilador no valida los selectores, no procesa `@import` de CSS ni copia recursos referenciados por `url()`. Para combinar hojas usa varias declaraciones `import` en Smoke. Las URL relativas de la web se resuelven desde la hoja generada. La app local de macOS restringe los recursos externos.
+- **Herramientas.** `smoke context --json` incluye `stylesheets` en orden de carga. `smoke dev` vigila las hojas. `E0041` señala un archivo ausente o ilegible, `E0047` una importación CSS no permitida, `E0111` un tipo incompatible y `E0131` un nombre de propiedad no admitido o una clase duplicada.
 
 ### Animaciones y dibujo
 
@@ -648,7 +648,7 @@ Con `import "./styles.css"` se carga una hoja global. Los componentes integrados
 - `amount` acepta enteros de −360 a 360. Las traslaciones se miden en píxeles CSS en web y puntos independientes de la densidad en móvil. Un signo negativo invierte la dirección.
 - `paused: true` congela el movimiento. Al volver a `false` continúa desde la misma fase. Si el sistema pide reducir movimiento, se muestra el contenido estático. Usa la opción `paused` en bucles largos para que la persona tenga un control propio.
 
-`Solid` proyecta un poliedro con perspectiva y sombreado. Admite `kind` con `crystal`, `cube`, `diamond` o `torus`, `particles` de 0 a 160, `speed` de −180 a 180 grados por segundo, `paused`, `alt` y `key`. Al arrastrar se controlan dos ejes. La velocidad de giro después de soltar decae de forma exponencial. En pausa y con movimiento reducido se permite el giro manual. Consulta `examples/orbita.oki`.
+`Solid` proyecta un poliedro con perspectiva y sombreado. Admite `kind` con `crystal`, `cube`, `diamond` o `torus`, `particles` de 0 a 160, `speed` de −180 a 180 grados por segundo, `paused`, `alt` y `key`. Al arrastrar se controlan dos ejes. La velocidad de giro después de soltar decae de forma exponencial. En pausa y con movimiento reducido se permite el giro manual. Consulta `examples/orbita.smoke`.
 
 ### Matemáticas y movimiento
 
@@ -660,7 +660,7 @@ Las funciones puras de `math` y `physics` aceptan `Int` o `Float` por posición.
 - `physics.bounce(y, velocidad, gravedad, suelo, restitución, segundos)` devuelve la posición vertical con rebotes. Usa las unidades de `fall`. El suelo limita el centro del cuerpo. La restitución se limita al intervalo de 0 (se detiene) a 1 (elástico). El tiempo negativo se evalúa en cero. Sin gravedad hay a lo sumo un impacto.
 - `physics.hit(x1, y1, radio1, x2, y2, radio2)` devuelve `Bool` e incluye el contacto tangencial. Usa el valor absoluto de cada radio. Calcula la intersección en ese instante. La aplicación decide cómo responder al contacto. En movimientos rápidos puede hacer falta calcular pasos intermedios.
 
-```oki
+```smoke
 test "altura y contacto" {
   assert math.lerp(10, 20, 0.5) == 15.0
   assert physics.fall(384, -640, 640, 1) == 64.0
@@ -673,7 +673,7 @@ test "altura y contacto" {
 
 `Canvas` dibuja las capas en orden. Sus dimensiones son píxeles lógicos, de 1 a 4096 en cada eje. Por defecto mide 960 × 540, con `duration: 10000` ms y `fps: 30`. Acepta ciclos de 16 a 120000 ms y de 1 a 60 fotogramas por segundo. También admite `background`, `alt`, `key`, `class` (web), `paused` y `time`. El instante opcional `time` se limita a la duración y fija un fotograma, incluso en pausa. Sin `time`, la vista respeta la preferencia de movimiento reducido y detiene el reloj al ocultarse.
 
-```oki
+```smoke
 view Orbita() {
   render {
     Canvas(duration: 6000, fps: 30, alt: "Luna en movimiento") {
@@ -696,11 +696,11 @@ El cuerpo introduce tres variables de solo lectura. `frame_ms: Int` trunca los m
 - El motor funde los efectos predeterminados con el inicio del siguiente ciclo durante el último cuarto, con un máximo de 1,25 segundos. El movimiento sigue hacia delante y conserva la semilla. Para las fórmulas de `field` y las formas que dibujes tú, haz coincidir los extremos de la trayectoria.
 - Admite `if`, `for`, `if let` y `match` para decidir qué dibujar. Los controles de interfaz van fuera del lienzo. En Expo, el código de la aplicación calcula las capas y una WebView local las dibuja. La velocidad efectiva depende del dispositivo.
 
-`orkalio video app.oki --out clip.mp4` usa el estado inicial. La opción `--audio pista.mp3` requiere un archivo local y FFmpeg con AAC. Se codifica la primera pista en AAC a 192 kb/s, con recorte o silencio hasta la duración del vídeo. Sin la opción el vídeo carece de pista de audio. La salida tiene `ceil(duration * fps / 1000)` fotogramas. Si las dimensiones son impares, añade un píxel al borde correspondiente para H.264. El destino se crea al terminar y debe estar libre. Consulta la [guía de grabación](ONZA.md#exporta-un-mp4).
+`smoke video app.smoke --out clip.mp4` usa el estado inicial. La opción `--audio pista.mp3` requiere un archivo local y FFmpeg con AAC. Se codifica la primera pista en AAC a 192 kb/s, con recorte o silencio hasta la duración del vídeo. Sin la opción el vídeo carece de pista de audio. La salida tiene `ceil(duration * fps / 1000)` fotogramas. Si las dimensiones son impares, añade un píxel al borde correspondiente para H.264. El destino se crea al terminar y debe estar libre. Consulta la [guía de grabación](SMOKE.md#exporta-un-mp4).
 
 ### Paisajes
 
-`Landscape` dibuja una escena 16:9 con un ciclo de 20 segundos. Las olas reflejan el cielo y la costa del fotograma actual. Se usa como elemento sin hijos, con argumentos por nombre. Admite `alt` para describir el paisaje, `key` para reiniciar la instancia y `class` para estilos web. En un recorte con CSS, `--landscape-position` controla el punto de encuadre. Consulta el [ejemplo Norte](ONZA.md#luz-del-norte).
+`Landscape` dibuja una escena 16:9 con un ciclo de 20 segundos. Las olas reflejan el cielo y la costa del fotograma actual. Se usa como elemento sin hijos, con argumentos por nombre. Admite `alt` para describir el paisaje, `key` para reiniciar la instancia y `class` para estilos web. En un recorte con CSS, `--landscape-position` controla el punto de encuadre. Consulta el [ejemplo Norte](SMOKE.md#luz-del-norte).
 
 | Propiedad | Valores | Predeterminado |
 | --- | --- | --- |
@@ -720,7 +720,7 @@ El navegador y la app de escritorio dibujan en Canvas 2D. Expo incorpora `react-
 
 `Scene` superpone capas en orden de dibujo. `width` y `height` son enteros de 1 a 10000 y definen las coordenadas y la proporción. Ambos valen 1000 por defecto. El lienzo se adapta al ancho disponible. `alt` describe la escena completa. Coloca los botones fuera del dibujo. El tema opcional `ocean` usa una paleta azul marino y menta.
 
-```oki
+```smoke
 view Faro() uses [ui] {
   render {
     Page(title: "Faro", theme: "ocean") {
@@ -744,7 +744,7 @@ route "/" -> Faro
 
 El cliente envía `multipart/form-data` a `POST /_aether/upload`. El límite de 5 MiB se aplica al archivo y se reservan hasta 16 KiB adicionales para la envoltura. `on_upload` recibe la ruta relativa `/_aether/files/...`. `Image` y `Avatar` en móvil resuelven estas rutas con la dirección de la API. `on_error` es opcional. La cancelación no llama a ninguno de los dos controladores.
 
-Por defecto las cargas son públicas. `ORKALIO_UPLOAD_ACCESS=private` exige un token Bearer para subir y descargar. La ruta pertenece al usuario autenticado. Un cambio de modo no migra los archivos previos. Consulta [Archivos privados](ONZA.md#archivos-privados).
+Por defecto las cargas son públicas. `SMOKE_UPLOAD_ACCESS=private` exige un token Bearer para subir y descargar. La ruta pertenece al usuario autenticado. Un cambio de modo no migra los archivos previos. Consulta [Archivos privados](SMOKE.md#archivos-privados).
 
 ### Rutas HTTP y tareas programadas
 
@@ -760,7 +760,7 @@ En `--target edge` los encabezados y la identidad pertenecen a cada petición. D
 
 El parámetro `:id` de la ruta corresponde al argumento de la función. `@every` recibe un intervalo en segundos y `@cron` una expresión de cinco campos. Las tareas programadas se declaran sin parámetros.
 
-```oki
+```smoke
 model Product {
   id: String
   name: String
@@ -784,19 +784,19 @@ test "informa si el producto no existe" {
 }
 ```
 
-Consulta las operaciones con `orkalio openapi demo.oki`. Las rutas de ejemplo son públicas y el prefijo `/_aether/` está reservado para el servidor.
+Consulta las operaciones con `smoke openapi demo.smoke`. Las rutas de ejemplo son públicas y el prefijo `/_aether/` está reservado para el servidor.
 
 ### Operaciones frecuentes
 - **Raw strings:** `r"..."` y `r#"{"a": 1}"#` sin interpolación ni escapes.
 - **Map literals:** `{ "k": v }` y mapa vacío `{:}` con `m["k"]`, `.get(k)->Option`, `.has(k)`, `.keys()`, `.values()`.
 - **Bucles & stdlib `snake_case`:** `while cond {}`, `break`, `continue` (`E0406` fuera de bucles), `.is_empty()`, `.first()`, `.last()`, `.to_lower()`, `.to_upper()`, `.starts_with()`, `.ends_with()`, `.unwrap_or(def)`.
-- **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `orkalio test`).
+- **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `smoke test`).
 
 ### Contexto del proyecto y servidor HTTP
-- **Relaciones `@ref` y Migraciones (`v0.10`):** `db.children("Child", "fk_field", parent_id) -> List<Child>`, `db.parent("Parent", fk_id) -> Option<Parent>` y `orkalio migrate <file.oki> [--out migrations/]` (DDL SQLite idempotente ordenado topológicamente con huella `sha256:`).
-- `orkalio context demo.oki --json` y `orkalio_context` resumen archivos, paquetes, diagnósticos, servicios y vistas. El tamaño depende del proyecto.
-- `orkalio build --minify` reduce los archivos JS y CSS. Mide el resultado de tu proyecto con `orkalio bench`.
-- **OpenAPI 3.1.0 + Explorer interactivo (`v0.8`):** todo servidor expone `GET /_aether/openapi.json` y `GET /_aether/docs` sin dependencias externas; disponibles también vía `orkalio openapi <file.oki> [--out]` y MCP `orkalio_openapi`, más diagnóstico local con `orkalio doctor [--json]`.
+- **Relaciones `@ref` y Migraciones (`v0.10`):** `db.children("Child", "fk_field", parent_id) -> List<Child>`, `db.parent("Parent", fk_id) -> Option<Parent>` y `smoke migrate <file.smoke> [--out migrations/]` (DDL SQLite idempotente ordenado topológicamente con huella `sha256:`).
+- `smoke context demo.smoke --json` y `smoke_context` resumen archivos, paquetes, diagnósticos, servicios y vistas. El tamaño depende del proyecto.
+- `smoke build --minify` reduce los archivos JS y CSS. Mide el resultado de tu proyecto con `smoke bench`.
+- **OpenAPI 3.1.0 + Explorer interactivo (`v0.8`):** todo servidor expone `GET /_aether/openapi.json` y `GET /_aether/docs` sin dependencias externas; disponibles también vía `smoke openapi <file.smoke> [--out]` y MCP `smoke_openapi`, más diagnóstico local con `smoke doctor [--json]`.
 - **Políticas declarativas (`v0.8`):** `@rate_limit <rpm>` (ventana deslizante por IP con `429` + `Retry-After`) y `@cache <ttl_secs>` (invalidación automática ante escrituras en `db`, cabecera `X-Aether-Cache: HIT|MISS`), más cabeceras de seguridad y logs JSON opcionales (`AETHER_LOG=json`).
 - **Integridad relacional & DB (`v0.7.2`):** `@ref(Model[, restrict|cascade|set_null])` en SQLite (`PRAGMA foreign_keys = ON`) y JSON fallback, junto a `db.exists`, `db.patch` y `db.delete_where`.
 - **Runtime universal y Webhooks (`v0.7.1`):** `log`, `rand`, `time.now`/`time.iso` en Server/Web/Mobile, rangos inclusivos (`..=`), `list.find` (`Option<T>`), `reduce`, `flat_map`, `sum`, `unique`, `parse_int`, `parse_float`, `map.set`/`remove`, `auth.hmac_sha256`/`timing_safe_eq` y `http.header`/`method`/`path`/`ip`.
@@ -814,14 +814,14 @@ En web, los controles se identifican por su posición en el código y el element
 
 ## 3. Historial de funciones
 
-Las siguientes notas agrupan las funciones por versión. Para consultar los comandos y parámetros de tu instalación, ejecuta `orkalio help --es`.
+Las siguientes notas agrupan las funciones por versión. Para consultar los comandos y parámetros de tu instalación, ejecuta `smoke help --es`.
 
 ### Versión 1.0
 
 1. **UI Optimista declarativa (`optimistic { ... }`):** captura instantáneamente el estado reactivo de la vista (`view`), actualiza la vista antes de recibir la respuesta, y revierte automáticamente el estado ante cualquier `Err` (`E0310` impide su uso fuera de `view`).
 2. **WebSockets bidireccionales y presencia (`on_channel` + `realtime.*`):** motor RFC 6455 sin dependencias en Node 24 y `Bun.serve` nativo en Bun en el mismo puerto (`/_aether/ws?channel=...`, `/_aether/ws/publish`, `/_aether/ws/stats`), con `realtime.publish(ch, msg)`, `realtime.presence(ch)` y `on_channel "room" (msg: String) { ... }` en Web y Mobile.
 3. **Target Web-Standard Edge (`--target edge`):** compila servicios, REST, OpenAPI 3.1, `@cache`, `@rate_limit` y relaciones `@ref` a `edge/worker.mjs` + `wrangler.toml` con **cero imports `node:*`** listo para Cloudflare Workers, Deno Deploy y Vercel Edge.
-4. El ZIP incluye el archivo VSIX. Sigue la [guía de instalación en VS Code y Cursor](ONZA.md#vs-code-y-cursor). Desde el repositorio, `bash scripts/pack-vsix.sh` genera el VSIX y `install.sh` instala el compilador localmente.
+4. El ZIP incluye el archivo VSIX. Sigue la [guía de instalación en VS Code y Cursor](SMOKE.md#vs-code-y-cursor). Desde el repositorio, `bash scripts/pack-vsix.sh` genera el VSIX y `install.sh` instala el compilador localmente.
 
 ---
 
@@ -830,16 +830,16 @@ Las siguientes notas agrupan las funciones por versión. Para consultar los coma
 1. **Stdlib nativa de IA y extracción tipada (`uses [ai]`):** efecto server-only `ai` (bloqueado en vistas vía `E0301` y sandboxeado en paquetes vía `E0309`), `ai.complete`, `ai.extract("Model", prompt)` con esquema inferido en tiempo de compilación (`E0115`) y validación completa de invariantes `where`, `ai.embed`, similitud coseno pura universal `ai.cosine(a, b)` y `ai.mock(pattern, response)` exclusivo para tests (`E0307`). Enrutamiento multi-proveedor sin dependencias para OpenAI/Ollama, Anthropic y Gemini en Node, Bun y Edge Workers.
 2. **Observabilidad de producción:** cabeceras automáticas `X-Request-Id` y `Server-Timing: app;dur=...` en cada respuesta HTTP/RPC/Edge y endpoint `GET /_aether/metrics` (formato Prometheus 0.0.4 o `?format=json`).
 3. **SEO, OpenGraph y SSR Shell compilado:** `web/index.html` incluye `<meta name="description">`, etiquetas OpenGraph, `<meta name="theme-color">`, favicon SVG inline sin 404, estilos críticos anti-FOUC y `<div id="app" data-ae-ssr="1">` pre-renderizado antes de hidratar.
-4. **Benchmark integrado:** `orkalio bench <file.oki> [--iterations N] [--json]` + herramienta MCP `orkalio_bench`.
+4. **Benchmark integrado:** `smoke bench <file.smoke> [--iterations N] [--json]` + herramienta MCP `smoke_bench`.
 
 ---
 
 ### Novedades en `v1.2.0`
 
 1. **Streaming de tokens de IA (`ai.stream`):** `ai.stream(prompt, channel:, on_token:, system:, model:)` transmite tokens SSE en vivo desde OpenAI/Anthropic/Gemini (o chunks determinísticos de `ai.mock`) directo a canales WebSocket (`on_channel`) y callbacks `on_token`.
-2. **Búsqueda full-text, migraciones PostgreSQL y Turso/LibSQL Cloud Sync sin dependencias:** `db.search("Model", query, limit:, offset:)`, `orkalio migrate --dialect postgres|sqlite` (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `JSONB`, FKs), y sincronización write-through + hidratación inicial contra LibSQL `/v2/pipeline` vía `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
+2. **Búsqueda full-text, migraciones PostgreSQL y Turso/LibSQL Cloud Sync sin dependencias:** `db.search("Model", query, limit:, offset:)`, `smoke migrate --dialect postgres|sqlite` (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `JSONB`, FKs), y sincronización write-through + hidratación inicial contra LibSQL `/v2/pipeline` vía `AETHER_DB_URL` + `AETHER_DB_TOKEN`.
 3. **Uploads binarios y primitiva UI #33 (`FileUpload`):** `POST /_aether/upload` (binario raw, JSON base64 y `multipart/form-data`, límite 5 MiB) + `GET /_aether/files/:key` (inmutable con ETag 304 y protección contra traversal) + `FileUpload(label:, accept:, on_upload:)` en Web y Mobile.
-4. **Empaquetador de despliegue en producción (`orkalio deploy`) y herramienta MCP (`orkalio_deploy`):** genera `Dockerfile`, `docker-compose.yml`, `fly.toml`, `render.yaml`, `wrangler.toml`, migraciones SQLite + PostgreSQL y builds minificados de 4 targets en un solo paso. Incluye app showcase full-stack [apps/ai-studio.ae](../apps/ai-studio.ae).
+4. **Empaquetador de despliegue en producción (`smoke deploy`) y herramienta MCP (`smoke_deploy`):** genera `Dockerfile`, `docker-compose.yml`, `fly.toml`, `render.yaml`, `wrangler.toml`, migraciones SQLite + PostgreSQL y builds minificados de 4 targets en un solo paso. Incluye app showcase full-stack [apps/ai-studio.ae](../apps/ai-studio.ae).
 
 ---
 
@@ -849,4 +849,4 @@ Las siguientes notas agrupan las funciones por versión. Para consultar los coma
 2. **Email transaccional sin dependencias (`email.*`):** `email.send(to:, subject:, body:, html?:, from?:)` con soporte Resend, SendGrid, Postmark y buzón local (`GET /_aether/mailbox` + `email.sent()`/`last_to()`/`last_subject()` en tests).
 3. **Criptografía universal y cookies (`crypto.*` + `http.cookie`):** `crypto.sha256`, `base64_encode`/`decode`, `uuid` universales, cifrado autenticado **AES-256-GCM** (`crypto.encrypt`/`decrypt`, `uses [secrets]`) y `http.cookie(name)`.
 4. **Gráficos SVG nativos (`Chart` #34) y `Accordion` (#35):** visualización responsiva bar/line/area sin librerías en Web (SVG VDOM) y Mobile (Expo).
-5. **Clientes de TypeScript y Python**. `orkalio sdk` y `orkalio_sdk` generan clientes desde modelos y servicios. Para archivos `.oki` puedes importar `OrkalioClient` o conservar `AetherClient`. Si ya hay un tipo llamado `OrkalioClient`, usa `AetherClient`. Con `--out sdk` los nombres de archivo predeterminados son `aether-client.ts` y `aether_client.py`. Puedes elegirlos pasando una ruta de archivo a `--out`.
+5. **Clientes de TypeScript y Python**. `smoke sdk` y `smoke_sdk` generan clientes desde modelos y servicios. Para archivos `.smoke` puedes importar `SmokeClient` o conservar `AetherClient`. Si ya hay un tipo llamado `SmokeClient`, usa `AetherClient`. Con `--out sdk` los nombres de archivo predeterminados son `aether-client.ts` y `aether_client.py`. Puedes elegirlos pasando una ruta de archivo a `--out`.

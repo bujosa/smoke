@@ -15,7 +15,7 @@ export async function withLocalServer(cwd, task, runtime = process.execPath, opt
   const child = spawn(runtime, ["server/server.mjs"], {
     cwd, stdio: ["ignore","pipe","ignore"],
     env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, AETHER_DB_MEMORY:"1",
-      AETHER_DISABLE_JOBS:"1", ORKALIO_ORIGINS:origin, ...options, PORT:"0", ORKALIO_HOST:"127.0.0.1" },
+      AETHER_DISABLE_JOBS:"1", SMOKE_ORIGINS:origin, ...options, PORT:"0", SMOKE_HOST:"127.0.0.1" },
   });
   const ended = once(child,"close").catch(() => {});
   const start = setTimeout(() => child.kill("SIGKILL"), 10000);
@@ -94,9 +94,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.ok(Number.isInteger(count) && count >= 1 && count <= 100000);
   assert.ok(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= Math.min(count,128));
   assert.ok(["node","bun"].includes(runtime));
-  const cwd = mkdtempSync(join(tmpdir(),"orkalio-hello-"));
+  const cwd = mkdtempSync(join(tmpdir(),"smoke-hello-"));
   try {
-    const report = JSON.parse(execFileSync(bin,["verify",join(root,"examples/hello.oz"),"--target","server",
+    const report = JSON.parse(execFileSync(bin,["verify",join(root,"examples/hello.smoke"),"--target","server",
       "--strict","--minify","--json","--out",cwd], {cwd,encoding:"utf8"}));
     assert.ok(report.ok && report.tests_passed === 1);
     await withLocalServer(cwd,async request => {

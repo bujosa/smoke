@@ -1,4 +1,4 @@
-//! Runs one Onza program on the JavaScript server and as a C11 binary, so a
+//! Runs one Smoke program on the JavaScript server and as a C11 binary, so a
 //! test can ask both the same questions.
 use aether::analyze_file;
 use aether::codegen::c_backend::emit_c;
@@ -75,12 +75,12 @@ impl Server {
 
     pub fn javascript(name: &str, program: &str) -> Self {
         let dir = temp_dir(name);
-        let build = Command::new(env!("CARGO_BIN_EXE_onza"))
+        let build = Command::new(env!("CARGO_BIN_EXE_smoke"))
             .args(["build", program, "--target", "server", "--out"])
             .arg(&dir)
             .current_dir(root())
             .output()
-            .expect("run onza build");
+            .expect("run smoke build");
         assert!(
             build.status.success(),
             "{}",
@@ -131,7 +131,7 @@ fn root() -> &'static Path {
 }
 
 pub fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("onza_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("smoke_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

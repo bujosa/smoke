@@ -14,7 +14,7 @@ const compiler = process.env.ORKALIO_BIN || path.resolve(process.env.CARGO_TARGE
 test("FileUpload submits the selected bytes, reports errors and can retry", { timeout: 20000 }, async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-adjuntos-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  fs.copyFileSync(path.resolve("examples/archivos.oz"), path.join(cwd, "app.oki"));
+  fs.copyFileSync(path.resolve("examples/archivos.smoke"), path.join(cwd, "app.oki"));
   execFileSync(compiler, ["build", "--strict", "--minify"], { cwd });
   const read = file => fs.readFileSync(path.join(cwd, "dist", file), "utf8");
   const child = spawn(process.execPath, ["dist/server/server.mjs"], {

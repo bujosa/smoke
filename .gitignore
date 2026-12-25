@@ -2,6 +2,8 @@
 /dist
 /.aether-dev
 /.aether-data
+/.onza-data
+/.smoke-data
 /apps/todo-dist
 /apps/shop-dist
 /apps/ai-studio-dist

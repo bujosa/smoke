@@ -14,7 +14,7 @@ npm run typecheck
 npm start
 ```
 
-Use Expo Go for SDK 52. In development, the iOS simulator uses `http://localhost:3000` and the Android emulator uses `http://10.0.2.2:3000`. For a phone or another port, set `EXPO_PUBLIC_ORKALIO_API_URL` to a reachable server URL before starting Expo. Use public values only.
+Use Expo Go for SDK 52. In development, the iOS simulator uses `http://localhost:3000` and the Android emulator uses `http://10.0.2.2:3000`. For a phone or another port, set `EXPO_PUBLIC_SMOKE_API_URL` to a reachable server URL before starting Expo. Use public values only.
 
 Save a note in the browser while typing a draft in the app. The list updates through `on_live [Note]`. Mobile clients without EventSource check every four seconds. If the server stops, keep this screen open to retain the draft. When the server returns, check the list before saving again.
 

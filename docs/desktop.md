@@ -1,21 +1,21 @@
-# macOS apps in Onza
+# macOS apps in Smoke
 
-This guide covers the `desktop` target with WebKit. For native SwiftUI controls and pure Onza tests on macOS, see [the AppKit target](appkit.md).
+This guide covers the `desktop` target with WebKit. For native SwiftUI controls and pure Smoke tests on macOS, see [the AppKit target](appkit.md).
 
 Build a single local view as a resizable window or a menu bar app. The compiler emits the interface, a Swift host and a build script. The script uses AppKit and WebKit from the macOS SDK and signs the app locally. You need Xcode with Swift 6 to build the app bundle.
 
 ## Try Clip Shelf
 
-Run these commands from the Onza repository root on a Mac.
+Run these commands from the Smoke repository root on a Mac.
 
 ```sh
-cargo build --release --bin onza
-target/release/onza build examples/clip-shelf/app.oz --target desktop
+cargo build --release --bin smoke
+target/release/smoke build examples/clip-shelf/app.smoke --target desktop
 bash dist/desktop/build.sh
 open dist/desktop/ClipShelf.app
 ```
 
-Click **ClipShelf** in the menu bar. Choose **Add current** to read the current text, or **Add next** and copy text in another app within a minute. Click a saved row to copy it back. Right-click the menu bar title to quit. [The example](../examples/clip-shelf/app.oz) keeps ten distinct entries in memory and drops them on quit.
+Click **ClipShelf** in the menu bar. Choose **Add current** to read the current text, or **Add next** and copy text in another app within a minute. Click a saved row to copy it back. Right-click the menu bar title to quit. [The example](../examples/clip-shelf/app.smoke) keeps ten distinct entries in memory and drops them on quit.
 
 The root view chooses the app’s presentation and native permissions.
 
@@ -24,7 +24,7 @@ view CopyNote() uses [ui, desktop.menubar, clipboard.write] {
   state status: String = "Ready"
 
   fn copy() uses [ui, clipboard.write] {
-    match clipboard.write_text("Made with Onza") {
+    match clipboard.write_text("Made with Smoke") {
       ok(_) => { status = "Copied" }
       err(message) => { status = message }
     }
@@ -39,7 +39,7 @@ view CopyNote() uses [ui, desktop.menubar, clipboard.write] {
 }
 ```
 
-Omit `desktop.menubar` for a standard window. The menu bar host loads its WebKit view on the first click and keeps it while the app is running. Choose `"target": "desktop"` in [onza.json](../examples/clip-shelf/onza.json) to build with `onza build` from the project directory. An explicit `--target auto` also selects desktop when the program declares a native desktop capability.
+Omit `desktop.menubar` for a standard window. The menu bar host loads its WebKit view on the first click and keeps it while the app is running. Choose `"target": "desktop"` in [smoke.json](../examples/clip-shelf/smoke.json) to build with `smoke build` from the project directory. An explicit `--target auto` also selects desktop when the program declares a native desktop capability.
 
 ## Clipboard operations
 

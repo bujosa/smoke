@@ -303,13 +303,7 @@ impl ProjectPlan {
                 "preview",
                 starter
                     .preview
-                    .map(|p| {
-                        Json::s(if self.brand == Brand::Onza {
-                            p.replace("/_orkalio/", "/_onza/")
-                        } else {
-                            p.to_owned()
-                        })
-                    })
+                    .map(|p| Json::s(p.replace("/_orkalio/", self.brand.routes())))
                     .unwrap_or(Json::Null),
             ),
             ("files", Json::Arr(self.paths().map(Json::s).collect())),
@@ -502,10 +496,8 @@ fn render_project(
                     .trim(),
                 );
             let mut source = brand.text(&source);
-            if brand == Brand::Onza {
-                source = source.replace("/_orkalio/docs", "/_onza/docs");
-            }
-            if matches!(brand, Brand::Onza | Brand::Orkalio) && path.ends_with(".ae") {
+            source = source.replace("/_orkalio/", brand.routes());
+            if brand.modern() && path.ends_with(".ae") {
                 // Imports are resolved relative to the importing module by the loader.
                 let ext_quote = format!(".{}\"", brand.extension());
                 source = source
@@ -556,13 +548,7 @@ pub fn templates_json(language: usize, brand: Brand) -> Json {
                     (
                         "preview",
                         s.preview
-                            .map(|p| {
-                                Json::s(if brand == Brand::Onza {
-                                    p.replace("/_orkalio/", "/_onza/")
-                                } else {
-                                    p.to_owned()
-                                })
-                            })
+                            .map(|p| Json::s(p.replace("/_orkalio/", brand.routes())))
                             .unwrap_or(Json::Null),
                     ),
                     (

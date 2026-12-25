@@ -1,9 +1,9 @@
-//! Zarpa, the application framework of Onza.
+//! Zarpa, the application framework of Smoke.
 //!
 //! An `app` block names some models and gets a complete application: accounts,
-//! an HTTP API, lists and forms. It becomes ordinary Onza source before the
+//! an HTTP API, lists and forms. It becomes ordinary Smoke source before the
 //! program is checked, so every target compiles it, every error points at real
-//! text and `onza eject` can hand that text over.
+//! text and `smoke eject` can hand that text over.
 mod source;
 mod words;
 
@@ -67,11 +67,11 @@ struct Field {
     optional: bool,
     unique: bool,
     immutable: bool,
-    /// Default value, as Onza source.
+    /// Default value, as Smoke source.
     default: Option<String>,
-    /// First value of the form's state, as Onza source.
+    /// First value of the form's state, as Smoke source.
     start: String,
-    /// The `where` clause of the model, as Onza source.
+    /// The `where` clause of the model, as Smoke source.
     rule: Option<String>,
 }
 
@@ -238,7 +238,7 @@ pub fn eject(entry: &Path) -> Result<Ejected, String> {
 
     let ready = crate::analyze_file(entry)?;
     if ready.has_errors() {
-        return Err("Fix the errors that 'onza check' reports first.".into());
+        return Err("Fix the errors that 'smoke check' reports first.".into());
     }
     let source = ready
         .files

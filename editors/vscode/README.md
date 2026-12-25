@@ -1,46 +1,46 @@
-# Onza for VS Code, Cursor & Antigravity
+# Smoke for VS Code, Cursor & Antigravity
 
-Zero-dependency language support and native LSP client for **Onza** (`.oz`, `.onza`).
+Zero-dependency language support and native LSP client for **Smoke** (`.smoke`).
 
-Open any `.oz` or `.onza` file to get:
-- **Live LSP diagnostics & quick fixes** powered directly by `onza lsp`
+Open any `.smoke` file to get:
+- **Live LSP diagnostics & quick fixes** powered directly by `smoke lsp`
 - **Hover types, go-to-definition, autocompletion, document outline & formatting**
 - **Editor toolbar buttons** (`Run Current File`, `Run Tests`, `Verify Project`)
-- **Status Bar menu** (`$(check) Onza`) with quick actions and live LSP health
+- **Status Bar menu** (`$(check) Smoke`) with quick actions and live LSP health
 - **Rich TextMate syntax highlighting & snippets** (`model`, `get`, `view`, `fn`, `test`, `spawn`, `canvas`, `field`, `shader`, `particles`, `landscape`, `theme`, `simple`)
-- **Automatic compiler discovery** on `PATH`, `~/.local/bin/onza`, `/opt/homebrew/bin/onza`, `/usr/local/bin/onza`, and `~/.cargo/bin/onza` (works seamlessly even when launching VS Code or Cursor from Dock/Spotlight)
+- **Automatic compiler discovery** on `PATH`, `~/.local/bin/smoke`, `/opt/homebrew/bin/smoke`, `/usr/local/bin/smoke`, and `~/.cargo/bin/smoke` (works seamlessly even when launching VS Code or Cursor from Dock/Spotlight)
 
 ## Install
 
 ### From VSIX
 ```bash
-code --install-extension onza-vscode-1.6.0.vsix --force
+code --install-extension smoke-vscode-1.6.0.vsix --force
 # Cursor
-cursor --install-extension onza-vscode-1.6.0.vsix --force
+cursor --install-extension smoke-vscode-1.6.0.vsix --force
 # Antigravity
-agy --install-extension onza-vscode-1.6.0.vsix --force
+agy --install-extension smoke-vscode-1.6.0.vsix --force
 ```
 
 Or in the editor: **Extensions → `...` → Install from VSIX…**
 
 ### Compiler binary
-Make sure `onza` is installed in `~/.local/bin/onza` (or on `PATH`), or configure **Settings → Onza › Binary Path** (`onza.binaryPath`).
+Make sure `smoke` is installed in `~/.local/bin/smoke` (or on `PATH`), or configure **Settings → Smoke › Binary Path** (`smoke.binaryPath`).
 
 ## Commands
 
-Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) or click **`Onza`** in the status bar:
+Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) or click **`Smoke`** in the status bar:
 
 | Command | Description |
 | --- | --- |
-| **Onza: Run Current File** | Runs the active `.oz`/`.onza`/`.oki`/`.toco`/`.ae` file in the integrated terminal |
-| **Onza: Start Dev Server** | Launches `onza dev` with live reload |
-| **Onza: Run Tests** | Runs inline tests in the active file or workspace |
-| **Onza: Verify Project** | Runs `check` + `test` + `build` on the project |
-| **Onza: Auto-Fix Current File** | Applies deterministic compiler fixes (`onza fix`) |
-| **Onza: Generate Module** | Previews and creates a `model`, `service`, `view`, or `crud` module |
-| **Onza: New Project** | Scaffolds a project from the 13 built-in starters |
-| **Onza: Check Runtimes (Doctor)** | Checks Node, Bun, and SQLite availability |
-| **Onza: Restart Language Server** | Restarts `onza lsp` without reloading the editor |
+| **Smoke: Run Current File** | Runs the active `.smoke` (or `.oz`, `.oki`, `.toco`, `.ae`) file in the integrated terminal |
+| **Smoke: Start Dev Server** | Launches `smoke dev` with live reload |
+| **Smoke: Run Tests** | Runs inline tests in the active file or workspace |
+| **Smoke: Verify Project** | Runs `check` + `test` + `build` on the project |
+| **Smoke: Auto-Fix Current File** | Applies deterministic compiler fixes (`smoke fix`) |
+| **Smoke: Generate Module** | Previews and creates a `model`, `service`, `view`, or `crud` module |
+| **Smoke: New Project** | Scaffolds a project from the 13 built-in starters |
+| **Smoke: Check Runtimes (Doctor)** | Checks Node, Bun, and SQLite availability |
+| **Smoke: Restart Language Server** | Restarts `smoke lsp` without reloading the editor |
 
 ## Packaging from source (0 npm dependencies)
 ```bash
