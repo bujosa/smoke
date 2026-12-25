@@ -13,15 +13,14 @@ Smoke is designed from the ground up for supply-chain and runtime safety:
 
 | Version | Supported |
 | --- | --- |
-| `1.8.x` | Yes |
-| `1.7.x` | Security fixes only |
-| `< 1.7` | No |
+| `1.10.x` | Yes |
+| `< 1.10` | No. Upgrade, and rebuild C11 binaries: [1.10.0 fixes how they sign session tokens](CHANGELOG.md#1100---2026-12-25) |
 
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
-Instead, report vulnerabilities privately via GitHub Security Advisories on `bujosa/onza`. Include:
+Instead, report vulnerabilities privately via GitHub Security Advisories on `bujosa/smoke`. Include:
 - Affected version and target (`server`, `c`, `web`, `mobile`, `pkg`, `lsp`, or `mcp`)
 - Minimal `.smoke` reproduction snippet or registry steps
 - Potential impact and suggested fix (if known)

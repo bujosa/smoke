@@ -23,9 +23,9 @@ Write models, services, reactive UI views, animations, and tests in clean **`.sm
 - **[Native macOS apps](docs/appkit.md)** — Build windows and menu bar apps from Smoke views with `--target appkit`. Run pure tests with Swift 6 and ship a native SwiftUI and AppKit executable. [Clip Shelf](examples/clip-shelf/app.smoke) uses only Smoke source.
 - **Edge, Web, Mobile, HTML & macOS Desktop** — `--target edge` (Web-Standard Fetch, zero `node:*` imports), `--target web` (fixpoint dead-helper & CSS pruning — as small as **7.0 KB / 2.5 KB gzip** `app.js`), `--target mobile` (React Native / Expo), `--target html` (single-file export), and [macOS windows and menu bar apps](docs/desktop.md) (`--target desktop`).
 
-[Documentation (`bujosa/onza-docs`)](https://github.com/bujosa/onza-docs) · [Website, written in Smoke](site/README.md) · [Official Packages](packages/README.md) · [Smokehouse, a registry for your packages](apps/smokehouse/README.md) · [Streaming app (`bujosa/onza-flix`)](https://github.com/bujosa/onza-flix) · [Full-Stack Todo (`bujosa/onza-todo`)](https://github.com/bujosa/onza-todo) · [VS Code & Cursor (`bujosa/onza-vscode`)](https://github.com/bujosa/onza-vscode) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+[Documentation (`bujosa/smoke-docs`)](https://github.com/bujosa/smoke-docs) · [Website, written in Smoke](site/README.md) · [Official Packages](packages/README.md) · [Smokehouse, a registry for your packages](apps/smokehouse/README.md) · [Streaming app (`bujosa/smoke-flix`)](https://github.com/bujosa/smoke-flix) · [Full-Stack Todo (`bujosa/smoke-todo`)](https://github.com/bujosa/smoke-todo) · [VS Code & Cursor (`bujosa/smoke-vscode`)](https://github.com/bujosa/smoke-vscode) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-Smoke was called Onza until version 1.9.0. The repositories keep their old names for now, and [your `.oz` projects keep working](docs/SMOKE.md#compatibilidad).
+Smoke was called Onza until version 1.9.0. Links to the earlier repository names still work, and [your `.oz` projects keep working](docs/SMOKE.md#compatibilidad).
 
 ---
 
@@ -34,14 +34,14 @@ Smoke was called Onza until version 1.9.0. The repositories keep their old names
 Install prebuilt binaries in ~1 second (automatically falls back to `cargo build --release` when no release tarball matches your platform):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bujosa/onza/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bujosa/smoke/main/install.sh | bash
 smoke doctor
 ```
 
 Or build directly from source (requires Rust 1.80+; zero external crates):
 
 ```sh
-git clone https://github.com/bujosa/onza.git smoke
+git clone https://github.com/bujosa/smoke.git
 cd smoke
 cargo build --release --bin smoke
 export PATH="$PWD/target/release:$PATH"
@@ -154,7 +154,7 @@ smoke build api.smoke --target edge --minify     # Cloudflare Workers / Deno / W
 | **CPU Compute** (`fib(40) + primes(500k)`) | **161.8 ms** (`--target wasm`, `0.5 KB`) · **181.8 ms** (`--target c`, `33 KB`) · **252.5 ms** (`--target bin`, `16.2 KB`, zero toolchain) | Rust `-O3` `176.4 ms` · Clang `-O3` `177.2 ms` · Go 1.26 `261.9 ms` (`2.4 MB`) · Bun JS `394.3 ms` · Node 24 JS `638.9 ms` |
 | **Real-World Catalog API** (`11.2 KB` cached / `4.5 KB` live SQLite WAL cross-faceted query, `181 KB` C11 binary) | **37,708 req/s** cached (`1.33 ms` p99) · **35,718 req/s** uncached live SQLite (`1.45 ms` p99) · **6.91 ms** warm boot (`3.14 MB` idle / `10.1 MB` peak RSS) | Go 1.26 + 16-conn WAL SQLite (`5.47 MB` binary): `18,439 req/s` cached · `24,234 req/s` uncached (`3.04 ms` p99) · `15.52 ms` warm boot (`36.4 MB` peak RSS) · Go pure RAM (no DB): `8.50 ms` warm boot |
 | **HTTP JSON API** (pipelined 16×8) | **308,695 req/s**, **p50 50 µs**, **2.17 MB RSS** (`67.5 KB` C11 binary) | Go 1.26 `net/http` `69,177 req/s`, p50 `228 µs`, `21.8 MB` RSS (`8.0 MB` binary) |
-| **Full-Stack Streaming App** (`bujosa/onza-flix`) | **246 KB** C11 binary, **3.20 MB** idle / **3.75 MB** load RSS · **52.2 KB gz** client (`33 MB` browser heap, `436` DOM nodes) | Node 24 full-stack: `57.5 MB` idle / `83.5 MB` load RSS (**18× heavier**) |
+| **Full-Stack Streaming App** (`bujosa/smoke-flix`) | **246 KB** C11 binary, **3.20 MB** idle / **3.75 MB** load RSS · **52.2 KB gz** client (`33 MB` browser heap, `436` DOM nodes) | Node 24 full-stack: `57.5 MB` idle / `83.5 MB` load RSS (**18× heavier**) |
 | **Edge Worker & Live True SSR** (`--target edge` / Bun 1.3) | **106,292 req/s** cached API (`7 µs` p50) · **6,320 req/s** live `39.6 KB` SSR HTML (`0.147 ms` p50, `38.1 KB gz` zero-Node worker) · **3,091 req/s** HTTP live SSR on Bun | Web-standard Fetch API (Cloudflare Workers / Deno / Bun) |
 
 ---

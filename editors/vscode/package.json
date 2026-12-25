@@ -2,12 +2,12 @@
   "name": "smoke-lang",
   "displayName": "Smoke · Full-stack language",
   "description": "Create, run, test, and verify Smoke projects. Zero-dependency LSP diagnostics, completion, hover, go-to-definition, references, workspace rename, inlay hints, formatting, quick fixes, snippets, syntax highlighting for .smoke files, and two color themes.",
-  "version": "1.8.0",
+  "version": "1.10.0",
   "publisher": "smoke-lang",
   "license": "MIT",
-  "homepage": "https://github.com/bujosa/onza#readme",
+  "homepage": "https://github.com/bujosa/smoke#readme",
   "bugs": {
-    "url": "https://github.com/bujosa/onza-vscode/issues"
+    "url": "https://github.com/bujosa/smoke-vscode/issues"
   },
   "qna": "marketplace",
   "galleryBanner": {
@@ -16,7 +16,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/bujosa/onza-vscode.git"
+    "url": "https://github.com/bujosa/smoke-vscode.git"
   },
   "engines": {
     "vscode": "^1.80.0"

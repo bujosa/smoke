@@ -4,8 +4,8 @@ import "./site.css"
 import "./drawing.smoke"
 import "./examples.smoke"
 
-let REPO: String = "https://github.com/bujosa/onza"
-let INSTALL: String = "curl -fsSL https://raw.githubusercontent.com/bujosa/onza/main/install.sh | bash"
+let REPO: String = "https://github.com/bujosa/smoke"
+let INSTALL: String = "curl -fsSL https://raw.githubusercontent.com/bujosa/smoke/main/install.sh | bash"
 
 theme Grey {
   primary: "#0B0C0D"

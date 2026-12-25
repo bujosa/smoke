@@ -54,7 +54,7 @@ done
 
 ## Good First Issues
 
-- Add examples in `examples/` or recipes in `bujosa/onza-docs`
+- Add examples in `examples/` or recipes in `bujosa/smoke-docs`
 - Expand capability-audited pure packages in `packages/`
 - Improve error messages, fuzzy suggestions, and quick fixes in `src/typeck.rs` / `src/checker.rs`
 - Add editor snippets and LSP improvements in `src/lsp.rs` and `editors/vscode/`
