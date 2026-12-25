@@ -571,11 +571,11 @@ impl LspServer {
         ])
     }
 
-    /// Where a declaration written by Zarpa comes from: the name in the `app`
+    /// Where a declaration written by Smokestack comes from: the name in the `app`
     /// block, because the generated text is in no file.
     fn app_block(&self, file_name: &str) -> Option<Json> {
         use crate::lexer::TokenKind;
-        let app = file_name.strip_prefix(crate::zarpa::FILE_PREFIX)?;
+        let app = file_name.strip_prefix(crate::smokestack::FILE_PREFIX)?;
         for fe in &self.last_files.as_ref()?.entries {
             let Some(path) = &fe.abs_path else { continue };
             let (tokens, _) = crate::lexer::Lexer::new(&fe.file.source).tokenize();
@@ -1087,8 +1087,8 @@ impl LspServer {
         };
         let mut out = Vec::new();
         for fe in &files.entries {
-            // What Zarpa writes is in no file, so there is nothing to open or edit.
-            if fe.file.name.starts_with(crate::zarpa::FILE_PREFIX) {
+            // What Smokestack writes is in no file, so there is nothing to open or edit.
+            if fe.file.name.starts_with(crate::smokestack::FILE_PREFIX) {
                 continue;
             }
             let uri = fe
@@ -1167,17 +1167,19 @@ impl LspServer {
         Json::Arr(locs)
     }
 
-    fn written_by_zarpa(&self, ident: &str) -> bool {
-        self.last_symbols
-            .lookup(None, ident)
-            .is_some_and(|s| s.location.file_name.starts_with(crate::zarpa::FILE_PREFIX))
+    fn written_by_smokestack(&self, ident: &str) -> bool {
+        self.last_symbols.lookup(None, ident).is_some_and(|s| {
+            s.location
+                .file_name
+                .starts_with(crate::smokestack::FILE_PREFIX)
+        })
     }
 
     fn handle_prepare_rename(&mut self, params: Option<&JsonVal>) -> Json {
         let Some((canon, ident, _, local_span)) = self.ident_token_at_params(params) else {
             return Json::Null;
         };
-        if !is_renameable_ident(&ident) || self.written_by_zarpa(&ident) {
+        if !is_renameable_ident(&ident) || self.written_by_smokestack(&ident) {
             return Json::Null;
         }
         let Some(files) = &self.last_files else {
@@ -1211,7 +1213,7 @@ impl LspServer {
         let Some((_, ident, qualifier, _)) = self.ident_token_at_params(params) else {
             return Json::Null;
         };
-        if !is_renameable_ident(&ident) || self.written_by_zarpa(&ident) {
+        if !is_renameable_ident(&ident) || self.written_by_smokestack(&ident) {
             return Json::Null;
         }
         let refs = self.collect_workspace_refs(&ident, qualifier.is_some());

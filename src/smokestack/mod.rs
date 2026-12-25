@@ -1,4 +1,4 @@
-//! Zarpa, the application framework of Smoke.
+//! Smokestack, the application framework of Smoke.
 //!
 //! An `app` block names some models and gets a complete application: accounts,
 //! an HTTP API, lists and forms. It becomes ordinary Smoke source before the
@@ -17,10 +17,10 @@ use crate::span::{FileEntry, FileMap, SourceFile, Span};
 use words::Lang;
 
 /// Start of the name of the file that holds the source of an app.
-pub const FILE_PREFIX: &str = "zarpa:";
-const STYLES: &str = include_str!("zarpa.css");
-/// Paths Zarpa uses for itself.
-const TAKEN: &[&str] = &["team", "account", "sign-in", "api", "zarpa"];
+pub const FILE_PREFIX: &str = "smokestack:";
+const STYLES: &str = include_str!("smokestack.css");
+/// Paths Smokestack uses for itself.
+const TAKEN: &[&str] = &["team", "account", "sign-in", "api", "stack"];
 const MOST_COLUMNS: usize = 6;
 
 struct App {
@@ -141,7 +141,7 @@ pub fn expand(program: &mut Program, files: &mut FileMap) -> Vec<Diagnostic> {
     program.stylesheets.insert(
         0,
         Stylesheet {
-            path: "zarpa.css".into(),
+            path: "smokestack.css".into(),
             source: styles(&app),
         },
     );
@@ -222,7 +222,7 @@ pub struct Ejected {
     pub text: String,
 }
 
-const CSS_FILE: &str = "zarpa.css";
+const CSS_FILE: &str = "smokestack.css";
 
 pub fn eject(entry: &Path) -> Result<Ejected, String> {
     let (program, files, _) = crate::loader::load_project(entry)?;
@@ -323,7 +323,7 @@ impl Builder<'_> {
             Some((text, _)) if text == "es" => Lang::Es,
             Some((text, span)) => {
                 self.fail(
-                    error(format!("Zarpa has no texts for '{text}'."), *span)
+                    error(format!("Smokestack has no texts for '{text}'."), *span)
                         .with_hint("Use lang \"en\" or lang \"es\"."),
                 );
                 Lang::En
@@ -363,7 +363,7 @@ impl Builder<'_> {
             if TAKEN.contains(&built.slug.as_str()) {
                 self.fail(
                     error(
-                        format!("Zarpa already uses the address '/{}'.", built.slug),
+                        format!("Smokestack already uses the address '/{}'.", built.slug),
                         at,
                     )
                     .with_hint("Choose another title: the address comes from it."),
@@ -671,7 +671,7 @@ impl Builder<'_> {
         }
         let kind = if let Some(link) = &f.foreign_key {
             let target = &link.target_model;
-            let named_by = if target == "ZarpaAccount" {
+            let named_by = if target == "StackAccount" {
                 Some("name".to_string())
             } else {
                 self.model(target)
@@ -718,10 +718,10 @@ impl Builder<'_> {
                 }
             }
         };
-        if f.name.starts_with('_') || f.name.starts_with("zarpa_") || RESERVED.contains(&&*f.name) {
+        if f.name.starts_with('_') || source::calls(&f.name) || RESERVED.contains(&&*f.name) {
             self.fail(
                 error(
-                    format!("Zarpa needs the name '{}' for itself.", f.name),
+                    format!("Smokestack needs the name '{}' for itself.", f.name),
                     f.name_span,
                 )
                 .with_hint("Rename the field."),
@@ -928,20 +928,20 @@ fn styles(app: &App) -> String {
         return STYLES.to_string();
     };
     let on = |color: &str| {
-        if contrast(color, "#ffffff") >= contrast(color, "#1c1917") {
+        if contrast(color, "#ffffff") >= contrast(color, "#0b0c0d") {
             "#ffffff"
         } else {
-            "#1c1917"
+            "#0b0c0d"
         }
     };
     // Lighten a dark accent until it stands out from the dark surface.
     let dark = (0..=10)
         .map(|step| lighten(accent, step as f64 / 10.0))
-        .find(|color| contrast(color, "#1c1a18") >= 4.5)
+        .find(|color| contrast(color, "#131517") >= 4.5)
         .unwrap_or_else(|| "#ffffff".into());
     let light = accent.to_lowercase();
     format!(
-        "{STYLES}\n/* Accent of this app */\n.zarpa {{ --z-accent: {light}; --z-on-accent: {}; }}\n@media (prefers-color-scheme: dark) {{\n  .zarpa {{ --z-accent: {dark}; --z-on-accent: {}; }}\n}}\n",
+        "{STYLES}\n/* Accent of this app */\n.smokestack {{ --stack-accent: {light}; --stack-on-accent: {}; --stack-focus: {light}; }}\n@media (prefers-color-scheme: dark) {{\n  .smokestack {{ --stack-accent: {dark}; --stack-on-accent: {}; --stack-focus: {dark}; }}\n}}\n",
         on(&light),
         on(&dark)
     )

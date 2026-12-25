@@ -931,7 +931,7 @@ fn cmd_fmt(args: &Args) -> i32 {
 
 fn cmd_eject(args: &Args) -> i32 {
     let entry = std::path::Path::new(&args.input);
-    let ejected = match aether::zarpa::eject(entry) {
+    let ejected = match aether::smokestack::eject(entry) {
         Ok(ejected) => ejected,
         Err(e) => return command_error(false, e),
     };

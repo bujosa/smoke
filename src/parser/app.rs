@@ -1,5 +1,5 @@
-//! `app Name { ... }`, the Zarpa framework block. Only its shape is read here:
-//! `crate::zarpa` checks it against the models once every module is loaded.
+//! `app Name { ... }`, the Smokestack framework block. Only its shape is read here:
+//! `crate::smokestack` checks it against the models once every module is loaded.
 use super::*;
 use crate::ast::{AppDecl, ResourceDecl, Written};
 

@@ -11,7 +11,7 @@ $helpers$
 service $Model$Api {
   @get "/"
   fn list(q: String = ""$filter_param$, page: Int = 1) -> Result<$Model$Page, String> uses [auth.user, db.read] {
-    let _ = zarpa_member()?
+    let _ = stack_member()?
 $filter_values$
     let items = db.where("$Model$", $named_by$_contains: q.trim()$filter_where$, order_by: "$order$", limit: 25, offset: (max(page, 1) - 1) * 25)
     ok($page_result$)
@@ -20,7 +20,7 @@ $filter_values$
 $lookups$
   @get "/:id"
   fn by_id(id: String) -> Result<$Model$, String> uses [auth.user, db.read] {
-    let _ = zarpa_member()?
+    let _ = stack_member()?
     db.find("$Model$", id).ok_or("404: $not_found$")
   }
 
@@ -93,7 +93,7 @@ $name_loads$
             again = true
           }
         }
-        Err(reason) => { problem = zarpa_failed(reason) }
+        Err(reason) => { problem = stack_failed(reason) }
       }
       loading = false
     }
@@ -110,46 +110,46 @@ $filter_action$
   }
 
   render {
-    ZarpaShell(section: "/$slug$", title: "$many$") {
-      Row(class: "z-header", justify: "between") {
+    StackShell(section: "/$slug$", title: "$many$") {
+      Row(class: "s-header", justify: "between") {
         Heading("$many$")
-        $if_write$Link("$add$", to: "/$slug$/new", class: "z-primary")$end_write$
+        $if_write$Link("$add$", to: "/$slug$/new", class: "s-primary")$end_write$
       }
-      Row(class: "z-tools") {
-        Input(value: bind q, kind: "search", label: "$search$", placeholder: "$search$", class: "z-search", on_change: (_) => search())
+      Row(class: "s-tools") {
+        Input(value: bind q, kind: "search", label: "$search$", placeholder: "$search$", class: "s-search", on_change: (_) => search())
 $filter_buttons$
       }
-      Column(class: "z-table z-cols-$column_count$") {
-        Row(class: "z-row z-head") {
+      Column(class: "s-table s-cols-$column_count$") {
+        Row(class: "s-row s-head") {
 $headers$
         }
         if loading {
-          for line in 1..=6 { Row(class: "z-row z-skeleton", key: line.to_string()) { Text("", class: "z-cell") } }
+          for line in 1..=6 { Row(class: "s-row s-skeleton", key: line.to_string()) { Text("", class: "s-cell") } }
         } else if problem != "" {
-          Column(class: "z-notice") {
+          Column(class: "s-notice") {
             Text(problem)
             Button(label: "$try_again$", variant: "secondary", size: "sm", on_click: reload)
           }
         } else if items.is_empty() {
-          Column(class: "z-notice") {
+          Column(class: "s-notice") {
             if q.trim() != ""$filter_used$ {
               Text("$no_match$")
             } else {
               Text("$empty$")
-              $if_write$Link("$add$", to: "/$slug$/new", class: "z-secondary")$end_write$
+              $if_write$Link("$add$", to: "/$slug$/new", class: "s-secondary")$end_write$
             }
           }
         } else {
           for item in items {
-            Link(to: "/$slug$/{item.id}", class: "z-row z-item", key: item.id) {
+            Link(to: "/$slug$/{item.id}", class: "s-row s-item", key: item.id) {
 $cells$
             }
           }
         }
       }
       if total > 25 {
-        Row(class: "z-pages", justify: "between") {
-          Text("{(page - 1) * 25 + 1}–{min(page * 25, total)} $range$ {total}", class: "z-quiet")
+        Row(class: "s-pages", justify: "between") {
+          Text("{(page - 1) * 25 + 1}–{min(page * 25, total)} $range$ {total}", class: "s-quiet")
           Row(gap: 8) {
             Button(label: "$previous$", variant: "secondary", size: "sm", disabled: page <= 1, on_click: () => turn(-1))
             Button(label: "$next$", variant: "secondary", size: "sm", disabled: page * 25 >= total, on_click: () => turn(1))
@@ -186,7 +186,7 @@ $related_live$
           record_name = found.$named_by$
 $form_loads$
         }
-        Err(reason) => { missing = zarpa_failed(reason) }
+        Err(reason) => { missing = stack_failed(reason) }
       }
     }
 $choice_loads$
@@ -207,7 +207,7 @@ $form_checks$
         ui.toast("$saved$")
         ui.navigate("/$slug$")
       }
-      Err(reason) => { problem = zarpa_failed(reason) }
+      Err(reason) => { problem = stack_failed(reason) }
     }
   }
   fn remove() uses [ui, net] {
@@ -221,28 +221,28 @@ $form_checks$
         ui.toast("$deleted$")
         ui.navigate("/$slug$")
       }
-      Err(reason) => { problem = zarpa_failed(reason) }
+      Err(reason) => { problem = stack_failed(reason) }
     }
   }
 
   render {
-    ZarpaShell(section: "/$slug$", title: heading) {
-      Column(class: "z-narrow") {
-        Link("$many$", to: "/$slug$", class: "z-back")
+    StackShell(section: "/$slug$", title: heading) {
+      Column(class: "s-narrow") {
+        Link("$many$", to: "/$slug$", class: "s-back")
         Heading(heading)
         if missing != "" {
-          Column(class: "z-notice z-panel") {
+          Column(class: "s-notice s-panel") {
             Text(missing)
-            Link("$back$", to: "/$slug$", class: "z-secondary")
+            Link("$back$", to: "/$slug$", class: "s-secondary")
           }
         } else {
-          Column(class: if loading { "z-form z-waiting" } else { "z-form" }) {
+          Column(class: if loading { "s-form s-waiting" } else { "s-form" }) {
 $controls$
             if problem != "" { Banner(text: problem, tone: "error") }
-            $if_write$Row(class: "z-actions", justify: "between") {
+            $if_write$Row(class: "s-actions", justify: "between") {
               Row(gap: 8) {
                 Button(label: if busy { "$saving$" } else { "$save$" }, disabled: busy || loading, on_click: save)
-                Link("$cancel$", to: "/$slug$", class: "z-secondary")
+                Link("$cancel$", to: "/$slug$", class: "s-secondary")
               }
               if id != "" { Button(label: "$delete$", variant: "danger", disabled: busy || loading, on_click: () => { asking = true }) }
             }$end_write$
@@ -252,9 +252,9 @@ $related_sections$
       }
       Modal(open: asking, title: "$delete_title$", subtitle: record_name, on_close: () => { asking = false }) {
         Text("$delete_help$")
-        Row(class: "z-actions", justify: "end") {
+        Row(class: "s-actions", justify: "end") {
           Button(label: "$cancel$", variant: "secondary", on_click: () => { asking = false })
-          Button(label: "$delete$", variant: "danger", class: "z-danger", disabled: busy, on_click: remove)
+          Button(label: "$delete$", variant: "danger", class: "s-danger", disabled: busy, on_click: remove)
         }
       }
     }

@@ -62,9 +62,9 @@ La API de esta plantilla es pública. Cualquier cliente con acceso al servidor p
 
 `Button` acepta `accessibility_label` y `on_long_press`. La pulsación larga dura 500 ms. En la web también puedes usar Mayús+Enter. Ofrece un botón visible alternativo para cualquier acción importante. Consulta `examples/panel.smoke`.
 
-## Zarpa, aplicaciones con cuentas y formularios
+## Smokestack, aplicaciones con cuentas y formularios
 
-El bloque `app` convierte modelos en una herramienta interna completa. La [guía de Zarpa](zarpa.md) explica cada opción y [`examples/taller.smoke`](../examples/taller.smoke) es una aplicación en español lista para ejecutar.
+El bloque `app` convierte modelos en una herramienta interna completa. La [guía de Smokestack](smokestack.md) explica cada opción y [`examples/taller.smoke`](../examples/taller.smoke) es una aplicación en español lista para ejecutar.
 
 ```smoke
 model Cliente {
@@ -83,9 +83,9 @@ app Taller {
 
 - Un proyecto tiene un solo bloque `app`. Acepta `title`, `lang` (`"en"` o `"es"`), `accent` (`"#RRGGBB"`), `link "Texto" -> "/ruta"` y uno o más `resource Modelo { ... }`.
 - `resource` acepta `title` (plural, del que sale la dirección), `one` (singular), `named_by campo`, `columns a, b`, `label campo_o_valor "Texto"` y `write "members"` o `"admin"`.
-- El compilador lo sustituye por código Smoke antes de comprobar el programa. `smoke eject` muestra ese código y `smoke eject --write` lo deja en tu archivo junto con `zarpa.css`.
+- El compilador lo sustituye por código Smoke antes de comprobar el programa. `smoke eject` muestra ese código y `smoke eject --write` lo deja en tu archivo junto con `smokestack.css`.
 - `app` y `resource` siguen siendo nombres válidos fuera del bloque.
-- `E0050` señala una forma incorrecta del bloque. `E0054` señala un modelo, campo, color, idioma o dirección que Zarpa no puede usar.
+- `E0050` señala una forma incorrecta del bloque. `E0054` señala un modelo, campo, color, idioma o dirección que Smokestack no puede usar.
 
 ## Consola y tipos genéricos
 
@@ -299,7 +299,7 @@ Usa `smoke new --list --es` para ver las opciones. Ejecuta uno de estos comandos
 |---|---|---|
 | Un programa de consola | `smoke new console hola` | `app.smoke` |
 | Una app de notas con API, web y móvil | `smoke new notas` | `src/views.smoke` |
-| Una herramienta interna con cuentas, listas y formularios | `smoke new zarpa taller --es` | `app.smoke` |
+| Una herramienta interna con cuentas, listas y formularios | `smoke new smokestack taller --es` | `app.smoke` |
 | Una API REST con SQLite y OpenAPI | `smoke new api tienda` | `src/services.smoke` |
 | Una web con tareas guardadas en el navegador | `smoke new web portada` | `app.smoke` |
 | Una app móvil de Expo que funciona sin conexión | `smoke new mobile movil` | `app.smoke` |

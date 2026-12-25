@@ -86,9 +86,14 @@ smoke verify --minify
 
 ---
 
-## Build an Internal Tool with Zarpa
+## Build an Internal Tool with Smokestack
 
-**Zarpa** is Smoke's application framework. Name the models people work with and get accounts, permissions, an HTTP API, lists and forms:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/smokestack-dark.svg">
+  <img src="brand/smokestack.svg" alt="Smokestack" width="320">
+</picture>
+
+**Smokestack** is Smoke's application framework: the chimney over the full stack. Name the models people work with and get accounts, permissions, an HTTP API, lists and forms:
 
 ```smoke
 enum Status { Open, InProgress, Done }
@@ -112,12 +117,12 @@ app Workshop {
 ```
 
 ```sh
-smoke new zarpa workshop
+smoke new smokestack workshop
 cd workshop
 smoke dev
 ```
 
-It writes ordinary Smoke source before the program is checked, so the same app runs on Node, Bun or as a single native binary, and `smoke eject` hands you the source whenever you want to change it by hand. Read the [guide](docs/zarpa.md) or open the [example](examples/taller.smoke).
+It writes ordinary Smoke source before the program is checked, so the same app runs on Node, Bun or as a single native binary, and `smoke eject` hands you the source whenever you want to change it by hand. Read the [guide](docs/smokestack.md) or open the [example](examples/taller.smoke).
 
 ---
 
@@ -158,7 +163,7 @@ smoke build api.smoke --target edge --minify     # Cloudflare Workers / Deno / W
 
 | Goal | Command |
 |---|---|
-| Create an internal tool with accounts, lists and forms | `smoke new zarpa workshop` |
+| Create an internal tool with accounts, lists and forms | `smoke new smokestack workshop` |
 | Create a GET endpoint with tests | `smoke new endpoint hello` |
 | Create a SQLite REST API | `smoke new api shop` |
 | Scaffold a CRUD resource | `smoke generate crud Product --dry-run` |

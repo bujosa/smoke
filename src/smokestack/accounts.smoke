@@ -1,0 +1,487 @@
+// Accounts. Sessions are rows, so signing out or removing a person takes effect at once.
+@timestamps
+model StackAccount {
+  id: String
+  name: String
+  @unique email: String
+  role: String = "member"
+  @secret password: String
+}
+
+model StackSession {
+  id: String
+  @ref(StackAccount, cascade) @index account: String
+  expires: Int
+}
+
+model StackEntry { token: String name: String admin: Bool }
+model StackOption { id: String label: String }
+
+// The signed-in account. Call it first in your own services: let me = stack_member()?
+fn stack_member() -> Result<StackAccount, String> uses [auth.user, db.read] {
+  let session = db.find("StackSession", auth.user.id).ok_or("401: $signed_out$")?
+  if session.expires < now() { return err("401: $signed_out$") }
+  db.find("StackAccount", session.account).ok_or("401: $signed_out$")
+}
+
+// The same, only for administrators. The role is read from the database on every request.
+fn stack_admin() -> Result<StackAccount, String> uses [auth.user, db.read] {
+  let account = stack_member()?
+  if account.role != "admin" { return err("403: $only_admin$") }
+  ok(account)
+}
+
+fn stack_check_password(password: String) -> Result<Bool, String> {
+  if password.len() < 10 { return err("$password_short$") }
+  if password.len() > 200 { return err("$password_long$") }
+  ok(true)
+}
+
+fn stack_check_person(name: String, email: String, role: String) -> Result<Bool, String> {
+  if name.trim().is_empty() { return err("$name_missing$") }
+  if !email.contains("@") || email.trim().len() < 5 { return err("$email_invalid$") }
+  if role != "admin" && role != "member" { return err("$role_invalid$") }
+  ok(true)
+}
+
+fn stack_enter(account: StackAccount) -> StackEntry uses [db.write, secrets] {
+  db.delete_where("StackSession", account: account.id, expires_lt: now())
+  let session = StackSession(id: uid(), account: account.id, expires: now() + 7 * 24 * 60 * 60 * 1000)
+  db.insert("StackSession", session)
+  StackEntry(token: auth.issue_token(session.id, "session"), name: account.name, admin: account.role == "admin")
+}
+
+@prefix "/api/stack"
+service StackAccounts {
+  @get "/setup"
+  fn needs_setup() -> Result<Bool, String> uses [db.read] { ok(db.count("StackAccount") == 0) }
+
+  @post "/setup"
+  @rate_limit 10
+  fn setup(name: String, email: String, password: String) -> Result<StackEntry, String> uses [db.read, db.write, secrets] {
+    let _ = stack_check_person(name, email, "admin")?
+    let _ = stack_check_password(password)?
+    if db.count("StackAccount") > 0 { return err("403: $setup_done$") }
+    // The fixed id lets only one of two simultaneous requests succeed.
+    let account = StackAccount(id: "owner", name: name.trim(), email: email.trim().to_lower(), role: "admin", password: auth.hash_password(password))
+    db.insert("StackAccount", account)
+    ok(stack_enter(account))
+  }
+
+  @post "/session"
+  @rate_limit 10
+  fn sign_in(email: String, password: String) -> Result<StackEntry, String> uses [db.read, db.write, secrets] {
+    let found = db.first("StackAccount", email: email.trim().to_lower())
+    // Check a password even without an account, so both answers take the same time.
+    let stored = match found {
+      Some(account) => account.password
+      None => "scrypt$00000000000000000000000000000000$00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+    let valid = auth.verify_password(password, stored)
+    if let Some(account) = found {
+      if valid { return ok(stack_enter(account)) }
+    }
+    err("$sign_in_failed$")
+  }
+
+  @delete "/session"
+  fn sign_out() -> Result<Bool, String> uses [auth.user, db.write] {
+    db.delete("StackSession", auth.user.id)
+    ok(true)
+  }
+
+  @get "/me"
+  fn me() -> Result<StackAccount, String> uses [auth.user, db.read] { stack_member() }
+
+  @put "/me/password"
+  @rate_limit 10
+  fn change_password(current: String, password: String) -> Result<Bool, String> uses [auth.user, db.read, db.write, secrets] {
+    let account = stack_member()?
+    if !auth.verify_password(current, account.password) { return err("$current_wrong$") }
+    let _ = stack_check_password(password)?
+    db.update("StackAccount", account.id, account.with(password: auth.hash_password(password)))
+    // Every other device has to sign in again.
+    db.delete_where("StackSession", account: account.id, id_ne: auth.user.id)
+    ok(true)
+  }
+
+  @get "/people"
+  fn people() -> Result<List<StackAccount>, String> uses [auth.user, db.read] {
+    let _ = stack_admin()?
+    ok(db.where("StackAccount", order_by: "name", limit: 500))
+  }
+
+  @get "/people/:id"
+  fn person(id: String) -> Result<StackAccount, String> uses [auth.user, db.read] {
+    let _ = stack_admin()?
+    db.find("StackAccount", id).ok_or("404: $not_found$")
+  }
+
+  @post "/people"
+  fn add_person(name: String, email: String, role: String, password: String) -> Result<StackAccount, String> uses [auth.user, db.read, db.write, secrets] {
+    let _ = stack_admin()?
+    let _ = stack_check_person(name, email, role)?
+    let _ = stack_check_password(password)?
+    if db.count("StackAccount", email: email.trim().to_lower()) > 0 { return err("409: $email_taken$") }
+    let account = StackAccount(id: uid(), name: name.trim(), email: email.trim().to_lower(), role: role, password: auth.hash_password(password))
+    db.insert("StackAccount", account)
+    ok(account)
+  }
+
+  // An empty password keeps the current one. A new one signs the person out everywhere.
+  @put "/people/:id"
+  fn change_person(id: String, name: String, email: String, role: String, password: String = "") -> Result<StackAccount, String> uses [auth.user, db.read, db.write, secrets] {
+    let _ = stack_admin()?
+    let _ = stack_check_person(name, email, role)?
+    if password != "" { let _ = stack_check_password(password)? }
+    let hash = if password == "" { "" } else { auth.hash_password(password) }
+    if db.count("StackAccount", email: email.trim().to_lower(), id_ne: id) > 0 { return err("409: $email_taken$") }
+    db.transaction(() => {
+      let account = db.find("StackAccount", id).ok_or("404: $not_found$")?
+      if role != "admin" && db.count("StackAccount", role: "admin", id_ne: id) == 0 { return err("$last_admin$") }
+      let changed = account.with(name: name.trim(), email: email.trim().to_lower(), role: role, password: if hash == "" { account.password } else { hash })
+      db.update("StackAccount", id, changed)
+      if hash != "" { db.delete_where("StackSession", account: id, id_ne: auth.user.id) }
+      ok(changed)
+    })
+  }
+
+  @delete "/people/:id"
+  fn remove_person(id: String) -> Result<Bool, String> uses [auth.user, db.read, db.write] {
+    let _ = stack_admin()?
+    db.transaction(() => {
+      if db.count("StackAccount", role: "admin", id_ne: id) == 0 { return err("$last_admin$") }
+      if !db.delete("StackAccount", id) { return err("404: $not_found$") }
+      ok(true)
+    })
+  }
+}
+
+// Interface
+fn stack_optional(text: String) -> Option<String> { if text.trim().is_empty() { None } else { Some(text.trim()) } }
+
+// Errors carry their HTTP status, as in "404: ...". People only read the text.
+fn stack_text(reason: String) -> String { if reason.starts_with("40") && reason.contains(": ") { reason.slice(5, reason.len()) } else { reason } }
+
+// Sends people without a session to the sign-in page and returns the text to show.
+fn stack_failed(reason: String) -> String uses [ui] {
+  if reason.starts_with("401") || reason.starts_with("Unauthorized") {
+    ui.clear_token()
+    ui.navigate("/sign-in")
+  }
+  stack_text(reason)
+}
+
+// The frame of every page. Use it for your own views: StackShell(section: "/reports", title: "Reports") { ... }
+view StackShell(section: String, title: String) uses [ui, net, storage.local] {
+  state name: String = ""
+  state admin: Bool = false
+  state menu: Bool = false
+
+  on_mount {
+    if ui.get_token() == "" { ui.navigate("/sign-in") return }
+    name = storage.get("smokestack.name")
+    admin = storage.get("smokestack.admin") == "true"
+  }
+  fn leave() uses [ui, net, storage.local] {
+    let _ = StackAccounts.sign_out()
+    storage.remove("smokestack.name")
+    storage.remove("smokestack.admin")
+    ui.clear_token()
+    ui.navigate("/sign-in")
+  }
+  render {
+    Page(title: "{title} · $app$", lang: "$lang$", width: "full", class: "smokestack") {
+      Column(class: if menu { "s-side s-side-open" } else { "s-side" }) {
+        Row(class: "s-brand", compact: "keep") {
+          Text("$mark$", class: "s-mark")
+          Text("$app$", class: "s-brand-name")
+        }
+        Column(class: "s-nav") {
+$nav$
+        }
+        Column(class: "s-nav s-nav-end") {
+          if admin { Link("$team$", to: "/team", class: "s-nav-link", current: section == "/team") }
+          Link("$account$", to: "/account", class: "s-nav-link", current: section == "/account")
+          Row(class: "s-who", compact: "keep") {
+            Text(name, class: "s-who-name")
+            Button(label: "$sign_out$", variant: "ghost", size: "sm", on_click: leave)
+          }
+        }
+      }
+      if menu { Button(label: "", accessibility_label: "$close_menu$", variant: "ghost", class: "s-scrim", on_click: () => { menu = false }) }
+      Column(class: "s-main") {
+        Row(class: "s-topbar", compact: "keep") {
+          Button(label: "$menu$", variant: "secondary", size: "sm", on_click: () => { menu = true })
+          Text("$app$", class: "s-brand-name")
+        }
+        Column(class: "s-content") { Slot() }
+      }
+    }
+  }
+}
+
+view StackSignIn() uses [ui, net, storage.local] {
+  state name: String = ""
+  state email: String = ""
+  state password: String = ""
+  state ready: Bool = false
+  state first: Bool = false
+  state busy: Bool = false
+  state problem: String = ""
+
+  on_mount {
+    if ui.get_token() != "" { ui.navigate("/") return }
+    match StackAccounts.needs_setup() {
+      Ok(answer) => { first = answer }
+      Err(reason) => { problem = stack_text(reason) }
+    }
+    ready = true
+  }
+  fn enter() uses [ui, net, storage.local] {
+    if busy { return }
+    busy = true
+    problem = ""
+    let answer = if first { StackAccounts.setup(name, email, password) } else { StackAccounts.sign_in(email, password) }
+    busy = false
+    match answer {
+      Ok(entry) => {
+        ui.set_token(entry.token)
+        storage.set("smokestack.name", entry.name)
+        storage.set("smokestack.admin", entry.admin.to_string())
+        ui.navigate("/")
+      }
+      Err(reason) => { problem = stack_text(reason) }
+    }
+  }
+  render {
+    Page(title: "$app$", lang: "$lang$", width: "full", class: "smokestack s-entry") {
+      Column(class: if ready { "s-card" } else { "s-card s-waiting" }) {
+        Text("$mark$", class: "s-mark")
+        Heading(if first { "$first_account$" } else { "$sign_in_to$" })
+        if first {
+          Text("$first_account_help$", class: "s-quiet")
+          Column(class: "s-field") {
+            Text("$name$", class: "s-label")
+            Input(value: bind name, label: "$name$", autocomplete: "name", on_submit: enter)
+          }
+        }
+        Column(class: "s-field") {
+          Text("$email$", class: "s-label")
+          Input(value: bind email, label: "$email$", kind: "email", autocomplete: "username", on_submit: enter)
+        }
+        Column(class: "s-field") {
+          Text("$password$", class: "s-label")
+          Input(value: bind password, label: "$password$", kind: "password", autocomplete: if first { "new-password" } else { "current-password" }, on_submit: enter)
+          if first { Text("$password_help$", class: "s-hint") }
+        }
+        if problem != "" { Banner(text: problem, tone: "error") }
+        Button(label: if busy { "$one_moment$" } else { if first { "$create_account$" } else { "$sign_in$" } }, disabled: busy, on_click: enter)
+      }
+    }
+  }
+}
+
+view StackTeam() uses [ui, net, storage.local] {
+  state people: List<StackAccount> = []
+  state loading: Bool = true
+  state problem: String = ""
+
+  on_mount { if ui.get_token() != "" { reload() } }
+
+  fn reload() uses [ui, net] {
+    match StackAccounts.people() {
+      Ok(found) => { people = found problem = "" }
+      Err(reason) => { problem = stack_failed(reason) }
+    }
+    loading = false
+  }
+  render {
+    StackShell(section: "/team", title: "$team$") {
+      Row(class: "s-header", justify: "between") {
+        Heading("$team$")
+        Link("$add_person$", to: "/team/new", class: "s-primary")
+      }
+      Column(class: "s-table s-cols-3") {
+        Row(class: "s-row s-head") {
+          Text("$name$", class: "s-cell")
+          Text("$email$", class: "s-cell")
+          Text("$role$", class: "s-cell")
+        }
+        if loading {
+          for line in 1..=3 { Row(class: "s-row s-skeleton", key: line.to_string()) { Text("", class: "s-cell") } }
+        } else {
+          if problem != "" {
+            Column(class: "s-notice") {
+              Text(problem)
+              Button(label: "$try_again$", variant: "secondary", size: "sm", on_click: reload)
+            }
+          }
+          for person in people {
+            Link(to: "/team/{person.id}", class: "s-row s-item", key: person.id) {
+              Text(person.name, class: "s-cell s-first")
+              Row(class: "s-cell") { Text("$email$", class: "s-tag") Text(person.email) }
+              Row(class: "s-cell s-state") { Text("$role$", class: "s-tag") Badge(text: if person.role == "admin" { "$admin$" } else { "$member$" }, tone: "neutral") }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+view StackPerson(id: String) uses [ui, net, storage.local] {
+  state person: String = ""
+  state name: String = ""
+  state email: String = ""
+  state role: String = "member"
+  state password: String = ""
+  state loading: Bool = true
+  state missing: String = ""
+  state busy: Bool = false
+  state asking: Bool = false
+  state problem: String = ""
+
+  on_mount { if ui.get_token() != "" { load() } }
+
+  fn load() uses [ui, net] {
+    if id != "" {
+      match StackAccounts.person(id) {
+        Ok(found) => {
+          person = found.name
+          name = found.name
+          email = found.email
+          role = found.role
+        }
+        Err(reason) => { missing = stack_failed(reason) }
+      }
+    }
+    loading = false
+  }
+  fn save() uses [ui, net] {
+    if busy { return }
+    busy = true
+    problem = ""
+    let sent = if id == "" { StackAccounts.add_person(name, email, role, password) } else { StackAccounts.change_person(id, name, email, role, password) }
+    busy = false
+    match sent {
+      Ok(_) => { ui.toast("$saved$") ui.navigate("/team") }
+      Err(reason) => { problem = stack_failed(reason) }
+    }
+  }
+  fn remove() uses [ui, net] {
+    if busy { return }
+    busy = true
+    let sent = StackAccounts.remove_person(id)
+    busy = false
+    asking = false
+    match sent {
+      Ok(_) => { ui.toast("$deleted$") ui.navigate("/team") }
+      Err(reason) => { problem = stack_failed(reason) }
+    }
+  }
+  render {
+    StackShell(section: "/team", title: if id == "" { "$add_person$" } else { person }) {
+      Column(class: "s-narrow") {
+        Link("$team$", to: "/team", class: "s-back")
+        Heading(if id == "" { "$add_person$" } else { person })
+        if missing != "" {
+          Column(class: "s-notice s-panel") { Text(missing) }
+        } else {
+          Column(class: if loading { "s-form s-waiting" } else { "s-form" }) {
+            Column(class: "s-field") {
+              Text("$name$", class: "s-label")
+              Input(value: bind name, label: "$name$", disabled: loading, autocomplete: "off")
+            }
+            Column(class: "s-field") {
+              Text("$email$", class: "s-label")
+              Input(value: bind email, label: "$email$", kind: "email", disabled: loading, autocomplete: "off")
+            }
+            Column(class: "s-field") {
+              Text("$role$", class: "s-label")
+              Select(value: bind role, options: ["member", "admin"], labels: ["$member$", "$admin$"], label: "$role$", disabled: loading)
+              Text("$role_help$", class: "s-hint")
+            }
+            Column(class: "s-field") {
+              Text(if id == "" { "$password$" } else { "$new_password$" }, class: "s-label")
+              Input(value: bind password, label: if id == "" { "$password$" } else { "$new_password$" }, kind: "password", disabled: loading, autocomplete: "new-password")
+              Text(if id == "" { "$password_share$" } else { "$password_keep$" }, class: "s-hint")
+            }
+            if problem != "" { Banner(text: problem, tone: "error") }
+            Row(class: "s-actions", justify: "between") {
+              Row(gap: 8) {
+                Button(label: if busy { "$saving$" } else { "$save$" }, disabled: busy || loading, on_click: save)
+                Link("$cancel$", to: "/team", class: "s-secondary")
+              }
+              if id != "" { Button(label: "$remove$", variant: "danger", disabled: busy || loading, on_click: () => { asking = true }) }
+            }
+          }
+        }
+      }
+      Modal(open: asking, title: "$remove_person$", subtitle: person, on_close: () => { asking = false }) {
+        Text("$remove_person_help$")
+        Row(class: "s-actions", justify: "end") {
+          Button(label: "$cancel$", variant: "secondary", on_click: () => { asking = false })
+          Button(label: "$remove$", variant: "danger", class: "s-danger", disabled: busy, on_click: remove)
+        }
+      }
+    }
+  }
+}
+
+view StackNewPerson() uses [ui, net, storage.local] { render { StackPerson(id: "") } }
+
+view StackMyAccount() uses [ui, net, storage.local] {
+  state name: String = ""
+  state email: String = ""
+  state current: String = ""
+  state password: String = ""
+  state busy: Bool = false
+  state problem: String = ""
+
+  on_mount { if ui.get_token() != "" { load() } }
+
+  fn load() uses [ui, net, storage.local] {
+    match StackAccounts.me() {
+      Ok(found) => {
+        name = found.name
+        email = found.email
+        storage.set("smokestack.name", found.name)
+        storage.set("smokestack.admin", (found.role == "admin").to_string())
+      }
+      Err(reason) => { problem = stack_failed(reason) }
+    }
+  }
+  fn save() uses [ui, net] {
+    if busy { return }
+    busy = true
+    problem = ""
+    let sent = StackAccounts.change_password(current, password)
+    busy = false
+    match sent {
+      Ok(_) => { current = "" password = "" ui.toast("$password_changed$") }
+      Err(reason) => { problem = stack_failed(reason) }
+    }
+  }
+  render {
+    StackShell(section: "/account", title: "$account$") {
+      Column(class: "s-narrow") {
+        Heading("$account$")
+        Text("{name} · {email}", class: "s-quiet")
+        Column(class: "s-form") {
+          Column(class: "s-field") {
+            Text("$current_password$", class: "s-label")
+            Input(value: bind current, label: "$current_password$", kind: "password", autocomplete: "current-password", on_submit: save)
+          }
+          Column(class: "s-field") {
+            Text("$new_password$", class: "s-label")
+            Input(value: bind password, label: "$new_password$", kind: "password", autocomplete: "new-password", on_submit: save)
+            Text("$password_help$", class: "s-hint")
+          }
+          if problem != "" { Banner(text: problem, tone: "error") }
+          Row(class: "s-actions") { Button(label: if busy { "$saving$" } else { "$change_password$" }, disabled: busy, on_click: save) }
+        }
+      }
+    }
+  }
+}

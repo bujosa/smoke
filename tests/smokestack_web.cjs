@@ -1,4 +1,4 @@
-// The application Zarpa writes, used through its pages: the real server and a
+// The application Smokestack writes, used through its pages: the real server and a
 // simulated browser document.
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
@@ -31,9 +31,9 @@ async function start(t, cwd) {
 }
 
 test("an administrator sets up the app, adds records and deletes one", async t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-zarpa-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "orkalio-smokestack-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  execFileSync(compiler, ["new", "zarpa", "taller", "--es"], { cwd: temp });
+  execFileSync(compiler, ["new", "smokestack", "taller", "--es"], { cwd: temp });
   const cwd = path.join(temp, "taller");
   execFileSync(compiler, ["verify", "--strict", "--minify"], { cwd });
   const base = await start(t, cwd);
@@ -70,7 +70,7 @@ test("an administrator sets up the app, adds records and deletes one", async t =
   };
   const banner = text => until(text, () => document.querySelector(".ae-banner")?.textContent.includes(text));
   const rows = count => until(`${count} rows`, () => {
-    const found = [...document.querySelectorAll(".z-item")];
+    const found = [...document.querySelectorAll(".s-item")];
     return found.length === count && found.map(row => row.textContent);
   });
 
@@ -110,7 +110,7 @@ test("an administrator sets up the app, adds records and deletes one", async t =
   // The client is in use. The dialog holds the keyboard while it is open.
   await click("Clientes");
   await at("/clientes");
-  (await until("Rosa", () => document.querySelector(".z-item"))).click();
+  (await until("Rosa", () => document.querySelector(".s-item"))).click();
   const remove = await named("button", "Eliminar");
   remove.focus();
   remove.click();

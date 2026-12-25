@@ -453,7 +453,7 @@ fn starter_catalog_matches_dry_run_generated_files_and_build_targets() {
             "routines" => vec!["console"],
             "animation" => vec!["html"],
             "api" | "endpoint" | "worker" => vec!["server"],
-            "fullstack" | "zarpa" | "simple" | "minimal" => vec!["mobile", "server", "web"],
+            "fullstack" | "smokestack" | "simple" | "minimal" => vec!["mobile", "server", "web"],
             _ => vec![kind],
         };
         let build = json(&dest, &["build", "--json"]);

@@ -29,6 +29,7 @@ pub mod resolve;
 pub mod scaffold;
 pub mod schema;
 pub mod sdk;
+pub mod smokestack;
 pub mod span;
 pub mod spec;
 pub mod svg_path;
@@ -38,7 +39,6 @@ pub mod theme;
 pub mod traits;
 pub mod type_alias;
 pub mod typeck;
-pub mod zarpa;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ pub fn analyze(name: impl Into<String>, source: impl Into<String>) -> CompileOut
     let (mut program, mut diagnostics) = parser::parse(&file.source);
     diagnostics.extend(resolve::resolve(&mut program));
     diagnostics.extend(type_alias::expand(&mut program));
-    diagnostics.extend(zarpa::expand(&mut program, &mut files));
+    diagnostics.extend(smokestack::expand(&mut program, &mut files));
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     check_program(&mut program, &file, &mut diagnostics);
     CompileOutput {
@@ -154,7 +154,7 @@ fn analyze_project(
     diagnostics.extend(resolve::resolve(&mut program));
     diagnostics.extend(type_alias::expand(&mut program));
     // Names and types are final here, so an 'app' block sees the models as they are.
-    diagnostics.extend(zarpa::expand(&mut program, &mut files));
+    diagnostics.extend(smokestack::expand(&mut program, &mut files));
     // After name resolution, so that 'config.LIMIT' already reads the constant 'LIMIT'.
     diagnostics.extend(constants::settle(&mut program.items, &program.modules));
     let primary = files.primary().clone();
