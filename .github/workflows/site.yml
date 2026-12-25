@@ -1,0 +1,40 @@
+name: Publish the website
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    # GitHub Pages needs a public repository on the free plan.
+    if: ${{ !github.event.repository.private }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the website with this compiler
+        run: |
+          cargo build --release --bin smoke
+          ./target/release/smoke test site/app.smoke
+          ./target/release/smoke build site/app.smoke --target html --out site/dist
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist/html
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
