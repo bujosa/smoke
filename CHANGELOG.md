@@ -4,6 +4,8 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-25
+
 - **A name that a built-in module does not have is an error**, with the closest one as a fix. The checker accepted any member of `auth`, `ui`, `storage` and `device`, and any member of the other modules when it was not called, so `auth.usr` or `ui.tost("Saved")` only failed when the program ran.
 - `auth.user` and `auth.admin` are values. Calling them, as in `auth.admin()`, is now an error that says so.
 - Use `ui.toast` instead of `ui.alert`, which was never documented and did not exist on mobile.

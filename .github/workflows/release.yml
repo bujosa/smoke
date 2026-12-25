@@ -102,8 +102,13 @@ jobs:
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber --repo "${{ github.repository }}"
           else
+            # The notes are the section of this version in the changelog, with links that work outside of it.
+            awk -v start="## [${TAG#v}]" 'index($0, "## [") == 1 { on = index($0, start) == 1; next } on' \
+              source/CHANGELOG.md \
+              | sed -E "s~\]\(([^):#][^):]*)\)~](https://github.com/${GITHUB_REPOSITORY}/blob/$TAG/\1)~g" > notes.md
+            test -s notes.md
             gh release create "$TAG" artifacts/* \
               --repo "${{ github.repository }}" \
               --title "Smoke $TAG" \
-              --generate-notes
+              --notes-file notes.md
           fi
