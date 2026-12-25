@@ -15,11 +15,11 @@ Open any `.smoke` file to get:
 
 ### From VSIX
 ```bash
-code --install-extension smoke-vscode-1.8.0.vsix --force
+code --install-extension smoke-vscode-1.10.0.vsix --force
 # Cursor
-cursor --install-extension smoke-vscode-1.8.0.vsix --force
+cursor --install-extension smoke-vscode-1.10.0.vsix --force
 # Antigravity
-agy --install-extension smoke-vscode-1.8.0.vsix --force
+agy --install-extension smoke-vscode-1.10.0.vsix --force
 ```
 
 Or in the editor: **Extensions → `...` → Install from VSIX…**
@@ -42,7 +42,7 @@ Open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) or click **`Smoke`** i
 | **Smoke: Verify Project** | Runs `check` + `test` + `build` on the project |
 | **Smoke: Auto-Fix Current File** | Applies deterministic compiler fixes (`smoke fix`) |
 | **Smoke: Generate Module** | Previews and creates a `model`, `service`, `view`, or `crud` module |
-| **Smoke: New Project** | Scaffolds a project from the 13 built-in starters |
+| **Smoke: New Project** | Creates a project from one of the built-in starters |
 | **Smoke: Check Runtimes (Doctor)** | Checks Node, Bun, and SQLite availability |
 | **Smoke: Restart Language Server** | Restarts `smoke lsp` without reloading the editor |
 

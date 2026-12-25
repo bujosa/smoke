@@ -22,11 +22,18 @@ jobs:
           node-version: "22"
       - name: Run compiler tests with Node.js
         run: AETHER_TEST_RUNTIME=node cargo test
+      - name: Check the installer
+        run: node --test tests/installer.cjs
       - uses: oven-sh/setup-bun@v2
       - name: Check generated applications with Bun
         run: AETHER_TEST_RUNTIME=bun cargo test --test quality_tests --test toco_tests --test task_groups
       - name: Build release compiler
         run: cargo build --release --bins
+      - name: Run the Linux download on old and small systems
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --bin smoke --target x86_64-unknown-linux-musl
+          bash scripts/check-linux.sh target/x86_64-unknown-linux-musl/release/smoke
       - name: Check the generated notes and file uploads
         run: |
           npm install --prefix "$RUNNER_TEMP/notes-ui" --ignore-scripts --no-audit --no-fund --no-save jsdom@26.1.0

@@ -18,14 +18,22 @@ detect_target() {
   case "$os:$arch" in
     Darwin:arm64|Darwin:aarch64) echo "aarch64-apple-darwin" ;;
     Darwin:x86_64)               echo "x86_64-apple-darwin" ;;
-    Linux:x86_64|Linux:amd64)    echo "x86_64-unknown-linux-gnu" ;;
-    Linux:aarch64|Linux:arm64)   echo "aarch64-unknown-linux-gnu" ;;
+    Linux:x86_64|Linux:amd64)    echo "x86_64-unknown-linux-musl" ;;
+    Linux:aarch64|Linux:arm64)   echo "aarch64-unknown-linux-musl" ;;
     *)                           echo "" ;;
   esac
 }
 
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  fi
+}
+
 install_prebuilt() {
-  local target url tmp
+  local target url tmp expected actual
   target="$(detect_target)"
   [ -n "$target" ] || return 1
   command -v curl >/dev/null 2>&1 || return 1
@@ -33,9 +41,21 @@ install_prebuilt() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
   echo "Downloading prebuilt Smoke (${target})…"
-  url="https://github.com/${REPO}/releases/latest/download/smoke-${target}.tar.gz"
-  if ! curl -fsSL "$url" -o "$tmp/smoke.tar.gz" 2>/dev/null; then
-    return 1
+  url="https://github.com/${REPO}/releases/latest/download"
+  curl -fsSL "$url/smoke-${target}.tar.gz" -o "$tmp/smoke.tar.gz" 2>/dev/null || return 1
+  curl -fsSL "$url/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt" 2>/dev/null || return 1
+  expected="$(awk -v name="smoke-${target}.tar.gz" '$2 == name { print $1 }' "$tmp/SHA256SUMS.txt")"
+  actual="$(sha256_of "$tmp/smoke.tar.gz")"
+  if [ -z "$actual" ]; then
+    echo "Cannot check the download: install sha256sum or shasum." >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+  if [ "$expected" != "$actual" ]; then
+    echo "The download does not match its checksum, so nothing was installed." >&2
+    echo "Try again. If it happens twice, report it at https://github.com/${REPO}/issues" >&2
+    rm -rf "$tmp"
+    exit 1
   fi
   tar -xzf "$tmp/smoke.tar.gz" -C "$tmp"
   [ -x "$tmp/smoke" ] || return 1
