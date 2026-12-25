@@ -7,6 +7,8 @@ smoke dev site/app.smoke
 smoke build site/app.smoke --target html --out site/dist
 ```
 
+`.github/workflows/site.yml` publishes it to GitHub Pages when `site/` changes on `main`. It is skipped while the repository is private, because GitHub Pages needs a public one on the free plan.
+
 | File | What it has |
 | --- | --- |
 | `app.smoke` | The page |
