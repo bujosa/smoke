@@ -264,7 +264,7 @@ service Notes {
     let (ds, dhead, dbody) = srv.request("GET", "/_aether/docs", "", &[]);
     assert_eq!(ds, 200);
     assert!(dhead.to_lowercase().contains("text/html"), "{}", dhead);
-    assert!(dbody.contains("Aether API Explorer") && dbody.contains("/_aether/openapi.json"));
+    assert!(dbody.contains("<title>Aether API</title>") && dbody.contains("openapi.json"));
 
     // 3. @cache MISS -> HIT -> DB write invalidates -> MISS with fresh data -> @rate_limit 429!
     let (s1, h1, b1) = srv.request("GET", "/api/notes", "", &[]);

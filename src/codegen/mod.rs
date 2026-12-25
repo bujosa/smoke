@@ -13,6 +13,23 @@ __envNames.forEach((__prefix, __i) => {
 });
 "#;
 
+/// The page that lists the routes of a program and sends requests to them. It
+/// reads the `openapi.json` next to it, so every server can use the same file.
+pub(crate) fn api_page(program: &crate::ast::Program) -> String {
+    let title = format!("{} API", crate::brand::Brand::for_program(program).title());
+    include_str!("api_page.html").replace("{{title}}", &title)
+}
+
+/// The same page as a JavaScript constant. It keeps its lines, because Node.js
+/// prints the whole line of a startup error and minified code has few of them.
+pub(crate) fn api_page_js(program: &crate::ast::Program) -> String {
+    let text = api_page(program)
+        .replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace("${", "\\${");
+    format!("const __aeApiPage = `{text}`;\n")
+}
+
 mod appkit;
 pub mod c_backend;
 pub(crate) mod c_generics;
