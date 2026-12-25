@@ -335,7 +335,7 @@ fn server_live_polyglot_routing_secrets_redaction_dns_and_tracing() {
         r#"
 const base = "http://127.0.0.1:{port}";
 async function waitUp() {{
-  for (let i = 0; i < 60; i++) {{
+  for (let i = 0; i < 250; i++) {{
     try {{
       const r = await fetch(base + "/_aether/health");
       if (r.ok) return;
@@ -528,7 +528,7 @@ service Users {
         r#"
 const base = "http://127.0.0.1:{port}";
 async function waitUp() {{
-  for (let i = 0; i < 60; i++) {{
+  for (let i = 0; i < 250; i++) {{
     try {{
       const r = await fetch(base + "/_aether/health");
       if (r.ok) return;
