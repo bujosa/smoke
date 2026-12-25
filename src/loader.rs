@@ -35,6 +35,7 @@ pub fn load_project_with_overlay(
         module_index: HashMap::new(),
         stylesheets: Vec::new(),
         themes: Vec::new(),
+        apps: Vec::new(),
         unparsed: false,
         seen_styles: HashSet::new(),
         root_dir: None,
@@ -46,6 +47,7 @@ pub fn load_project_with_overlay(
             modules: loader.modules,
             stylesheets: loader.stylesheets,
             themes: loader.themes,
+            apps: loader.apps,
             unparsed: loader.unparsed,
             ..Program::default()
         },
@@ -68,6 +70,7 @@ struct Loader<'a> {
     module_index: HashMap<PathBuf, usize>,
     stylesheets: Vec<Stylesheet>,
     themes: Vec<crate::theme::Theme>,
+    apps: Vec<crate::ast::AppDecl>,
     unparsed: bool,
     seen_styles: HashSet<PathBuf>,
     /// Directory of the entry file: the project root used to place `extern` modules in build output.
@@ -201,6 +204,7 @@ impl<'a> Loader<'a> {
         let (prog, diags) = parser::parse_with_offset(&source, base_offset);
         self.diagnostics.extend(diags);
         self.themes.extend(prog.themes);
+        self.apps.extend(prog.apps);
         self.unparsed |= prog.unparsed;
 
         let parent_dir = canonical

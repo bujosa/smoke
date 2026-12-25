@@ -115,6 +115,27 @@ page Home {
 ```
 Place model, api and page together. CRUD assigns id: String and creates TaskApi.list/by_id/create/update/remove and set_done for the flag. POST takes required fields. PUT replaces editable fields. PATCH /api/tasks/:id/done takes the desired Boolean. Page owns /, reads live data and supports one list. Optional input needs one required String. Optional checkbox needs a Bool. Use view for custom layouts.
 
+## Internal tools with Zarpa
+For an app where people sign in and manage records, declare the models and one `app` block instead of writing accounts, CRUD services, lists and forms by hand. Start with `aether new zarpa studio`.
+```aether
+enum Stage { Open, InProgress, Done }
+model Client { id: String name: String @unique email: Option<String> = None }
+@timestamps
+model Job { id: String title: String @ref(Client) @index client: String stage: Stage = Stage.Open hours: Float where hours >= 0.0 = 0.0 due: String = "" }
+
+app Studio {
+  title "North Studio"
+  lang "en"              // or "es"
+  accent "#0F766E"
+  link "Reports" -> "/reports"
+  resource Job { columns client, stage, due }
+  resource Client { write "admin" }
+}
+```
+- It adds accounts (the first one is the administrator), sign-in, a team page, `JobApi.list/by_id/create/update/remove` at `/api/jobs`, lists with search, filter and pages, forms with validation, and a test that every operation needs a session. `resource` options: `title "Jobs"` (plural, sets the address), `one "Job"`, `named_by title`, `columns a, b`, `label due "Due date"` (field or enum value), `write "members"|"admin"`. Fields with a computed default (`now()`, `uid()`) or `@secret` with a default stay out of forms. `@ref(ZarpaAccount, set_null)` points at a person.
+- In your own services start with `let me = zarpa_member()?` or `zarpa_admin()?` (`uses [auth.user, db.read]`). Wrap your own pages in `ZarpaShell(section: "/reports", title: "Reports") { ... }` (`uses [ui, net, storage.local]`). A `route` of yours replaces the page Zarpa would put there.
+- `aether eject app.ae` prints the generated source. `--write` replaces the `app` block with it. Errors in the block are `E0054`.
+
 ## Declarations
 - `import "./m.ae"` | `import "./dir"` (resolves `dir/index.ae`, `mod.ae`, or `lib.ae`) | `import "pkg"` | `import "pkg/sub"` | `import "pkg" as p` | `import { A, B as C } from "pkg"` — bare imports resolve via `aether.json` dependencies with compile-time capability sandboxing (`E0309` enforces package `permissions`).
 - `enum E { Unit, Pay(Type) }` — use `.` (`E.Unit`, `E.values()`), NEVER `::`. Unit enums (no payload variants) also provide `E.parse(text: String) -> Option<E>`, `val.to_string() -> String`, and work directly as `@get`/`@delete` path or query parameters (`Option<E>` for optional query params).
@@ -213,7 +234,7 @@ FileUpload picks one document and posts multipart data to `/_aether/upload`. The
 Prefer relative imports such as `import "./src/models"`. Import resolution tries the source file’s own extension first.
 From the project root, use `aether help --json` for commands, options and examples. Inspect allowed UI properties with `aether help ui Button --json`. Project commands take an optional `[file.ae]`. Explicit files override `aether.json` and the local `app.ae` fallback. Use `aether help build --es` for Spanish help.
 - Create and run with `aether new hello`, `cd hello`, `aether dev` for apps, `aether run` for console projects. One name creates a fullstack app. Choose a template with `aether new api catalog` or `aether new catalog --template api`.
-- Templates: fullstack (notes), simple (shared list), endpoint (GET /hello and a test), api (REST + SQLite), web (static), mobile (Expo), edge (Fetch handler), worker (local SQLite queue), minimal (one UI file), animation (Canvas to HTML), console (terminal), routines (bounded tasks, try `aether new routines demo`), package (library). Use `aether new --list --json` for examples and `aether new web demo --dry-run --json` to preview files.
+- Templates: fullstack (notes), zarpa (internal tool with accounts), simple (shared list), endpoint (GET /hello and a test), api (REST + SQLite), web (static), mobile (Expo), edge (Fetch handler), worker (local SQLite queue), minimal (one UI file), animation (Canvas to HTML), console (terminal), routines (bounded tasks, try `aether new routines demo`), package (library). Use `aether new --list --json` for examples and `aether new web demo --dry-run --json` to preview files.
 - `aether build` uses the optional app manifest `target` (fallback all = server, web and mobile). An explicit file skips manifest defaults. Use `--target` to override the destination. For libraries run `aether pkg pack`.
 - Export a single local UI page to a portable `dist/html/index.html` with `aether build --target html --minify`. Scripts and CSS are embedded. Use only local drawing or data URLs for images.
 - For one local macOS page use `aether build --target desktop` then `bash dist/desktop/build.sh` (Swift 6). Add `desktop.menubar` to the root view for a menu bar popover. Storage, time and local client.* JS externs are supported. Services, npm and additional routes require another target.
@@ -292,9 +313,10 @@ pub fn fullstack() -> String {
         .next()
         .unwrap_or(ui_all);
     format!(
-        "{}\n\nFull-stack reference (core rules + services + backend APIs + reactive views & UI controls). Use `aether spec --ui` for animation/3D or `aether spec` for the full reference.\n\n{}\n\n{}\n\n{}\n\n{}\n",
+        "{}\n\nFull-stack reference (core rules + Zarpa + services + backend APIs + reactive views & UI controls). Use `aether spec --ui` for animation/3D or `aether spec` for the full reference.\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n",
         spec_title(),
         spec_section("Core Rules"),
+        spec_section("Internal tools with Zarpa"),
         spec_section("Declarations"),
         spec_section("Backend APIs"),
         ui_core,

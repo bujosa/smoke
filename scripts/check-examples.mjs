@@ -17,7 +17,7 @@ const consoleOutput = new Map([
   ["rutinas", "Pedido 5, Pedido 2, Pedido 4, Pedido 1"],
   ["paralelo", "primero, segundo"],
 ]);
-const pages = ["archivos", "aurora", "chat", "eclipse", "luna/app", "marea", "norte/app", "ondas", "orbita", "pulso", "panel", "reservas", "tareas"];
+const pages = ["archivos", "aurora", "chat", "eclipse", "luna/app", "marea", "norte/app", "ondas", "orbita", "pulso", "panel", "reservas", "taller", "tareas"];
 const projects = [
   ...[...consoleOutput.keys(), ...pages].map(name => ["examples/" + name + ".oz", consoleOutput.get(name)]),
   ["examples/lotes.oz"], ["examples/hello.oz"], ["examples/checkout/app.oz"], ["examples/modular/app.oz"], ["examples/middleware/app.oz"], ["apps/shop.ae"], ["apps/ai-studio.ae"],

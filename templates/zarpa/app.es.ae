@@ -1,0 +1,37 @@
+enum Etapa { Prevista, EnCurso, Lista }
+
+model Cliente {
+  id: String
+  nombre: String
+  correo: String = ""
+  telefono: String = ""
+}
+
+@timestamps
+model Obra {
+  id: String
+  nombre: String
+  @ref(Cliente) @index cliente: String
+  etapa: Etapa = Etapa.Prevista
+  presupuesto: Float where presupuesto >= 0.0 = 0.0
+  fecha_entrega: String = ""
+  notas: String = ""
+}
+
+// Cuentas, permisos, API, listas y formularios para estos modelos.
+app Estudio {
+  title "{{TITLE}}"
+  lang "es"
+  accent "#0F766E"
+
+  resource Obra {
+    columns cliente, etapa, fecha_entrega
+    label EnCurso "En curso"
+    label fecha_entrega "Entrega"
+  }
+  resource Cliente { label telefono "Teléfono" }
+}
+
+test "un visitante no puede leer los clientes" {
+  assert ClienteApi.list().is_err()
+}

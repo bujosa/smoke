@@ -1,3 +1,4 @@
+mod app;
 mod simple;
 mod theme;
 
@@ -284,6 +285,7 @@ impl Parser {
     fn parse_program(&mut self) -> Program {
         let mut items = Vec::new();
         let mut themes = Vec::new();
+        let mut apps = Vec::new();
         let mut compact = simple::Declarations::default();
         let mut prints = Vec::new();
         let mut first_print = None;
@@ -358,6 +360,16 @@ impl Parser {
                 }
                 TokenKind::Ident(kw) if kw == "api" || kw == "page" => {
                     compact.parse(self);
+                }
+                TokenKind::Ident(kw)
+                    if kw == "app"
+                        && (self.peek_nth(1).kind == TokenKind::LBrace
+                            || (matches!(self.peek_nth(1).kind, TokenKind::Ident(_))
+                                && self.peek_nth(2).kind == TokenKind::LBrace)) =>
+                {
+                    if let Some(app) = self.parse_app() {
+                        apps.push(app);
+                    }
                 }
                 TokenKind::Ident(kw)
                     if kw == "type"
@@ -455,7 +467,7 @@ impl Parser {
                         kind if foreign_word_hint(kind).is_some() => {
                             foreign_word_hint(kind).unwrap()
                         }
-                        _ => "Write a statement such as 'let x = 1' or 'print(x)', or declare a fn, model, enum, service, view, route, api, page, theme, import or test.",
+                        _ => "Write a statement such as 'let x = 1' or 'print(x)', or declare a fn, model, enum, service, view, route, api, page, app, theme, import or test.",
                     };
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -489,6 +501,7 @@ impl Parser {
         Program {
             items,
             themes,
+            apps,
             unparsed: self.skipped,
             ..Program::default()
         }

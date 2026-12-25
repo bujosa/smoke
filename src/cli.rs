@@ -73,6 +73,8 @@ const GROUPS: &[([&str; 2], &[Command])] = &[
             &["--dry-run", "--json"], "generate crud Product --dry-run"),
         command("fmt", Project, "Preview formatting or write it with -w", "Muestra el formato o guárdalo con -w",
             &["--write", "-w", "--check"], "fmt --check"),
+        command("eject", Project, "Print the source behind an app block, or keep it with --write", "Muestra el código de un bloque app o quédatelo con --write",
+            &["--write"], "eject --write"),
         command("fix", Project, "Apply compiler fixes in place", "Aplica correcciones en el archivo", JSON, "fix app.ae"),
         command("outline", Project, "List what the project defines", "Lista las definiciones del proyecto", JSON, "outline"),
         command("bench", Project, "Measure compile time and output sizes", "Mide tiempos y tamaños",

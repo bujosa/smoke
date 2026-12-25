@@ -548,6 +548,9 @@ impl LspServer {
         let Some(sym) = self.lookup_symbol_at_params(params) else {
             return Json::Null;
         };
+        if let Some(block) = self.app_block(&sym.location.file_name) {
+            return block;
+        }
         let uri = sym
             .location
             .abs_path
@@ -566,6 +569,36 @@ impl LspServer {
                 ),
             ),
         ])
+    }
+
+    /// Where a declaration written by Zarpa comes from: the name in the `app`
+    /// block, because the generated text is in no file.
+    fn app_block(&self, file_name: &str) -> Option<Json> {
+        use crate::lexer::TokenKind;
+        let app = file_name.strip_prefix(crate::zarpa::FILE_PREFIX)?;
+        for fe in &self.last_files.as_ref()?.entries {
+            let Some(path) = &fe.abs_path else { continue };
+            let (tokens, _) = crate::lexer::Lexer::new(&fe.file.source).tokenize();
+            let name = tokens
+                .windows(3)
+                .find_map(|w| match (&w[0].kind, &w[1].kind) {
+                    (TokenKind::Ident(word), TokenKind::Ident(name))
+                        if word == "app" && name == app && w[2].kind == TokenKind::LBrace =>
+                    {
+                        Some(w[1].span)
+                    }
+                    _ => None,
+                });
+            if let Some(span) = name {
+                let (sl, sc) = fe.file.utf16_line_col(span.start);
+                let (el, ec) = fe.file.utf16_line_col(span.end);
+                return Some(Json::obj(vec![
+                    ("uri", Json::s(self.uri_for_path(path))),
+                    ("range", lsp_range(sl, sc, el, ec)),
+                ]));
+            }
+        }
+        None
     }
 
     fn handle_code_action(&mut self, params: Option<&JsonVal>) -> Json {
@@ -1054,6 +1087,10 @@ impl LspServer {
         };
         let mut out = Vec::new();
         for fe in &files.entries {
+            // What Zarpa writes is in no file, so there is nothing to open or edit.
+            if fe.file.name.starts_with(crate::zarpa::FILE_PREFIX) {
+                continue;
+            }
             let uri = fe
                 .abs_path
                 .as_ref()
@@ -1130,11 +1167,17 @@ impl LspServer {
         Json::Arr(locs)
     }
 
+    fn written_by_zarpa(&self, ident: &str) -> bool {
+        self.last_symbols
+            .lookup(None, ident)
+            .is_some_and(|s| s.location.file_name.starts_with(crate::zarpa::FILE_PREFIX))
+    }
+
     fn handle_prepare_rename(&mut self, params: Option<&JsonVal>) -> Json {
         let Some((canon, ident, _, local_span)) = self.ident_token_at_params(params) else {
             return Json::Null;
         };
-        if !is_renameable_ident(&ident) {
+        if !is_renameable_ident(&ident) || self.written_by_zarpa(&ident) {
             return Json::Null;
         }
         let Some(files) = &self.last_files else {
@@ -1168,7 +1211,7 @@ impl LspServer {
         let Some((_, ident, qualifier, _)) = self.ident_token_at_params(params) else {
             return Json::Null;
         };
-        if !is_renameable_ident(&ident) {
+        if !is_renameable_ident(&ident) || self.written_by_zarpa(&ident) {
             return Json::Null;
         }
         let refs = self.collect_workspace_refs(&ident, qualifier.is_some());

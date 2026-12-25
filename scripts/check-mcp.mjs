@@ -39,7 +39,7 @@ function call(tool, args, check, expectError = false) {
   });
 }
 
-const starters = ["fullstack", "simple", "endpoint", "api", "web", "mobile", "edge", "worker", "minimal", "animation", "console", "routines", "package"];
+const starters = ["fullstack", "zarpa", "simple", "endpoint", "api", "web", "mobile", "edge", "worker", "minimal", "animation", "console", "routines", "package"];
 let catalog;
 let passed = 0;
 request("initialize", { protocolVersion: "2024-11-05", capabilities: {},

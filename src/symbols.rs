@@ -696,10 +696,10 @@ impl SymbolIndex {
             out.push((info.name.clone(), info.kind, detail));
         }
         for kw in [
-            "import", "model", "api", "page", "theme", "crud", "enum", "service", "view", "route",
-            "fn", "extern", "state", "derived", "on_mount", "on_live", "render", "match", "if",
-            "else", "for", "while", "break", "continue", "let", "mut", "return", "uses",
-            "requires", "ensures", "where", "test", "assert",
+            "import", "model", "api", "app", "resource", "page", "theme", "crud", "enum",
+            "service", "view", "route", "fn", "extern", "state", "derived", "on_mount", "on_live",
+            "render", "match", "if", "else", "for", "while", "break", "continue", "let", "mut",
+            "return", "uses", "requires", "ensures", "where", "test", "assert",
         ] {
             out.push((kw.to_string(), "keyword", "Aether keyword".to_string()));
         }

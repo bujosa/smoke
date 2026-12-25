@@ -1,0 +1,32 @@
+enum Stage { Planned, Active, Done }
+
+model Client {
+  id: String
+  name: String
+  email: String = ""
+  phone: String = ""
+}
+
+@timestamps
+model Project {
+  id: String
+  name: String
+  @ref(Client) @index client: String
+  stage: Stage = Stage.Planned
+  budget: Float where budget >= 0.0 = 0.0
+  due: String = ""
+  notes: String = ""
+}
+
+// Accounts, permissions, an API, lists and forms for these models.
+app Studio {
+  title "{{TITLE}}"
+  accent "#0F766E"
+
+  resource Project { columns client, stage, due }
+  resource Client
+}
+
+test "a visitor cannot read the clients" {
+  assert ClientApi.list().is_err()
+}
