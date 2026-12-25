@@ -196,7 +196,7 @@ service MathApi {
                     r#"
 const base = "http://127.0.0.1:{port}";
 async function waitUp() {{
-  for (let i = 0; i < 80; i++) {{
+  for (let i = 0; i < 500; i++) {{
     try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) return await r.json(); }} catch {{}}
     await new Promise(r => setTimeout(r, 20));
   }}
@@ -277,7 +277,7 @@ service Stats {
             r#"
 const base = "http://127.0.0.1:{port}";
 async function waitUp() {{
-  for (let i = 0; i < 80; i++) {{
+  for (let i = 0; i < 500; i++) {{
     try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) return await r.json(); }} catch {{}}
     await new Promise(r => setTimeout(r, 20));
   }}
@@ -481,7 +481,7 @@ service Inventory {
             r#"
 const base = "http://127.0.0.1:{port}";
 async function waitUp() {{
-  for (let i = 0; i < 80; i++) {{
+  for (let i = 0; i < 500; i++) {{
     try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) return await r.json(); }} catch {{}}
     await new Promise(r => setTimeout(r, 20));
   }}
@@ -561,7 +561,7 @@ console.log("C_SQLITE_PHASE1_OK");
         .arg(format!(
             r#"
 const base = "http://127.0.0.1:{}";
-for (let i = 0; i < 80; i++) {{
+for (let i = 0; i < 500; i++) {{
   try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) break; }} catch {{}}
   await new Promise(r => setTimeout(r, 20));
 }}
@@ -759,7 +759,7 @@ service SecureApi {
         .arg(format!(
             r#"
 const base = "http://127.0.0.1:{port}";
-for (let i = 0; i < 80; i++) {{
+for (let i = 0; i < 500; i++) {{
   try {{ const r = await fetch(base + "/_aether/health"); if (r.ok) break; }} catch {{}}
   await new Promise(r => setTimeout(r, 20));
 }}

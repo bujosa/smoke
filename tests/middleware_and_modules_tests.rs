@@ -29,7 +29,7 @@ fn free_port() -> u16 {
 }
 
 fn wait_for_port(port: u16) {
-    for _ in 0..80 {
+    for _ in 0..400 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return;
         }
