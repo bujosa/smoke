@@ -1,13 +1,13 @@
 # The website of Smoke
 
-One page, written in Smoke. The build is one HTML file with its fonts, picture and code inside.
+The page at [bujosa.github.io/smoke](https://bujosa.github.io/smoke/), written in Smoke. The build is one HTML file with its fonts, picture and code inside.
 
 ```sh
 smoke dev site/app.smoke
 smoke build site/app.smoke --target html --out site/dist
 ```
 
-`.github/workflows/site.yml` publishes it to GitHub Pages when `site/` changes on `main`. It is skipped while the repository is private, because GitHub Pages needs a public one on the free plan.
+`.github/workflows/site.yml` publishes it to GitHub Pages when `site/` changes on `main`.
 
 | File | What it has |
 | --- | --- |
