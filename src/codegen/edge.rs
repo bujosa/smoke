@@ -69,6 +69,11 @@ pub fn emit_edge_worker(program: &Program) -> String {
     let mut body = String::new();
     if uses_auth {
         body.push_str("\nconst __aeEdgeSessions = new Map();\n");
+        if program_uses_ident_in_exprs(program, "auth.hmac_sha256", true)
+            && !program_uses_ident_in_exprs(program, "crypto", true)
+        {
+            body.push_str(PURE_SHA256_JS);
+        }
     }
     if program_uses_ident(program, "fs") {
         body.push_str(EDGE_FS_JS);
@@ -219,6 +224,19 @@ const auth = {
     let diff = 0;
     for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
     return diff === 0;
+  },
+  hmac_sha256(secret, payload) {
+    const text = new TextEncoder();
+    const hash = (bytes) => Uint8Array.from(__ae_pure_sha256_bytes(bytes).match(/../g), (x) => parseInt(x, 16));
+    let key = text.encode(String(secret));
+    if (key.length > 64) key = hash(key);
+    const pad = (byte, tail) => {
+      const block = new Uint8Array(64 + tail.length).fill(byte, 0, 64);
+      key.forEach((k, i) => { block[i] ^= k; });
+      block.set(tail, 64);
+      return block;
+    };
+    return __ae_pure_sha256_bytes(pad(0x5c, hash(pad(0x36, text.encode(String(payload))))));
   },
   issue_token(id, role = "user") {
     const now = Date.now();

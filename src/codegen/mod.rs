@@ -609,6 +609,14 @@ fn build_program_inner(
                 "parallel operations require a console or server runtime with server.tasks".into(),
             );
         }
+        // Workers have no scrypt, so these would only fail on the first request.
+        for call in ["auth.hash_password", "auth.verify_password"] {
+            if let Some(function) = js_expr::server_fn_using(program, call) {
+                return Err(format!(
+                    "'{call}' in '{function}' does not run on edge workers. Build with --target server or --target c, or let another service store the passwords."
+                ));
+            }
+        }
         let edge_dir = out_dir.join("edge");
         fs::create_dir_all(&edge_dir).map_err(|e| e.to_string())?;
         let worker_path = edge_dir.join("worker.mjs");
