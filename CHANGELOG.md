@@ -13,6 +13,9 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - New projects ignore their data directory in Git. The `.gitignore` of earlier starters only named `.aether-data`, so check that `.onza-data` is not in your repository.
 - C11 binaries store uploads next to the database when the data directory has an earlier name.
 
+### The website
+- [`site/`](site/README.md) is the website of Smoke, written in Smoke and built as one HTML file. The mistakes and the failed test on the page are real: a test compiles the code the page shows and compares every message.
+
 ### In the terminal and the editor
 - `smoke test` ends in white smoke when everything passed and in black smoke when something failed. **A failed test says its file, line and column**, also when the assertion is in a function of another file. `smoke test --json` and the `smoke_test` tool add `file`, `line` and `column` to each failure.
 - Errors have color in a terminal: greys, and orange for what is wrong. Pipes and files get plain text. `NO_COLOR` turns it off and `FORCE_COLOR` turns it on.
@@ -24,9 +27,12 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 ### Smokestack, the application framework
 - An `app` block turns models into an internal tool: accounts with two roles, sign-in, a team page, an HTTP API, lists with search, filter and pages, forms with validation, live updates and dark mode, in English or Spanish. It works on the JavaScript server and in C11 binaries. Read [docs/smokestack.md](docs/smokestack.md).
 - `smoke new smokestack <name>` starts a project and `smoke eject [--write]` hands over the source Smokestack writes.
+- `CodeBlock` colors `app` and `resource`.
 - `app` and `resource` are only special at the start of the block. Existing programs that use them as names keep working.
 
 ### Views
+- `Heading(level: 2)`, from 1 to 6. Every heading was the title of the page before, which left screen readers without an outline.
+- `Link(to: "#install")` goes to the `Heading` with that `control_id` and keeps the state of the page.
 - `Modal` moves the focus into the dialog, keeps Tab inside it and returns the focus when it closes.
 - `Link(current: ...)`, `Input(autocomplete: ..., on_change: ...)` and `Select(labels: ...)`.
 - The static page takes its language and theme from a `Page` inside a layout view.

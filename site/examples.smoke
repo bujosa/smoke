@@ -1,0 +1,116 @@
+// The programs on the page. `tests/site_web.cjs` compiles them and compares the messages.
+
+let APP: List<String> = [
+  r#"model Job { id: String title: String hours: Float = 0.0 }"#,
+  "",
+  r#"service Jobs {"#,
+  r#"  @get "/api/jobs""#,
+  r#"  fn all() -> List<Job> uses [db.read] { db.all("Job") }"#,
+  "",
+  r#"  @post "/api/jobs""#,
+  r#"  fn add(title: String, hours: Float) -> Job uses [db.write] {"#,
+  r#"    let job = Job(id: uid(), title: title, hours: hours)"#,
+  r#"    db.insert("Job", job)"#,
+  r#"    job"#,
+  r#"  }"#,
+  r#"}"#,
+  "",
+  r#"view Home() uses [ui, net] {"#,
+  r#"  state jobs: List<Job> = []"#,
+  r#"  on_mount { jobs = Jobs.all() }"#,
+  r#"  render {"#,
+  r#"    for job in jobs { Text(job.title) }"#,
+  r#"    Button(label: "Add", on_click: () => Jobs.add("Pump", 2.0))"#,
+  r#"  }"#,
+  r#"}"#,
+  "",
+  r#"route "/" -> Home"#
+]
+
+model Mistake {
+  name: String
+  line: Int
+  start: String
+  wrong: String
+  rest: String
+  code: String
+  message: String
+  hint: String
+}
+
+fn mistakes() -> List<Mistake> {
+  [
+    Mistake(name: "A typo", line: 18,
+      start: r#"    for job in jobs { Text(job."#, wrong: "titel", rest: ") }",
+      code: "E0110", message: "Model 'Job' has no field 'titel'", hint: "Did you mean field 'title'?"),
+    Mistake(name: "The wrong type", line: 19,
+      start: r#"    Button(label: "Add", on_click: () => Jobs.add("Pump", "#, wrong: r#""two""#, rest: "))",
+      code: "E0111", message: "Type mismatch in argument 'hours' of 'Jobs.add': expected 'Float', found 'String'",
+      hint: "Provide a value of type 'Float' instead of 'String'."),
+    Mistake(name: "The database in the page", line: 16,
+      start: r#"  on_mount { jobs = "#, wrong: r#"db.all("Job")"#, rest: " }",
+      code: "E0301", message: "Server-only effect 'db.read' used directly inside client view 'Home'",
+      hint: "Client views cannot access server capabilities like 'db' directly. Create a 'service' method and call it over RPC.")
+  ]
+}
+
+fn mistake_named(name: String) -> Mistake {
+  mistakes().find((m) => m.name == name).unwrap_or(mistakes()[0])
+}
+
+fn lines_before(line: Int) -> String { APP.slice(0, line).join("\n") }
+fn lines_after(line: Int) -> String { APP.slice(line + 1, APP.len()).join("\n") }
+
+let TEST_START: String = r#"model Line { name: String price: Float quantity: Int }
+
+fn total(lines: List<Line>) -> Float {
+  let mut sum = 0.0
+  for line in lines { sum += line.price * line.quantity }
+  sum
+}
+
+test "adds every line" {
+  let bread = Line(name: "Bread", price: 9.99, quantity: 3)"#
+
+let TEST_END: String = r#"}
+
+test "an empty cart is free" { assert total([]) == 0.0 }"#
+
+let WORKSHOP: String = r#"enum Status { Open, InProgress, Done }
+
+model Client {
+  id: String
+  name: String
+  phone: String = ""
+}
+
+model Job {
+  id: String
+  title: String
+  @ref(Client) client: String
+  status: Status = Status.Open
+  due: String = ""
+}
+
+app Workshop {
+  title "North Workshop"
+  resource Job { columns client, status, due }
+  resource Client
+}"#
+
+let TARGETS: List<List<String>> = [
+  ["--target server", "A server for Node.js or Bun, with SQLite inside"],
+  ["--target postgres", "The same server on PostgreSQL. Also mysql and mongo"],
+  ["--target c", "One native binary with the pages inside"],
+  ["--target edge", "A worker that speaks Fetch"],
+  ["--target web", "Static files"],
+  ["--target mobile", "An Expo project for iOS and Android"],
+  ["--target desktop", "A macOS app"]
+]
+
+test "each mistake changes one line of the app" {
+  for m in mistakes() {
+    assert APP[m.line].starts_with(m.start)
+    assert APP[m.line] != m.start + m.wrong + m.rest
+  }
+}

@@ -1,0 +1,142 @@
+/* Grey everywhere. The ember is only for what is wrong. */
+.site {
+  --grey: var(--bg);
+  --soot: var(--text);
+  --ash: var(--muted);
+  --line: var(--surface-border);
+  --ember: #d9430f;
+  --gutter: clamp(20px, 6vw, 88px);
+  --focus-ring: #0b0c0d;
+  gap: 0;
+  color: var(--soot);
+  background: #fff;
+  font-family: "Smoke Sans", system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.55;
+}
+.site .ae-heading {
+  max-width: 18ch;
+  color: inherit;
+  font: 600 clamp(28px, 4.2vw, 52px)/1.08 "Smoke Head", system-ui, sans-serif;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  scroll-margin-top: 32px;
+}
+.site .ae-heading:focus { outline: none; }
+.site .ae-text { color: inherit; font-size: inherit; line-height: inherit; }
+.site .lead { max-width: 58ch; color: var(--ash); font-size: 19px; }
+
+/* The first screen */
+.site .hero { color: #fff; background: var(--grey); --focus-ring: #fff; }
+.site .bar { padding: 24px var(--gutter) 0; }
+.site .icon { width: 34px; border-radius: 0; overflow: visible; }
+.site .links { flex-wrap: wrap; }
+.site .links .ae-link { color: inherit; font-size: 15px; text-decoration: none; }
+.site .links .ae-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.site .pitch { padding: 40px var(--gutter) 64px; }
+.site .pitch > .ae-col { max-width: 640px; }
+.site .pitch .ae-text { max-width: 50ch; font-size: 19px; }
+
+.site .ae-btn, .site .ae-link-button {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--soot);
+  border-radius: 0;
+  color: #fff;
+  background: var(--soot);
+  box-shadow: none;
+  font: 600 15px/42px "Smoke Sans", system-ui, sans-serif;
+  white-space: nowrap;
+  text-decoration: none;
+  transform: none;
+}
+.site .hero .ae-link-button { border-color: #fff; color: var(--soot); background: #fff; }
+.site .hero .ae-btn { border-color: #fff; color: #fff; background: transparent; }
+
+/* The sections */
+.site .band { padding: clamp(64px, 9vw, 120px) var(--gutter); }
+.site .soft { background: #f3f4f5; }
+.site .grey { color: #fff; background: var(--grey); --focus-ring: #fff; }
+.site .ae-split { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; }
+.site .proof { align-items: end; }
+.site .app-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+.site .ae-split > :last-child { position: static; }
+
+/* Code is grey, whatever it says */
+.site .ae-codeblock { border: 1px solid var(--line); border-radius: 0; background: #fff; box-shadow: none; }
+.site .ae-codeblock-head { min-height: 44px; padding: 0 12px 0 20px; border-bottom-color: var(--line); background: transparent; }
+.site .ae-codeblock-title { color: var(--ash); font: 600 13px "Smoke Mono", ui-monospace, monospace; }
+.site .ae-codeblock-copy { min-height: 32px; border: 0; border-radius: 0; color: var(--ash); background: transparent; font: 600 13px "Smoke Sans", system-ui, sans-serif; }
+.site .ae-codeblock-copy:hover { color: var(--soot); background: transparent; text-decoration: underline; text-underline-offset: 4px; }
+.site .ae-codeblock-pre {
+  padding: 20px;
+  color: #63686d;
+  font: 400 14px/1.7 "Smoke Mono", ui-monospace, monospace;
+  font-variant-ligatures: none;
+}
+.site .ae-codeblock [class^="ae-tok"] { color: inherit; font-style: normal; font-weight: 400; }
+.site .ae-codeblock .ae-tok-kw, .site .ae-codeblock .ae-tok-dec, .site .ae-codeblock .ae-tok-ty { color: #33373b; font-weight: 600; }
+
+.site .listing { overflow-x: auto; border-left: 1px solid var(--line); padding-left: 24px; }
+.site .listing .ae-codeblock { flex: none; width: auto; overflow: visible; border: 0; background: transparent; }
+.site .listing .ae-codeblock-head { display: none; }
+.site .listing .ae-codeblock-pre { padding: 0; overflow: visible; }
+.site .wrong-line .ae-codeblock-pre { min-height: 1.7em; }
+.site .wrong .ae-codeblock-pre { color: var(--ember); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 5px; }
+.site .right .ae-codeblock-pre { color: var(--soot); font-weight: 600; }
+
+.site .message { font: 400 14px/1.7 "Smoke Mono", ui-monospace, monospace; }
+.site .message .ae-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.site .message .ae-row { display: block; }
+.site .message .ae-row .ae-text { display: inline; }
+.site .message .burning { color: var(--ember); font-weight: 600; }
+.site .message .strong, .site .message .count { font-weight: 600; }
+.site .message .quiet { color: var(--ash); }
+
+.site .ae-tabs { gap: 24px; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.site .ae-tab { min-height: 44px; padding: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--ash); font-size: 16px; }
+.site .ae-tab-active { border-bottom-color: var(--soot); color: var(--soot); background: transparent; box-shadow: none; }
+
+/* The smoke says how the tests went */
+.site .verdict { position: relative; isolation: isolate; overflow: hidden; transition: color 400ms, background-color 400ms; }
+.site .verdict > smoke-canvas { position: absolute; inset: 0; z-index: -1; height: 100%; }
+.site .black { color: #fff; background: var(--soot); --ember: #ff5a1f; --ash: #b4b9be; --line: #4a4f54; --focus-ring: #fff; }
+.site .white { background: #fff; --ash: #4a4f54; }
+.site .white .listing > .ae-codeblock .ae-codeblock-pre, .site .white .wrong-line :first-child .ae-codeblock-pre { color: #4a4f54; }
+.site .black .listing > .ae-codeblock .ae-codeblock-pre, .site .black .wrong-line :first-child .ae-codeblock-pre { color: #b4b9be; }
+.site .black .ae-codeblock .ae-tok-kw, .site .black .ae-codeblock .ae-tok-ty, .site .black .right .ae-codeblock-pre { color: #fff; }
+.site .black .ae-btn { border-color: #fff; color: var(--soot); background: #fff; }
+.site .message .ae-row:last-child { margin-top: 20px; }
+
+/* Smokestack */
+.site .stack-word { width: min(100%, 440px); border-radius: 0; overflow: visible; }
+.site .shot { aspect-ratio: 9 / 5; border: 1px solid var(--line); background-size: cover; }
+.site .caption { color: var(--ash); font-size: 15px; }
+.site .for-readers { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.site .ae-table-wrap { border: 0; border-radius: 0; background: transparent; }
+.site .ae-table { font-size: 17px; }
+.site .ae-table thead th { padding: 0 24px 12px 0; border-color: var(--soot); color: var(--ash); background: transparent; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.site .ae-table tbody td { padding: 14px 24px 14px 0; border-color: var(--line); }
+.site .ae-table tbody tr:hover { background: transparent; }
+.site .ae-table tbody td:first-child { white-space: nowrap; font: 600 15px "Smoke Mono", ui-monospace, monospace; }
+
+.site .grey .ae-codeblock { max-width: 860px; color: var(--soot); }
+.site .grey .ae-codeblock-pre { color: var(--soot); }
+.site .foot { padding-top: 64px; font-size: 15px; }
+
+@media (max-width: 860px) {
+  .site .ae-split { grid-template-columns: minmax(0, 1fr); }
+  .site .pitch { flex-direction: column; padding-bottom: 48px; }
+  .site .pitch > * { align-self: flex-start; }
+}
+@media (max-width: 560px) {
+  .site .lead, .site .pitch .ae-text { font-size: 17px; }
+  .site .ae-tabs { gap: 4px 20px; }
+  .site .listing { padding-left: 16px; }
+  .site .listing .ae-codeblock-pre, .site .message, .site .app-split .ae-codeblock-pre { font-size: 12.5px; }
+  .site .ae-table tbody tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .site .ae-table tbody td { display: block; padding: 0; border: 0; }
+  .site .ae-table thead { display: none; }
+  .site .foot { flex-direction: column; align-items: flex-start; }
+}

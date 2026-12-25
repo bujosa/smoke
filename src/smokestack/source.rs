@@ -675,7 +675,7 @@ fn resource(app: &App, index: usize) -> String {
             other.many.clone()
         };
         format!(
-            "if {state}.total > 0 {{\nColumn(class: \"s-related\") {{\nHeading({}, class: \"s-section\")\nColumn(class: \"s-table s-cols-{}\") {{\nRow(class: \"s-row s-head\") {{\n{}\n}}\nfor item in {state}.items {{\nLink(to: \"/{}/{{item.id}}\", class: \"s-row s-item\", key: item.id) {{\n{}\n}}\n}}\n}}\nif {state}.total > 10 {{ Text({}, class: \"s-hint\") }}\n}}\n}}",
+            "if {state}.total > 0 {{\nColumn(class: \"s-related\") {{\nHeading({}, level: 2, class: \"s-section\")\nColumn(class: \"s-table s-cols-{}\") {{\nRow(class: \"s-row s-head\") {{\n{}\n}}\nfor item in {state}.items {{\nLink(to: \"/{}/{{item.id}}\", class: \"s-row s-item\", key: item.id) {{\n{}\n}}\n}}\n}}\nif {state}.total > 10 {{ Text({}, class: \"s-hint\") }}\n}}\n}}",
             quote(&title),
             shown.len(),
             headers(&shown),

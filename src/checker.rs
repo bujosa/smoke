@@ -139,7 +139,7 @@ pub const UI_COMPONENTS: &[(&str, &[&str])] = &[
             "padding", "variant", "width", "grow", "radius", "tone", "hide_on", "class", "key",
         ],
     ),
-    ("Heading", &["text", "control_id", "class", "key"]),
+    ("Heading", &["text", "level", "control_id", "class", "key"]),
     ("Subheading", &["text", "class", "key"]),
     ("Text", &["text", "strike", "muted", "class", "key"]),
     ("Badge", &["text", "tone", "control_id", "class", "key"]),
@@ -358,7 +358,7 @@ pub fn ui_prop_type_name(tag: &str, prop: &str) -> &'static str {
             _,
             "gap" | "padding" | "columns" | "height" | "width" | "cents" | "rows" | "max_length"
             | "duration" | "delay" | "amount" | "fps" | "time" | "seed" | "count" | "opacity"
-            | "particles" | "wind" | "intensity" | "speed",
+            | "particles" | "wind" | "intensity" | "speed" | "level",
         )
         | ("ProgressBar", "value" | "max") => "Int",
         _ => "String",

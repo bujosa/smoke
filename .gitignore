@@ -1,5 +1,6 @@
 /target
 /dist
+/site/dist
 /.aether-dev
 /.aether-data
 /.onza-data

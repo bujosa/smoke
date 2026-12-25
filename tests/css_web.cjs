@@ -150,3 +150,46 @@ route "/" -> Demo`, ".panel { gap: 33px; } .card { padding: 29px; }");
   const shape = panel.querySelector(".sky .drift svg.cloud");
   assert.equal(shape.getAttribute("viewBox"), "0 0 100 50");
 });
+
+test("headings have levels and a link to one stays on the page", async t => {
+  const win = build(t, `view Home() uses [ui] {
+  state big: Bool = false
+  state count: Int = 0
+  render {
+    Page(title: "Guide") {
+      Heading("Guide")
+      Link(to: "#install", label: "Install")
+      Button(label: "Add {count}", on_click: () => { count += 1 big = true })
+      Heading("Install", level: 2, control_id: "install")
+      Heading("On Linux", level: if big { 9 } else { 3 }, class: "part")
+    }
+  }
+}
+view Other() uses [ui] { render { Page(title: "Other") { Heading("Other") } } }
+route "/other" -> Other
+route "/" -> Home`);
+  const { document: doc } = win;
+  const outline = () => [...doc.querySelectorAll("h1, h2, h3, h4, h5, h6")].map(h => h.localName + " " + h.textContent);
+  assert.deepEqual(outline(), ["h1 Guide", "h2 Install", "h3 On Linux"]);
+  const part = doc.querySelector("h3.part");
+  assert.ok(part.matches(".ae-heading.ae-heading-3"));
+
+  doc.querySelector("button").click();
+  await new Promise(setImmediate);
+  assert.deepEqual(outline(), ["h1 Guide", "h2 Install", "h6 On Linux"], "a level outside 1 to 6 is the nearest one");
+
+  const link = doc.querySelector("a");
+  assert.equal(doc.getElementById(link.getAttribute("href").slice(1)).textContent, "Install");
+  link.click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  win.dispatchEvent(new win.PopStateEvent("popstate"));
+  assert.equal(win.location.hash, "#install");
+  assert.equal(doc.querySelector("button").textContent, "Add 1", "the state of the page survives");
+
+  win.history.pushState({}, "", "/other");
+  win.dispatchEvent(new win.PopStateEvent("popstate"));
+  assert.deepEqual(outline(), ["h1 Other"]);
+  win.history.pushState({}, "", "/#install");
+  win.dispatchEvent(new win.PopStateEvent("popstate"));
+  assert.equal(doc.querySelector("h1").textContent, "Guide");
+});

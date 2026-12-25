@@ -1,0 +1,159 @@
+// The website of Smoke, written in Smoke. Build it with `smoke build --target html`.
+import "./assets.css"
+import "./site.css"
+import "./drawing.smoke"
+import "./examples.smoke"
+
+let REPO: String = "https://github.com/bujosa/onza"
+let INSTALL: String = "curl -fsSL https://raw.githubusercontent.com/bujosa/onza/main/install.sh | bash"
+
+theme Grey {
+  primary: "#0B0C0D"
+  on_primary: "#FFFFFF"
+  background: "#72777D"
+  text: "#0B0C0D"
+  muted: "#5C6166"
+  surface: "#FFFFFF"
+  border: "#DFE2E5"
+}
+
+view Home() uses [ui] {
+  state still: Bool = false
+  state chosen: String = "A typo"
+  state fixed: Bool = false
+
+  derived mistake = mistake_named(chosen)
+
+  fn choose(name: String) uses [ui] { chosen = name }
+  fn freeze() uses [ui] { still = !still }
+  fn fix() uses [ui] { fixed = !fixed }
+
+  render {
+    Page(title: "Smoke, see it before it burns", lang: "en", theme: "Grey", width: "full", class: "site") {
+      Column(class: "hero", gap: 0) {
+        Row(class: "bar", justify: "between", align: "center") {
+          Scene(width: 100, height: 128, alt: "Smoke", class: "icon") { Shape(path: ICON, fill: "#FFFFFF") }
+          Row(class: "links", gap: 24, compact: "keep") {
+            Link(to: "#stack", label: "Smokestack")
+            Link(to: "{REPO}/tree/main/docs", label: "Docs")
+            Link(to: REPO, label: "Source")
+          }
+        }
+        Canvas(width: 1200, height: 540, duration: 20000, fps: 30, paused: still, background: "#72777D",
+          alt: "The word smoke, with smoke rising from its letters") {
+          for i in 0..42 {
+            Shape(path: word_at(i, progress), fill: "#FFFFFF", opacity: haze(i))
+          }
+          Shape(path: word_at(42, progress), fill: "#FFFFFF")
+        }
+        Row(class: "pitch", justify: "between", align: "end", gap: 32) {
+          Column(gap: 16) {
+            Heading("See it before it burns.")
+            Text("One language for the server, the page and the phone. The compiler reads the three together and points at what is wrong before anything runs.")
+          }
+          Row(gap: 8, compact: "keep") {
+            Link(to: "#start", label: "Install", variant: "button")
+            Button(label: if still { "Play smoke" } else { "Pause smoke" }, variant: "ghost", on_click: freeze)
+          }
+        }
+      }
+
+      Column(class: "band paper", gap: 24) {
+        Heading("Your code is grey. The mistake is not.", level: 2)
+        Text("Below is a whole app: a table in the database, an API and a page. Choose a mistake.", class: "lead")
+        Tabs(items: mistakes().map((m) => m.name), active: chosen, on_change: choose)
+        Split(gap: 40, class: "proof") {
+          Column(class: "listing", gap: 0) {
+            CodeBlock(code: lines_before(mistake.line), lang: "smoke", copyable: false)
+            Row(class: "wrong-line", gap: 0, compact: "keep") {
+              CodeBlock(code: mistake.start, lang: "smoke", copyable: false)
+              CodeBlock(code: mistake.wrong, lang: "text", copyable: false, class: "wrong")
+              CodeBlock(code: mistake.rest, lang: "smoke", copyable: false)
+            }
+            CodeBlock(code: lines_after(mistake.line), lang: "smoke", copyable: false)
+          }
+          Column(class: "message", gap: 4) {
+            Row(gap: 0, align: "baseline") {
+              Text("error[{mistake.code}]", class: "burning")
+              Text(": {mistake.message}", class: "strong")
+            }
+            Text("  --> app.smoke:{mistake.line + 1}:{mistake.start.len() + 1}")
+            Text("  = hint: {mistake.hint}")
+          }
+        }
+      }
+
+      Column(class: if fixed { "band verdict white" } else { "band verdict black" }, gap: 24) {
+        Canvas(width: 960, height: 540, duration: 24000, fps: 24, paused: still, alt: "Smoke") {
+          Shader(color: if fixed { "#FFFFFF" } else { "#0B0C0D" }, accent: if fixed { "#DFE2E5" } else { "#2B2F33" },
+            field: 0.5 + 0.5 * math.sin(4.0 * u + 2.2 * math.sin(3.0 * v - 2.0 * math.pi() * progress + 1.3 * math.sin(4.0 * u + 2.0 * math.pi() * progress)) + 1.6 * math.cos(5.0 * v + 2.0 * u + 2.0 * math.pi() * progress)))
+        }
+        Heading(if fixed { "White smoke." } else { "Black smoke." }, level: 2)
+        Text("Tests live next to the code. When one fails you get its line and both values.", class: "lead")
+        Split(gap: 40) {
+          Column(class: "listing", gap: 0) {
+            CodeBlock(code: TEST_START, lang: "smoke", copyable: false)
+            Row(class: "wrong-line", gap: 0, compact: "keep") {
+              CodeBlock(code: "  assert total([bread]) == ", lang: "smoke", copyable: false)
+              CodeBlock(code: if fixed { "29.97" } else { "30.0" }, lang: "text", copyable: false, class: if fixed { "right" } else { "wrong" })
+            }
+            CodeBlock(code: TEST_END, lang: "smoke", copyable: false)
+          }
+          Column(class: "message", gap: 4) {
+            Text("$ smoke test", class: "quiet")
+            if fixed {
+              Text("  PASS  adds every line")
+            } else {
+              Row(gap: 0, align: "baseline") {
+                Text("  FAIL", class: "burning")
+                Text("  adds every line", class: "strong")
+              }
+              Text("        Assertion failed: total([bread]) == 30.0")
+              Text("          left:  29.97")
+              Text("          right: 30")
+              Text("        at cart.smoke:11:3")
+            }
+            Text("  PASS  an empty cart is free")
+            Text(if fixed { "White smoke. 2 passed, 0 failed" } else { "Black smoke. 1 passed, 1 failed" }, class: "count")
+            Row { Button(label: if fixed { "Break it again" } else { "Fix the test" }, on_click: fix) }
+          }
+        }
+      }
+
+      Column(class: "band soft", gap: 24) {
+        Scene(width: 790, height: 114, alt: "Smokestack", class: "stack-word") { Shape(path: SMOKESTACK, fill: "#0B0C0D") }
+        Heading("Say what people work with. Get the app.", level: 2, control_id: "stack")
+        Text("Smokestack is the framework. Its app block turns your models into an internal tool with accounts, permissions, an API, lists and forms.", class: "lead")
+        Split(gap: 40, class: "app-split") {
+          CodeBlock(code: WORKSHOP, lang: "smoke", title: "workshop.smoke")
+          Column(gap: 12) {
+            Column(class: "shot") { Text("The list of jobs of North Workshop, with search, a filter by status and a button to add one.", class: "for-readers") }
+            Text("This is the app those lines make. Nothing else was written.", class: "caption")
+          }
+        }
+        Text("It writes plain Smoke. The command smoke eject shows you that source, and can leave it in your project to change by hand.", class: "lead")
+      }
+
+      Column(class: "band paper", gap: 24) {
+        Heading("One program, wherever it has to run.", level: 2)
+        Table(columns: ["Build", "What you get"], rows: TARGETS)
+      }
+
+      Column(class: "band grey", gap: 24) {
+        Heading("Light it.", level: 2, control_id: "start")
+        CodeBlock(code: INSTALL, lang: "sh", title: "Install")
+        CodeBlock(code: "smoke new hello\ncd hello\nsmoke dev", lang: "sh", title: "Your first app")
+        Row(class: "foot", justify: "between", gap: 24) {
+          Text("Smoke was called Onza until version 1.9.0. MIT license.")
+          Row(class: "links", gap: 24) {
+            Link(to: "{REPO}/tree/main/docs", label: "Docs")
+            Link(to: "{REPO}/tree/main/examples", label: "Examples")
+            Link(to: REPO, label: "Source")
+          }
+        }
+      }
+    }
+  }
+}
+
+route "/" -> Home

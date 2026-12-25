@@ -193,6 +193,9 @@ fn invalid_programs_fail_before_codegen() {
         ("E0106", r#"model User { id: String name: String } fn f() { User("u1") }"#),
         ("E0102", r#"model Note { text: String } fn f() { Note("one", "two") }"#),
         ("E0102", r#"model Note { text: String } fn f() { Note("once", text: "twice") }"#),
+        ("E0137", r#"view V() uses [ui] { render { Heading("Hi", level: 7) } }"#),
+        ("E0137", r#"view V() uses [ui] { render { Heading("Hi", level: 0) } }"#),
+        ("E0111", r#"view V() uses [ui] { render { Heading("Hi", level: "2") } }"#),
     ] {
         let output = analyze("bad.oki", src);
         assert!(output.diagnostics.iter().any(|d| d.code == code), "{code} {src}: {:?}", output.diagnostics);

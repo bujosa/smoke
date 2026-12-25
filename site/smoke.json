@@ -1,0 +1,5 @@
+{
+  "name": "smoke-site",
+  "entry": "app.smoke",
+  "target": "html"
+}
