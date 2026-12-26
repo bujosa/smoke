@@ -177,6 +177,30 @@ En `match` e `if let`, puedes usar `ok(n)`, `err(e)`, `some(n)` y `none`, o las 
 
 Cuando una función devuelve un valor, cada rama debe producirlo o salir de la función. Una rama que solo llama a `print` devuelve `Void`. El valor de respaldo de `unwrap_or` debe coincidir con el valor de éxito. En `Result<T, E>`, `?` también comprueba que la función acepta el error propagado.
 
+### Si vienes de otro lenguaje
+
+El compilador reconoce la forma de otros lenguajes y dice cómo se escribe en Smoke. Casi siempre es el error `E0037` y `smoke fix` hace el cambio.
+
+| En otro lenguaje | En Smoke |
+|---|---|
+| `\|x\| x + 1`, `lambda x: x + 1`, `function(x) { … }` | `(x) => x + 1` o `x => x + 1` |
+| `n > 0 ? a : b` | `if n > 0 { a } else { b }` |
+| `nombre ?? "Ana"` | `nombre.unwrap_or("Ana")` |
+| `usuario?.nombre` | `if let some(u) = usuario { u.nombre }` |
+| `String?`, `string \| null` | `Option<String>` |
+| `Int[]`, `[Int]`, `Array<Int>`, `Vec<Int>` | `List<Int>` |
+| `and`, `or`, `not`, `===` | `&&`, `\|\|`, `!`, `==` |
+| `x in lista` | `lista.contains(x)` |
+| `lista[1:3]` | `lista.slice(1, 3)` |
+| `[...lista, x]`, `{...usuario, nombre: "Ana"}` | `lista.concat([x])`, `usuario.with(nombre: "Ana")` |
+| `for (let i = 0; i < 3; i++)`, `for i in range(3)` | `for i in 0..3` |
+| `struct`, `class`, `interface` | `model`, con sus funciones en un `impl` |
+| `switch`, `when` | `match` |
+| `try`, `catch`, `throw` | devuelve `Result` y pasa el error con `?` |
+| `<Text>Hola</Text>` | `Text("Hola")` |
+
+`<`, `<=`, `>` y `>=` comparan dos números o dos textos. Para un rango escribe las dos comparaciones: `1 < n && n < 5`.
+
 ### Tareas con un plazo compartido
 
 ```smoke

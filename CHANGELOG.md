@@ -4,6 +4,14 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 
 ## [Unreleased]
 
+### The first mistakes say what to write
+- **Code written as in another language gets one error that says how Smoke writes it**, and `smoke fix` makes the change in most cases. It knows the usual forms of JavaScript, TypeScript, Python, Rust, Go, Swift, Kotlin, Java and JSX: `a ? b : c`, `??`, `|x| x + 1`, `String?`, `Int[]`, `for (let i = 0; …)`, `items[1:3]`, `[...items]`, `class`, `switch`, `try`, `throw`, `elif`, tags in a view and others. The code is `E0037`. [The table is in the language reference](docs/LANGUAGE_SPEC.md#si-vienes-de-otro-lenguaje).
+- About a third of these forms had an error without a hint before, and some hints pointed to the wrong place. A test keeps more than 200 of these programs with the exact answer of the compiler.
+- A lambda with one parameter needs no parentheses: `items.map(n => n + 1)`.
+- `on_click: save()` says once that the event needs a function, and `smoke fix` writes `save` or `() => save(1)`.
+- A type that does not fit says how to convert it: `.to_string()`, `.parse_int()`, `.unwrap_or(…)`, `some(…)` or `ok(…)`.
+- **`<`, `<=`, `>` and `>=` check their types.** They compare two numbers or two texts. `1 < n < 5` was accepted and was always true.
+
 ## [1.10.2] - 2026-12-25
 
 - **A name that a built-in module does not have is an error**, with the closest one as a fix. The checker accepted any member of `auth`, `ui`, `storage` and `device`, and any member of the other modules when it was not called, so `auth.usr` or `ui.tost("Saved")` only failed when the program ran.

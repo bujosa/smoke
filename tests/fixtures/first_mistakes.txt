@@ -1,0 +1,3278 @@
+######## lam_rust
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map(|x| x + 1)
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => x + 1)
+}
+
+######## lam_rust0
+view App() uses [ui] {
+  render {
+    Button(label: "Save", on_click: || ui.toast("Hi"))
+  }
+}
+>>>>>>>> says
+3: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+view App() uses [ui] {
+  render {
+    Button(label: "Save", on_click: () => ui.toast("Hi"))
+  }
+}
+
+######## lam_py
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map(lambda x: x + 1)
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => x + 1)
+}
+
+######## lam_fn
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map(fn(x) { x + 1 })
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => { x + 1 })
+}
+
+######## lam_function
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map(function(x) { return x + 1 })
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => { return x + 1 })
+}
+
+######## lam_swift
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map({ x in x + 1 })
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>'
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => x + 1)
+}
+
+######## ty_opt
+fn f(x: String?) -> String {
+  "a"
+}
+>>>>>>>> says
+1: E0037 The type is written Option<...>
+   A value that may be missing has type Option<T>. It holds some(value) or none.
+>>>>>>>> smoke fix
+fn f(x: Option<String>) -> String {
+  "a"
+}
+
+######## ty_optfield
+model User {
+  id: String
+  nick: String?
+}
+>>>>>>>> says
+3: E0037 The type is written Option<...>
+   A value that may be missing has type Option<T>. It holds some(value) or none.
+>>>>>>>> smoke fix
+model User {
+  id: String
+  nick: Option<String>
+}
+
+######## ty_optts
+model User {
+  id: String
+  nick?: String
+}
+>>>>>>>> says
+3: E0037 'nick' may be missing, so its type is Option<...>
+   Write 'name: Option<String>'. It holds some(value) or none.
+>>>>>>>> smoke fix
+model User {
+  id: String
+  nick: Option<String>
+}
+
+######## ty_array
+fn f(x: String[]) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 The type is written List<...>
+   Write List<String> for a list of texts.
+>>>>>>>> smoke fix
+fn f(x: List<String>) -> Int {
+  1
+}
+
+######## ty_array2
+fn f(x: [String]) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 The type is written List<...>
+   Write List<String> for a list and Map<String, Int> for a map.
+>>>>>>>> smoke fix
+fn f(x: List<String>) -> Int {
+  1
+}
+
+######## ty_tuple
+fn f() -> (Int, String) {
+  (1, "a")
+}
+>>>>>>>> says
+1: E0037 There are no tuples
+   Give each value a name in a model: 'model Pair { count: Int  name: String }', and return Pair(count: 1, name: "a").
+
+######## ty_union
+fn f(x: String | Int) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 A value has one type
+   Declare the forms it can take with an enum: 'enum Id { Number(Int)  Text(String) }'.
+
+######## ty_unionnull
+fn f(x: String | null) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 A value has one type
+   A value that may be missing has type Option<T>. It holds some(value) or none.
+>>>>>>>> smoke fix
+fn f(x: Option<String>) -> Int {
+  1
+}
+
+######## ty_string
+fn f(x: string) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'string'
+   The type is called 'String' here.
+>>>>>>>> smoke fix
+fn f(x: String) -> Int {
+  1
+}
+
+######## ty_number
+fn f(x: number) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'number'
+   Write Int for whole numbers or Float for numbers with decimals.
+
+######## ty_bool
+fn f(x: boolean) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'boolean'
+   The type is called 'Bool' here.
+>>>>>>>> smoke fix
+fn f(x: Bool) -> Int {
+  1
+}
+
+######## ty_int
+fn f(x: int) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'int'
+   The type is called 'Int' here.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  1
+}
+
+######## ty_i32
+fn f(x: i32) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'i32'
+   The type is called 'Int' here.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  1
+}
+
+######## ty_vec
+fn f(x: Vec<Int>) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'Vec'
+   The type is called 'List' here.
+>>>>>>>> smoke fix
+fn f(x: List<Int>) -> Int {
+  1
+}
+
+######## ty_arraygen
+fn f(x: Array<Int>) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'Array'
+   The type is called 'List' here.
+>>>>>>>> smoke fix
+fn f(x: List<Int>) -> Int {
+  1
+}
+
+######## ty_dict
+fn f(x: Dict<String, Int>) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0101 Unknown type 'Dict'
+   The type is called 'Map' here.
+>>>>>>>> smoke fix
+fn f(x: Map<String, Int>) -> Int {
+  1
+}
+
+######## ty_str
+fn f(x: &str) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0002 Unexpected character '&'
+   There are no references. Write the value or its type directly.
+1: E0101 Unknown type 'str'
+   The type is called 'String' here.
+>>>>>>>> smoke fix
+fn f(x: String) -> Int {
+  1
+}
+
+######## ty_fn
+fn f(x: fn(Int) -> Int) -> Int {
+  x(1)
+}
+>>>>>>>> says
+1: E0037 There is no type for a function
+   The event of a view is an Action: 'on_save: Action' or 'on_save: Action<String>'. Elsewhere, call the function by its name.
+
+######## ty_ret_colon
+fn f(x: Int): Int {
+  x
+}
+>>>>>>>> says
+1: E0037 Use '->' before the type a function gives back
+   Write 'fn name(a: Int) -> Int { ... }'.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  x
+}
+
+######## ty_noannot
+fn f(x) -> Int {
+  1
+}
+>>>>>>>> says
+1: E0010 Parameter 'x' needs a type
+   Write 'x: Int', 'x: String', 'x: List<Int>' or a model name. Only lambdas such as (x) => x * 2 can leave the type out.
+
+######## ty_void
+fn f(x: Int) -> void {
+  print("a")
+}
+>>>>>>>> says
+1: E0101 Unknown type 'void'
+   The type is called 'Void' here.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Void {
+  print("a")
+}
+
+######## ty_void2
+fn f(x: Int) -> Void {
+  print("a")
+}
+>>>>>>>> says
+it is right
+
+######## ty_unit
+fn f(x: Int) -> () {
+  print("a")
+}
+>>>>>>>> says
+1: E0037 A function that gives nothing back has no '->'
+   Remove it, or write Void.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Void {
+  print("a")
+}
+
+######## de_function
+function f(x: Int) -> Int {
+  x
+}
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'function'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  x
+}
+
+######## de_func
+func f(x: Int) -> Int {
+  x
+}
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'func'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  x
+}
+
+######## de_def
+def f(x: Int) -> Int {
+  x
+}
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'def'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  x
+}
+
+######## de_fun
+fun f(x: Int) -> Int {
+  x
+}
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'fun'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+>>>>>>>> smoke fix
+fn f(x: Int) -> Int {
+  x
+}
+
+######## de_struct
+struct P {
+  x: Int
+}
+>>>>>>>> says
+1: E0012 Unexpected 'struct' at the top level
+   Declare data with 'model Name { field: Type }'.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+
+######## de_class
+class P {
+  x: Int
+}
+>>>>>>>> says
+1: E0012 Unexpected 'class' at the top level
+   Declare data with 'model Name { field: Type }'.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+
+######## de_interface
+interface P {
+  x: Int
+}
+>>>>>>>> says
+1: E0012 Unexpected 'interface' at the top level
+   Declare data with 'model Name { field: Type }'.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+
+######## de_data
+data P {
+  x: Int
+}
+>>>>>>>> says
+1: E0012 Unexpected 'data' at the top level
+   Declare data with 'model Name { field: Type }'.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+
+######## de_typeobj
+type P = {
+  x: Int
+}
+>>>>>>>> says
+1: E0012 Unexpected 'type' at the top level
+   Declare data with 'model Name { field: Type }'.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+
+######## de_component
+component App() {
+  render {
+    Text("a")
+  }
+}
+>>>>>>>> says
+1: E0037 Use 'view' instead of 'component'
+   Declare a piece of the interface with 'view Name() { render { ... } }'.
+>>>>>>>> smoke fix
+view App() {
+  render {
+    Text("a")
+  }
+}
+
+######## de_pubfn
+pub fn f() -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 There is no 'pub'
+   Another file can import every declaration at the top level.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  1
+}
+
+######## de_exportfn
+export fn f() -> Int {
+  1
+}
+>>>>>>>> says
+1: E0037 There is no 'export'
+   Another file can import every declaration at the top level.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  1
+}
+
+######## de_asyncfn
+async fn f() -> Int {
+  1
+}
+>>>>>>>> says
+1: E0032 Remove 'async'. Calls wait for their result automatically
+   Call the function directly. The compiler works out where to wait.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  1
+}
+
+######## de_constfn
+const f = (x: Int) => x + 1
+>>>>>>>> says
+1: E0030 Use 'let' instead of 'const'
+   A 'let' value cannot be reassigned. Write 'let mut' for one that can.
+1: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+let f = (x) => x + 1
+
+######## de_let_top
+let A = 3
+fn f() -> Int {
+  A
+}
+>>>>>>>> says
+it is right
+
+######## de_const_top
+const A = 3
+fn f() -> Int {
+  A
+}
+>>>>>>>> says
+1: E0030 Use 'let' instead of 'const'
+   A 'let' value cannot be reassigned. Write 'let mut' for one that can.
+>>>>>>>> smoke fix
+let A = 3
+fn f() -> Int {
+  A
+}
+
+######## de_main
+fn main() {
+  print("Hello")
+}
+>>>>>>>> says
+it is right
+
+######## de_import_js
+import { a } from "./b"
+fn f() -> Int {
+  1
+}
+>>>>>>>> says
+it is right
+
+######## de_use
+use std::io;
+fn f() -> Int {
+  1
+}
+>>>>>>>> says
+1: E0012 Unexpected 'use' at the top level
+   Bring in another file with 'import "./prices"', or some of its names with 'import { total } from "./prices"'.
+
+######## de_modelcomma
+model P {
+  x: Int,
+  y: Int,
+}
+>>>>>>>> says
+it is right
+
+######## de_modelsemi
+model P {
+  x: Int;
+  y: Int;
+}
+>>>>>>>> says
+it is right
+
+######## de_new
+model P {
+  x: Int
+}
+fn f() -> P {
+  new P(x: 1)
+}
+>>>>>>>> says
+5: E0037 There is no 'new'
+   Create a value with its name: User(name: "Ana").
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+fn f() -> P {
+  P(x: 1)
+}
+
+######## de_brace_lit
+model P {
+  x: Int
+}
+fn f() -> P {
+  P { x: 1 }
+}
+>>>>>>>> says
+5: E0018 'P' is created with parentheses, not braces
+   Write P(field: value, other: value). Braces only open a block or a map with quoted keys.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+fn f() -> P {
+  P(x: 1)
+}
+
+######## de_positional
+model P {
+  x: Int
+  y: Int
+}
+fn f() -> P {
+  P(1, 2)
+}
+>>>>>>>> says
+it is right
+
+######## de_objlit
+model P {
+  x: Int
+}
+fn f() -> P {
+  { x: 1 }
+}
+>>>>>>>> says
+5: E0018 Map keys are strings. Write "x" instead of x
+   A map looks like {"x": value} and is read with m["x"]. For fixed fields declare 'model Name { x: Type }' and create it with Name(x: value).
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+fn f() -> P {
+  { "x": 1 }
+}
+(another error is left)
+
+######## vi_norender
+view App() {
+  Text("Hello")
+}
+>>>>>>>> says
+2: E0037 What view 'App' shows goes inside 'render'
+   Write 'view App() { render { Text("Hello") } }'.
+>>>>>>>> smoke fix
+view App() {
+  render {
+    Text("Hello")
+  }
+}
+
+######## vi_noparen
+view App {
+  render {
+    Text("Hello")
+  }
+}
+>>>>>>>> says
+it is right
+
+######## vi_jsx
+view App() {
+  render {
+    <Text>Hello</Text>
+  }
+}
+>>>>>>>> says
+3: E0017 There are no tags in a view
+   Write Text("Hello"), or Column { Text("Hello") } to put things inside.
+
+######## vi_return
+view App() {
+  return Text("Hello")
+}
+>>>>>>>> says
+2: E0037 What view 'App' shows goes inside 'render'
+   Write 'view App() { render { Text("Hello") } }'.
+>>>>>>>> smoke fix
+view App() {
+  render {
+    Text("Hello")
+  }
+}
+
+######## vi_state_let
+view App() {
+  let count = 0
+  render {
+    Text("Hello")
+  }
+}
+>>>>>>>> says
+2: E0037 A variable of view 'App' starts with 'state'
+   Write 'state count: Int = 0' for a value that changes, or 'derived total = price * count' for one computed from others.
+>>>>>>>> smoke fix
+view App() {
+  state count = 0
+  render {
+    Text("Hello")
+  }
+}
+
+######## vi_state_notype
+view App() {
+  state count = 0
+  render {
+    Text("n {count}")
+  }
+}
+>>>>>>>> says
+it is right
+
+######## vi_usestate
+view App() {
+  const [count, setCount] = useState(0)
+  render {
+    Text("Hello")
+  }
+}
+>>>>>>>> says
+2: E0037 A 'let' names one value
+   Declare the state of a view with 'state count: Int = 0', change it with 'count = 1' and it draws again.
+
+######## vi_onclickcamel
+view App() uses [ui] {
+  render {
+    Button(label: "Save", onClick: () => ui.toast("Hi"))
+  }
+}
+>>>>>>>> says
+3: E0131 UI component 'Button' has no prop 'onClick'
+   Did you mean prop 'on_click'?
+>>>>>>>> smoke fix
+view App() uses [ui] {
+  render {
+    Button(label: "Save", on_click: () => ui.toast("Hi"))
+  }
+}
+
+######## vi_btnpos
+view App() uses [ui] {
+  render {
+    Button("Save", on_click: () => ui.toast("Hi"))
+  }
+}
+>>>>>>>> says
+it is right
+
+######## vi_div
+view App() {
+  render {
+    div {
+      Text("a")
+    }
+  }
+}
+>>>>>>>> says
+3: E0130 Unknown UI component 'div'
+   Column puts its children one below another, and Row side by side.
+>>>>>>>> smoke fix
+view App() {
+  render {
+    Column {
+      Text("a")
+    }
+  }
+}
+
+######## vi_ternary
+view App() {
+  state on: Bool = true
+  render {
+    Text(on ? "yes" : "no")
+  }
+}
+>>>>>>>> says
+4: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+view App() {
+  state on: Bool = true
+  render {
+    Text(if on { "yes" } else { "no" })
+  }
+}
+
+######## vi_and
+view App() {
+  state on: Bool = true
+  render {
+    on && Text("a")
+  }
+}
+>>>>>>>> says
+4: E0037 render chooses what to draw with 'if'
+   Write 'if done { Text("Ready") } else { Spinner() }'.
+>>>>>>>> smoke fix
+view App() {
+  state on: Bool = true
+  render {
+    if on { Text("a") }
+  }
+}
+
+######## vi_map
+view App() {
+  state xs: List<String> = []
+  render {
+    xs.map(x => Text(x))
+  }
+}
+>>>>>>>> says
+4: E0037 render draws a list with 'for'
+   Write 'for item in items { Text(item) }'.
+>>>>>>>> smoke fix
+view App() {
+  state xs: List<String> = []
+  render {
+    for x in xs { Text(x) }
+  }
+}
+
+######## vi_onclickcall
+view App() {
+  state n: Int = 0
+  fn add() {
+    n = n + 1
+  }
+  render {
+    Button(label: "Add", on_click: add())
+  }
+}
+>>>>>>>> says
+7: E0304 The prop 'on_click' of 'Button' needs a function, and this calls it while the view draws
+   Give the name without parentheses: add.
+>>>>>>>> smoke fix
+view App() {
+  state n: Int = 0
+  fn add() {
+    n = n + 1
+  }
+  render {
+    Button(label: "Add", on_click: add)
+  }
+}
+
+######## ex_nullish
+fn f(x: Option<String>) -> String {
+  x ?? "none"
+}
+>>>>>>>> says
+2: E0037 There is no '??' operator
+   Give the value to use when there is none: value.unwrap_or(other).
+>>>>>>>> smoke fix
+fn f(x: Option<String>) -> String {
+  x.unwrap_or("none")
+}
+
+######## ex_optchain
+model U {
+  name: String
+}
+fn f(x: Option<U>) -> String {
+  x?.name
+}
+>>>>>>>> says
+5: E0401 Cannot use '?' operator in a function that does not return Result or Option
+   '?' passes the error on, so the function has to return Result<T, String> or Option<T>. To stay here, give a default with value.unwrap_or(other), or use 'match'.
+
+######## ex_ternary
+fn f(n: Int) -> String {
+  n > 1 ? "a" : "b"
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  if n > 1 { "a" } else { "b" }
+}
+
+######## ex_eqeqeq
+fn f(n: Int) -> Bool {
+  n === 1
+}
+>>>>>>>> says
+2: E0033 Use '==' instead of '==='
+   Equality is always strict.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Bool {
+  n == 1
+}
+
+######## ex_neqeq
+fn f(n: Int) -> Bool {
+  n !== 1
+}
+>>>>>>>> says
+2: E0033 Use '!=' instead of '!=='
+   Inequality is always strict.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Bool {
+  n != 1
+}
+
+######## ex_and
+fn f(a: Bool, b: Bool) -> Bool {
+  a and b
+}
+>>>>>>>> says
+2: E0037 Use '&&' instead of 'and'
+   Conditions are joined with && and ||, and turned around with !.
+>>>>>>>> smoke fix
+fn f(a: Bool, b: Bool) -> Bool {
+  a && b
+}
+
+######## ex_or
+fn f(a: Bool, b: Bool) -> Bool {
+  a or b
+}
+>>>>>>>> says
+2: E0037 Use '||' instead of 'or'
+   Conditions are joined with && and ||, and turned around with !.
+>>>>>>>> smoke fix
+fn f(a: Bool, b: Bool) -> Bool {
+  a || b
+}
+
+######## ex_not
+fn f(a: Bool) -> Bool {
+  not a
+}
+>>>>>>>> says
+2: E0037 Use '!' instead of 'not'
+   Conditions are joined with && and ||, and turned around with !.
+>>>>>>>> smoke fix
+fn f(a: Bool) -> Bool {
+  !a
+}
+
+######## ex_incr
+fn f() -> Int {
+  let mut a = 1
+  a++
+  a
+}
+>>>>>>>> says
+3: E0030 Write 'a += 1' instead of 'a++'
+   There are no ++ or -- operators.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut a = 1
+  a += 1
+  a
+}
+
+######## ex_pow
+fn f(n: Int) -> Int {
+  n ** 2
+}
+>>>>>>>> says
+2: E0037 There is no '**' operator
+   Multiply the value by itself: n * n.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  n * n
+}
+
+######## ex_null
+fn f() -> Option<Int> {
+  null
+}
+>>>>>>>> says
+2: E0034 There is no 'null'. Use none for a missing value
+   A value that may be missing has type Option<T>. Write some(value) or none.
+>>>>>>>> smoke fix
+fn f() -> Option<Int> {
+  none
+}
+
+######## ex_nil
+fn f() -> Option<Int> {
+  nil
+}
+>>>>>>>> says
+2: E0034 There is no 'nil'. Use none for a missing value
+   A value that may be missing has type Option<T>. Write some(value) or none.
+>>>>>>>> smoke fix
+fn f() -> Option<Int> {
+  none
+}
+
+######## ex_None
+fn f() -> Option<Int> {
+  None
+}
+>>>>>>>> says
+it is right
+
+######## ex_Some
+fn f() -> Option<Int> {
+  Some(1)
+}
+>>>>>>>> says
+it is right
+
+######## ex_Ok
+fn f() -> Result<Int, String> {
+  Ok(1)
+}
+>>>>>>>> says
+it is right
+
+######## ex_True
+fn f() -> Bool {
+  True
+}
+>>>>>>>> says
+2: E0105 Undefined identifier 'True'
+   Booleans are lowercase: true and false.
+>>>>>>>> smoke fix
+fn f() -> Bool {
+  true
+}
+
+######## ex_undefined
+fn f() -> Option<Int> {
+  undefined
+}
+>>>>>>>> says
+2: E0034 There is no 'undefined'. Use none for a missing value
+   A value that may be missing has type Option<T>. Write some(value) or none.
+>>>>>>>> smoke fix
+fn f() -> Option<Int> {
+  none
+}
+
+######## ex_single
+fn f() -> String {
+  'hello'
+}
+>>>>>>>> says
+2: E0002 A text needs double quotes
+   A text goes between double quotes: "hello".
+>>>>>>>> smoke fix
+fn f() -> String {
+  "hello"
+}
+
+######## ex_backtick
+fn f(n: Int) -> String {
+  `n is ${n}`
+}
+>>>>>>>> says
+2: E0002 A text needs double quotes
+   A text goes between double quotes, and {name} puts a value in it: "Hello, {name}".
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  "n is {n}"
+}
+
+######## ex_fstring
+fn f(n: Int) -> String {
+  f"n is {n}"
+}
+>>>>>>>> says
+it is right
+
+######## ex_plusint
+fn f(n: Int) -> String {
+  "n is " + n
+}
+>>>>>>>> says
+it is right
+
+######## ex_length
+fn f(xs: List<Int>) -> Int {
+  xs.length
+}
+>>>>>>>> says
+2: E0114 Type 'List<Int>' has no property '.length' — use method '.len()'
+   Use '.len()' to get the length of a String or List.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  xs.len()
+}
+
+######## ex_len_prop
+fn f(xs: List<Int>) -> Int {
+  xs.len
+}
+>>>>>>>> says
+it is right
+
+######## ex_lenfn
+fn f(xs: List<Int>) -> Int {
+  len(xs)
+}
+>>>>>>>> says
+it is right
+
+######## ex_size
+fn f(xs: List<Int>) -> Int {
+  xs.size()
+}
+>>>>>>>> says
+2: E0114 Type 'List<Int>' has no method 'size'
+   Did you mean '.len()'?
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  xs.len()
+}
+
+######## ex_uppercase
+fn f(s: String) -> String {
+  s.toUpperCase()
+}
+>>>>>>>> says
+it is right
+
+######## ex_includes
+fn f(s: String) -> Bool {
+  s.includes("a")
+}
+>>>>>>>> says
+it is right
+
+######## ex_append
+fn f() -> List<Int> {
+  let mut xs = [1]
+  xs.append(2)
+  xs
+}
+>>>>>>>> says
+3: E0114 Type 'List<Int>' has no method 'append'
+   Did you mean '.push()'?
+>>>>>>>> smoke fix
+fn f() -> List<Int> {
+  let mut xs = [1]
+  xs.push(2)
+  xs
+}
+
+######## ex_mutlet
+fn f() -> Int {
+  let a = 1
+  a = 2
+  a
+}
+>>>>>>>> says
+3: E0112 Cannot assign to immutable binding 'a'
+   Declare 'a' with 'let mut' if you need to reassign it.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut a = 1
+  a = 2
+  a
+}
+
+######## ex_consolelog
+fn main() {
+  console.log("a")
+}
+>>>>>>>> says
+2: E0037 There is no 'console'
+   Use print(value). Several values: print(a, b).
+>>>>>>>> smoke fix
+fn main() {
+  print("a")
+}
+
+######## ex_println
+fn main() {
+  println("a")
+}
+>>>>>>>> says
+2: E0105 Undefined identifier 'println'
+   Use print(value). Several values: print(a, b).
+>>>>>>>> smoke fix
+fn main() {
+  print("a")
+}
+
+######## ex_println2
+fn main() {
+  println!("a")
+}
+>>>>>>>> says
+2: E0037 There are no macros
+   Call the function without '!'.
+2: E0105 Undefined identifier 'println'
+   Use print(value). Several values: print(a, b).
+>>>>>>>> smoke fix
+fn main() {
+  print("a")
+}
+
+######## ex_range
+fn f() -> Int {
+  let mut t = 0
+  for i in range(3) {
+    t += i
+  }
+  t
+}
+>>>>>>>> says
+3: E0037 A range is written with two dots
+   Write 'for i in 0..n { ... }'. Use 0..=n to include n.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut t = 0
+  for i in 0..3 {
+    t += i
+  }
+  t
+}
+
+######## ex_cfor
+fn f() -> Int {
+  let mut t = 0
+  for (let i = 0; i < 3; i++) {
+    t += i
+  }
+  t
+}
+>>>>>>>> says
+3: E0011 A 'for' loop goes over a list or a range, without parentheses
+   Write 'for item in items { ... }' or 'for i in 0..n { ... }'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut t = 0
+  for i in 0..3 {
+    t += i
+  }
+  t
+}
+
+######## ex_forof
+fn f(xs: List<Int>) -> Int {
+  let mut t = 0
+  for (const x of xs) {
+    t += x
+  }
+  t
+}
+>>>>>>>> says
+3: E0011 A 'for' loop goes over a list or a range, without parentheses
+   Write 'for item in items { ... }' or 'for i in 0..n { ... }'.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  let mut t = 0
+  for x in xs {
+    t += x
+  }
+  t
+}
+
+######## ex_elif
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  } elif n > 0 {
+    2
+  } else {
+    3
+  }
+}
+>>>>>>>> says
+4: E0037 Use 'else if' instead of 'elif'
+   Write if a { ... } else if b { ... } else { ... }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  } else if n > 0 {
+    2
+  } else {
+    3
+  }
+}
+
+######## ex_elseif
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  } elseif n > 0 {
+    2
+  } else {
+    3
+  }
+}
+>>>>>>>> says
+4: E0037 Use 'else if' instead of 'elseif'
+   Write if a { ... } else if b { ... } else { ... }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  } else if n > 0 {
+    2
+  } else {
+    3
+  }
+}
+
+######## ex_switch
+fn f(n: Int) -> Int {
+  switch n {
+    1 => 1
+    _ => 2
+  }
+}
+>>>>>>>> says
+2: E0037 Use 'match' instead of 'switch'
+   Write match value { 1 => a  _ => b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  match n {
+    1 => 1
+    _ => 2
+  }
+}
+
+######## ex_when
+fn f(n: Int) -> Int {
+  when n {
+    1 => 1
+    _ => 2
+  }
+}
+>>>>>>>> says
+2: E0037 Use 'match' instead of 'when'
+   Write match value { 1 => a  _ => b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  match n {
+    1 => 1
+    _ => 2
+  }
+}
+
+######## ex_matcharrow
+fn f(n: Int) -> Int {
+  match n {
+    1 -> 1
+    _ -> 2
+  }
+}
+>>>>>>>> says
+3: E0037 Use '=>' instead of '->' in a match
+   Write 'match value { 1 => a  _ => b }'.
+4: E0037 Use '=>' instead of '->' in a match
+   Write 'match value { 1 => a  _ => b }'.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  match n {
+    1 => 1
+    _ => 2
+  }
+}
+
+######## ex_matchcomma
+fn f(n: Int) -> Int {
+  match n {
+    1 => 1,
+    _ => 2,
+  }
+}
+>>>>>>>> says
+it is right
+
+######## ex_try
+fn f() -> Int {
+  try {
+    1
+  } catch (e) {
+    2
+  }
+}
+>>>>>>>> says
+2: E0037 There are no exceptions, so there is no 'try'
+   A function that can fail returns Result<T, String>. Read it with match call() { ok(v) => ...  err(e) => ... }, or pass the error on with call()?.
+
+######## ex_throw
+fn f() -> Result<Int, String> {
+  throw "bad"
+}
+>>>>>>>> says
+2: E0037 There are no exceptions, so there is no 'throw'
+   Return the reason with 'return err("...")' from a function that gives a Result<T, String>.
+>>>>>>>> smoke fix
+fn f() -> Result<Int, String> {
+  return err("bad")
+}
+
+######## ex_await
+fn f() -> Int {
+  await g()
+}
+fn g() -> Int {
+  1
+}
+>>>>>>>> says
+2: E0032 Remove 'await'. Calls wait for their result automatically
+   Call the function directly. The compiler works out where to wait.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  g()
+}
+fn g() -> Int {
+  1
+}
+
+######## ex_typeof
+fn f(n: Int) -> Bool {
+  typeof n == "number"
+}
+>>>>>>>> says
+2: E0037 There is no 'typeof'
+   The type of a value is known before the program runs. For a value with several forms, declare an 'enum' and use 'match'.
+
+######## ex_as
+fn f(n: Int) -> Float {
+  n as Float
+}
+>>>>>>>> says
+2: E0037 There is no 'as' to change the type of a value
+   An Int already works where a Float goes. Read a Float from text with text.parse_float().
+
+######## ex_intdiv
+fn f(n: Int) -> Float {
+  n * 1.5
+}
+>>>>>>>> says
+it is right
+
+######## ex_spread
+fn f(xs: List<Int>) -> List<Int> {
+  [...xs, 1]
+}
+>>>>>>>> says
+2: E0037 There is no '...' to spread a list
+   Join lists with first.concat(second). A single value goes in brackets: items.concat([value]).
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.concat([1])
+}
+
+######## ex_objspread
+model P {
+  x: Int
+  y: Int
+}
+fn f(p: P) -> P {
+  { ...p, x: 1 }
+}
+>>>>>>>> says
+6: E0037 There is no '...' to copy a record
+   Copy it and change some fields with record.with(field: value).
+>>>>>>>> smoke fix
+model P {
+  x: Int
+  y: Int
+}
+fn f(p: P) -> P {
+  p.with(x: 1)
+}
+
+######## ex_hash
+# a comment
+fn f() -> Int {
+  1
+}
+>>>>>>>> says
+1: E0002 Unexpected character '#'
+   A comment starts with //. A color goes in quotes: "#ff8800".
+>>>>>>>> smoke fix
+// a comment
+fn f() -> Int {
+  1
+}
+
+######## ex_colonblock
+fn f(n: Int) -> Int:
+  n
+>>>>>>>> says
+1: E0037 A block goes between braces
+   Write '{' here and '}' after the last line of the block.
+
+######## ex_missingbrace
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  else {
+    2
+  }
+}
+>>>>>>>> says
+4: E0010 Expected '}' before 'else'
+   Close the block of the 'if' first: if a { ... } else { ... }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  if n > 1 {
+    1
+  } else {
+    2
+  }
+}
+
+######## ex_missingparen
+fn f(n: Int) -> Int {
+  max(n, 2
+}
+>>>>>>>> says
+2: E0010 Expected ')', found '}'
+   Close the call at the end of this line, or put ',' before the next value.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  max(n, 2)
+}
+
+######## ex_unterminated
+fn f() -> String {
+  "abc
+}
+>>>>>>>> says
+2: E0003 This text has no closing quote
+   Add " at the end of the text. Write \" for a quote inside it.
+
+######## ex_noreturn
+fn f(n: Int) -> Int {
+  let a = n + 1
+}
+>>>>>>>> says
+1: E0111 Function 'f' declares return type 'Int' but not all paths return a value
+   The last line is the value of the function. Add 'a' after the 'let'.
+
+######## ex_ifnoelse
+fn f(n: Int) -> Int {
+  if n > 1 { 5 }
+}
+>>>>>>>> says
+1: E0111 Function 'f' declares return type 'Int' but not all paths return a value
+   This 'if' gives nothing when its condition is false. Add 'else { ... }' with a value of type 'Int', or one on the last line.
+
+######## ex_wrongret
+fn f(n: Int) -> String {
+  n
+}
+>>>>>>>> says
+2: E0111 Type mismatch in return value of function 'f': expected 'String', found 'Int'
+   Turn it into text with .to_string(), or write it inside a text: "{value}".
+
+######## ex_undefvar
+fn f(count: Int) -> Int {
+  cout + 1
+}
+>>>>>>>> says
+2: E0105 Undefined identifier 'cout'
+   Did you mean 'count'?
+>>>>>>>> smoke fix
+fn f(count: Int) -> Int {
+  count + 1
+}
+
+######## ex_undeffn
+fn double(n: Int) -> Int {
+  n * 2
+}
+fn f() -> Int {
+  duble(2)
+}
+>>>>>>>> says
+5: E0105 Undefined identifier 'duble'
+   Did you mean 'double'?
+>>>>>>>> smoke fix
+fn double(n: Int) -> Int {
+  n * 2
+}
+fn f() -> Int {
+  double(2)
+}
+
+######## ex_argcount
+fn double(n: Int) -> Int {
+  n * 2
+}
+fn f() -> Int {
+  double(2, 3)
+}
+>>>>>>>> says
+5: E0102 Function 'double' expects 1 argument(s), got 2
+   It takes n: Int.
+
+######## ex_walrus
+fn f() -> Int {
+  a := 1
+  a
+}
+>>>>>>>> says
+2: E0037 A new variable starts with 'let'
+   Write 'let name = value'. Write 'let mut' for one that changes later.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a = 1
+  a
+}
+
+######## ex_nolet
+fn f() -> Int {
+  a = 1
+  a
+}
+>>>>>>>> says
+2: E0105 Undefined identifier 'a'
+   A new variable starts with 'let': 'let a = ...'. Write 'let mut a' for one that changes later.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a = 1
+  a
+}
+
+######## ex_lettype
+fn f() -> Int {
+  int a = 1
+  a
+}
+>>>>>>>> says
+2: E0037 A new variable starts with 'let'
+   Write 'let name = value'. The type goes after the name when you need it: 'let total: Float = 0'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a: Int = 1
+  a
+}
+
+######## ex_optuse
+fn f(xs: List<Int>) -> Int {
+  xs.first() + 1
+}
+>>>>>>>> says
+2: E0111 Type mismatch in left numeric operand: expected 'Float', found 'Option<Int>'
+   The value may be missing. Give a default with .unwrap_or(0), or look inside with 'if let some(value) = ... { }'.
+
+######## ex_enumvar
+enum S {
+  Open
+  Closed
+}
+fn f() -> S {
+  Open
+}
+>>>>>>>> says
+6: E0105 Undefined identifier 'Open'
+   'Open' is an option of 'S'. Write it as 'S.Open'.
+>>>>>>>> smoke fix
+enum S {
+  Open
+  Closed
+}
+fn f() -> S {
+  S.Open
+}
+
+######## ex_enumcolon
+enum S {
+  Open
+  Closed
+}
+fn f() -> S {
+  S::Open
+}
+>>>>>>>> says
+6: E0035 Use '.' instead of '::' for enum variants and member access
+   Write 'Enum.Variant' using a dot ('.') instead of '::'.
+>>>>>>>> smoke fix
+enum S {
+  Open
+  Closed
+}
+fn f() -> S {
+  S.Open
+}
+
+######## ex_modcolon
+fn f() -> String {
+  time::iso()
+}
+>>>>>>>> says
+2: E0035 Use '.' instead of '::' for enum variants and member access
+   Write 'Enum.Variant' using a dot ('.') instead of '::'.
+2: E0201 Function 'f' uses effect 'time' which is not declared in its 'uses [...]' clause
+   Declare 'time' explicitly in the signature so agents and callers can reason locally about side effects.
+>>>>>>>> smoke fix
+fn f() -> String uses [time] {
+  time.iso()
+}
+
+######## ex_slice
+fn f(xs: List<Int>) -> List<Int> {
+  xs[0:2]
+}
+>>>>>>>> says
+2: E0037 There is no 'items[from:to]'
+   Take a part with items.slice(from, to). It works on lists and on text.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.slice(0, 2)
+}
+
+######## ex_neg
+fn f(xs: List<Int>) -> Int {
+  xs[-1]
+}
+>>>>>>>> says
+it is right
+
+######## ex_in
+fn f(xs: List<Int>) -> Bool {
+  1 in xs
+}
+>>>>>>>> says
+2: E0037 'in' only goes in a 'for' loop
+   Ask a list with items.contains(value), and a map with map.has(key).
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Bool {
+  xs.contains(1)
+}
+
+######## ex_iflet
+fn f(x: Option<Int>) -> Int {
+  if let some(n) = x {
+    n
+  } else {
+    0
+  }
+}
+>>>>>>>> says
+it is right
+
+######## ex_while
+fn f() -> Int {
+  let mut a = 0
+  while (a < 3) {
+    a += 1
+  }
+  a
+}
+>>>>>>>> says
+it is right
+
+######## ex_loop
+fn f() -> Int {
+  let mut a = 0
+  loop {
+    a += 1
+    if a > 3 { break }
+  }
+  a
+}
+>>>>>>>> says
+3: E0037 There is no 'loop'
+   Write 'while true { ... }' and leave it with 'break'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut a = 0
+  while true {
+    a += 1
+    if a > 3 { break }
+  }
+  a
+}
+
+######## ex_self
+model P {
+  x: Int
+}
+impl P {
+  fn get() -> Int {
+    self.x
+  }
+}
+>>>>>>>> says
+6: E0105 Undefined identifier 'self'
+   Only a method of an 'impl' has it, when 'self' is its first parameter: 'fn total(self) -> Int { self.price }'.
+
+######## ex_this
+model P {
+  x: Int
+}
+impl P {
+  fn get(self) -> Int {
+    this.x
+  }
+}
+>>>>>>>> says
+6: E0105 Undefined identifier 'this'
+   Inside an 'impl' write 'self', with 'self' as the first parameter. In a view use the name of the state directly.
+>>>>>>>> smoke fix
+model P {
+  x: Int
+}
+impl P {
+  fn get(self) -> Int {
+    self.x
+  }
+}
+
+######## ex_dbmodel
+model T {
+  id: String
+}
+service S {
+  fn all() -> List<T> uses [db.read] {
+    db.all(T)
+  }
+}
+>>>>>>>> says
+6: E0119 'db.all' requires a string literal model name as its first argument
+   Write the model name inline, e.g. db.all("Task"); tables are resolved at compile time.
+>>>>>>>> smoke fix
+model T {
+  id: String
+}
+service S {
+  fn all() -> List<T> uses [db.read] {
+    db.all("T")
+  }
+}
+
+######## ex_dbtypo
+model Task {
+  id: String
+}
+service S {
+  fn all() -> List<Task> uses [db.read] {
+    db.all("Tsk")
+  }
+}
+>>>>>>>> says
+6: E0115 Unknown database model/table 'Tsk'
+   Did you mean model 'Task'?
+>>>>>>>> smoke fix
+model Task {
+  id: String
+}
+service S {
+  fn all() -> List<Task> uses [db.read] {
+    db.all("Task")
+  }
+}
+
+######## ex_fetchview
+view App() {
+  on_mount {
+    fetch("/api")
+  }
+  render {
+    Text("a")
+  }
+}
+>>>>>>>> says
+3: E0105 Undefined identifier 'fetch'
+   Use net.get(url) or net.post(url, body). Both return Result<String, String>.
+
+######## ex_test
+test("adds") {
+  assert 1 == 1
+}
+>>>>>>>> says
+1: E0037 A test is written without parentheses
+   Write 'test "adds two numbers" { assert add(1, 2) == 3 }'.
+>>>>>>>> smoke fix
+test "adds" {
+  assert 1 == 1
+}
+
+######## ex_testexpect
+test "adds" {
+  expect(1).toBe(1)
+}
+>>>>>>>> says
+2: E0037 There is no 'expect'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+test "adds" {
+  assert 1 == 1
+}
+
+######## ex_asserteq
+test "adds" {
+  assert_eq(1, 1)
+}
+>>>>>>>> says
+2: E0037 There is no 'assert_eq'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+test "adds" {
+  assert 1 == 1
+}
+
+######## ex_destruct
+model P {
+  x: Int
+}
+fn f(p: P) -> Int {
+  let { x } = p
+  x
+}
+>>>>>>>> says
+5: E0037 A 'let' names one value
+   Read each part on its own: 'let name = user.name'.
+
+######## ex_regex
+fn f(s: String) -> Bool {
+  /a+/.test(s)
+}
+>>>>>>>> says
+2: E0037 There are no regular expressions
+   Look inside a text with contains, starts_with and ends_with. Change it with replace, split and slice.
+
+######## lam_single
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map(x => x + 1)
+}
+>>>>>>>> says
+it is right
+
+######## lam_typed
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x: Int) => x + 1)
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> List<Int> {
+  xs.map((x) => x + 1)
+}
+
+######## lam_two
+fn f(xs: List<Int>) -> Int {
+  xs.reduce(|a, b| a + b, 0)
+}
+>>>>>>>> says
+2: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+2: E0111 The starting value of 'reduce' goes first
+   Write items.reduce(0, (total, item) => total + item).
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  xs.reduce((a, b) => a + b, 0)
+}
+(another error is left)
+
+######## nu_ternary_multi
+fn f(n: Int) -> String {
+  n > 1
+    ? "a"
+    : "b"
+}
+>>>>>>>> says
+3: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  if n > 1 { "a" } else { "b" }
+}
+
+######## nu_ternary_nested
+fn f(n: Int) -> String {
+  n > 1 ? "a" : n > 0 ? "b" : "c"
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  if n > 1 { "a" } else { if n > 0 { "b" } else { "c" } }
+}
+
+######## nu_ternary_let
+fn f(n: Int) -> String {
+  let a = n > 1 ? "a" : "b"
+  a
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  let a = if n > 1 { "a" } else { "b" }
+  a
+}
+
+######## nu_and
+fn f(a: Int, b: Int) -> Bool {
+  a > 1 and b > 1 or not (a == b)
+}
+>>>>>>>> says
+2: E0037 Use '&&' instead of 'and'
+   Conditions are joined with && and ||, and turned around with !.
+2: E0037 Use '||' instead of 'or'
+   Conditions are joined with && and ||, and turned around with !.
+2: E0037 Use '!' instead of 'not'
+   Conditions are joined with && and ||, and turned around with !.
+>>>>>>>> smoke fix
+fn f(a: Int, b: Int) -> Bool {
+  a > 1 && b > 1 || !(a == b)
+}
+
+######## nu_isnot
+fn f(a: Bool) -> Int {
+  if not a {
+    1
+  } else {
+    2
+  }
+}
+>>>>>>>> says
+2: E0037 Use '!' instead of 'not'
+   Conditions are joined with && and ||, and turned around with !.
+>>>>>>>> smoke fix
+fn f(a: Bool) -> Int {
+  if !a {
+    1
+  } else {
+    2
+  }
+}
+
+######## nu_sysout
+fn main() {
+  System.out.println("a")
+}
+>>>>>>>> says
+2: E0037 There is no 'System'
+   Use print(value). Several values: print(a, b).
+>>>>>>>> smoke fix
+fn main() {
+  print("a")
+}
+
+######## nu_cle
+fn f() -> Int {
+  let mut t = 0
+  for (let i = 1; i <= 10; i++) {
+    t += i
+  }
+  t
+}
+>>>>>>>> says
+3: E0011 A 'for' loop goes over a list or a range, without parentheses
+   Write 'for item in items { ... }' or 'for i in 0..n { ... }'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut t = 0
+  for i in 1..=10 {
+    t += i
+  }
+  t
+}
+
+######## nu_goloop
+fn f() -> Int {
+  let mut t = 0
+  for i = 0; i < 3; i++ {
+    t += i
+  }
+  t
+}
+>>>>>>>> says
+3: E0037 A 'for' loop goes over a list or a range
+   Write 'for item in items { ... }' or 'for i in 0..n { ... }'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let mut t = 0
+  for i in 0..3 {
+    t += i
+  }
+  t
+}
+
+######## nu_enumerate
+fn f(xs: List<Int>) -> Int {
+  let mut t = 0
+  for i, x in xs {
+    t += x
+  }
+  t
+}
+>>>>>>>> says
+3: E0037 A 'for' loop names one value
+   To have the position too, go over the positions: 'for i in 0..items.len() { let item = items[i] ... }'.
+
+######## nu_of
+fn f(xs: List<Int>) -> Int {
+  let mut t = 0
+  for x of xs {
+    t += x
+  }
+  t
+}
+>>>>>>>> says
+3: E0037 Use 'in' instead of 'of'
+   Write 'for item in items { ... }' or 'for i in 0..n { ... }'.
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  let mut t = 0
+  for x in xs {
+    t += x
+  }
+  t
+}
+
+######## nu_pyif
+fn f(n: Int) -> Int {
+  if n > 1:
+    return 1
+  2
+}
+>>>>>>>> says
+2: E0037 A block goes between braces
+   Write '{' here and '}' after the last line of the block.
+
+######## nu_pyfn
+def add(a, b):
+  return a + b
+
+print(add(1, 2))
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'def'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+2: E0012 Unexpected 'return' at the top level
+   This statement only works inside a function or a loop.
+>>>>>>>> smoke fix
+fn add(a, b):
+  return a + b
+
+print(add(1, 2))
+(another error is left)
+
+######## nu_pydef
+def add(a: int, b: int) -> int:
+    return a + b
+
+print(add(1, 2))
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'def'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+1: E0037 A block goes between braces
+   Write '{' here and '}' after the last line of the block.
+>>>>>>>> smoke fix
+fn add(a: int, b: int) -> int:
+    return a + b
+
+print(add(1, 2))
+(another error is left)
+
+######## nu_gofn
+func add(a int, b int) int {
+  return a + b
+}
+>>>>>>>> says
+1: E0031 Use 'fn' instead of 'func'
+   Declare functions with 'fn name(...) -> Type { ... }'.
+1: E0037 A ':' goes between the name and the type
+   Write 'name: Type'.
+1: E0037 A ':' goes between the name and the type
+   Write 'name: Type'.
+1: E0037 Use '->' before the type a function gives back
+   Write 'fn name(a: Int) -> Int { ... }'.
+1: E0101 Unknown type 'int'
+   The type is called 'Int' here.
+1: E0101 Unknown type 'int'
+   The type is called 'Int' here.
+1: E0101 Unknown type 'int'
+   The type is called 'Int' here.
+>>>>>>>> smoke fix
+fn add(a: Int, b: Int) -> Int {
+  return a + b
+}
+
+######## nu_javafn
+fn add(int a, int b) -> int {
+  a + b
+}
+>>>>>>>> says
+1: E0037 The name goes before the type
+   Write 'name: Type'.
+1: E0037 The name goes before the type
+   Write 'name: Type'.
+1: E0101 Unknown type 'int'
+   The type is called 'Int' here.
+>>>>>>>> smoke fix
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+######## nu_constfn
+const add = (a: Int, b: Int) => a + b
+print(add(1, 2))
+>>>>>>>> says
+1: E0030 Use 'let' instead of 'const'
+   A 'let' value cannot be reassigned. Write 'let mut' for one that can.
+1: E0037 A function value is written with '=>', and its parameters have no types
+   Write (a, b) => value, or (a) => { ... } for several lines.
+>>>>>>>> smoke fix
+let add = (a, b) => a + b
+print(add(1, 2))
+
+######## nu_exprfn
+fn double(n: Int) -> Int = n * 2
+>>>>>>>> says
+1: E0037 The body of a function goes between braces
+   Write 'fn double(n: Int) -> Int { n * 2 }'.
+>>>>>>>> smoke fix
+fn double(n: Int) -> Int { n * 2 }
+
+######## nu_arrowfn
+fn double(n: Int) => n * 2
+>>>>>>>> says
+1: E0037 The body of a function goes between braces
+   Write 'fn double(n: Int) -> Int { n * 2 }'.
+>>>>>>>> smoke fix
+fn double(n: Int) { n * 2 }
+
+######## nu_strayelse
+fn f(n: Int) -> Int {
+  if n > 1 { 1 }
+  }
+  else { 2 }
+}
+>>>>>>>> says
+4: E0012 Unexpected 'else' at the top level
+   This 'else' has no 'if' before it. A '}' too many above closes the function early.
+5: E0012 Unexpected '}' at the top level
+   There is one '}' more than '{' above this line.
+
+######## nu_classm
+class User {
+  name: String
+  fn hello(self) -> String {
+    self.name
+  }
+}
+>>>>>>>> says
+1: E0012 Unexpected 'class' at the top level
+   Declare the data with 'model Name { field: Type }' and its functions apart, with 'impl Name { fn describe(self) -> String { ... } }'.
+
+######## nu_extends
+class User extends Person {
+  name: String
+}
+>>>>>>>> says
+1: E0012 Unexpected 'class' at the top level
+   Declare data with 'model Name { field: Type }'. There is no inheritance: a model can have another as a field, and a 'trait' names functions that several models share.
+
+######## nu_final
+fn f() -> Int {
+  final a = 1
+  a
+}
+>>>>>>>> says
+2: E0037 A new variable starts with 'let'
+   Write 'let name = value'. The type goes after the name when you need it: 'let total: Float = 0'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a = 1
+  a
+}
+
+######## nu_val
+fn f() -> Int {
+  val a = 1
+  a
+}
+>>>>>>>> says
+2: E0037 A new variable starts with 'let'
+   Write 'let name = value'. The type goes after the name when you need it: 'let total: Float = 0'.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a = 1
+  a
+}
+
+######## nu_colontype
+fn f() -> Int {
+  a: Int = 1
+  a
+}
+>>>>>>>> says
+2: E0037 A new variable starts with 'let'
+   Write 'let name = value'. Write 'let mut' for one that changes later.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a: Int = 1
+  a
+}
+
+######## nu_dollar
+fn f() -> Int {
+  $a = 1
+  $a
+}
+>>>>>>>> says
+2: E0002 Unexpected character '$'
+   A name has no '$'. Inside a text write {name}.
+3: E0002 Unexpected character '$'
+   A name has no '$'. Inside a text write {name}.
+2: E0105 Undefined identifier 'a'
+   A new variable starts with 'let': 'let a = ...'. Write 'let mut a' for one that changes later.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  let a = 1
+  a
+}
+
+######## nu_smart
+fn f() -> String {
+  “hello”
+}
+>>>>>>>> says
+2: E0002 A text needs double quotes
+   A text goes between double quotes: "hello".
+>>>>>>>> smoke fix
+fn f() -> String {
+  "hello"
+}
+
+######## nu_regexm
+fn f(s: String) -> Bool {
+  s.match(/a+/)
+}
+>>>>>>>> says
+2: E0037 There are no regular expressions
+   Look inside a text with contains, starts_with and ends_with. Change it with replace, split and slice.
+
+######## nu_semi
+let a = 1;
+let b = 2;
+print(a + b);
+>>>>>>>> says
+it is right
+
+######## nu_strquote
+fn f() -> String {
+  'say "hi"'
+}
+>>>>>>>> says
+2: E0002 A text needs double quotes
+   A text goes between double quotes: "hello".
+>>>>>>>> smoke fix
+fn f() -> String {
+  "say \"hi\""
+}
+
+######## nu_apos
+fn f() -> String {
+  "it's"
+}
+>>>>>>>> says
+it is right
+
+######## nu_expect2
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test("adds", () => {
+  expect(add(1, 2)).toBe(3)
+})
+>>>>>>>> says
+4: E0037 A test is written without parentheses
+   Write 'test "adds two numbers" { assert add(1, 2) == 3 }'.
+5: E0037 There is no 'expect'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test "adds" {
+  assert add(1, 2) == 3
+}
+
+######## nu_expect3
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test "adds" {
+  expect(add(1, 2)).toEqual(3)
+}
+>>>>>>>> says
+5: E0037 There is no 'expect'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test "adds" {
+  assert add(1, 2) == 3
+}
+
+######## nu_asserteq2
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test "adds" {
+  assert_eq(add(1, 2), 3)
+}
+>>>>>>>> says
+5: E0037 There is no 'assert_eq'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+test "adds" {
+  assert add(1, 2) == 3
+}
+
+######## nu_undefinedin
+fn f(m: Map<String, Int>) -> Bool {
+  "a" in m.keys()
+}
+>>>>>>>> says
+2: E0037 'in' only goes in a 'for' loop
+   Ask a list with items.contains(value), and a map with map.has(key).
+>>>>>>>> smoke fix
+fn f(m: Map<String, Int>) -> Bool {
+  m.keys().contains("a")
+}
+
+######## nu_castint
+fn f(x: Float) -> Int {
+  x as Int
+}
+>>>>>>>> says
+2: E0037 There is no 'as' to change the type of a value
+   Use round(value), floor(value) or ceil(value). Read an Int from text with text.parse_int().
+>>>>>>>> smoke fix
+fn f(x: Float) -> Int {
+  floor(x)
+}
+
+######## nu_caststr
+fn f(x: Float) -> String {
+  x as String
+}
+>>>>>>>> says
+2: E0037 There is no 'as' to change the type of a value
+   Turn a value into text with value.to_string(), or write it inside a text: "total: {value}".
+>>>>>>>> smoke fix
+fn f(x: Float) -> String {
+  x.to_string()
+}
+
+######## nu_dowhile
+fn f() -> Int {
+  let mut a = 0
+  do {
+    a += 1
+  } while (a < 3)
+  a
+}
+>>>>>>>> says
+3: E0037 There is no 'do'
+   Write 'while condition { ... }'. To run it at least once, write 'while true { ... }' and leave it with 'break'.
+
+######## nu_interp
+fn f(n: Int) -> String {
+  "n is {n > 1 ? n : 0}"
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> String {
+  "n is {if n > 1 { n } else { 0 }}"
+}
+
+######## nu_interp2
+fn f(n: Option<Int>) -> String {
+  "n is {n ?? 0}"
+}
+>>>>>>>> says
+2: E0037 There is no '??' operator
+   Give the value to use when there is none: value.unwrap_or(other).
+>>>>>>>> smoke fix
+fn f(n: Option<Int>) -> String {
+  "n is {n.unwrap_or(0)}"
+}
+
+######## nu_optnull
+fn f(x: Option<Int>) -> Bool {
+  x != null
+}
+>>>>>>>> says
+2: E0034 There is no 'null'. Use none for a missing value
+   A value that may be missing has type Option<T>. Write some(value) or none.
+>>>>>>>> smoke fix
+fn f(x: Option<Int>) -> Bool {
+  x != none
+}
+
+######## nu_isnone
+fn f(x: Option<Int>) -> Bool {
+  x is None
+}
+>>>>>>>> says
+2: E0037 Use '==' instead of 'is'
+   Compare with == and !=. For a value that may be missing there are is_some() and is_none().
+>>>>>>>> smoke fix
+fn f(x: Option<Int>) -> Bool {
+  x == None
+}
+
+######## nu_unwrapq
+fn f(xs: List<String>) -> String {
+  xs.first()
+}
+>>>>>>>> says
+2: E0111 Type mismatch in return value of function 'f': expected 'String', found 'Option<String>'
+   The value may be missing. Give a default with .unwrap_or(""), or look inside with 'if let some(value) = ... { }'.
+
+######## nu_ret
+fn f(n: Int) -> Result<Int, String> {
+  n
+}
+>>>>>>>> says
+2: E0111 Type mismatch in return value of function 'f': expected 'Result<Int, String>', found 'Int'
+   The function can fail, so say that it went well: ok(value).
+
+######## nu_strint
+fn f(s: String) -> Int {
+  s
+}
+>>>>>>>> says
+2: E0111 Type mismatch in return value of function 'f': expected 'Int', found 'String'
+   Read the number with text.parse_int(), which returns Option<Int>: text.parse_int().unwrap_or(0).
+
+######## nu_dbres
+model T {
+  id: String
+}
+service S {
+  fn get(id: String) -> T uses [db.read] {
+    db.find("T", id)
+  }
+}
+>>>>>>>> says
+6: E0111 Type mismatch in return value of function 'get': expected 'T', found 'Option<T>'
+   The value may be missing. Look inside with 'if let some(value) = ... { }', or say it in the type: Option<T>.
+
+######## nu_nouses
+service S {
+  let count = 0
+  fn a() -> Int {
+    1
+  }
+}
+>>>>>>>> says
+2: E0013 Expected 'fn' inside service 'S', found 'let'
+   A service has functions only: 'fn list() -> List<Task> uses [db.read] { db.all("Task") }'. Keep what it stores in a 'model'.
+
+######## nu_tryq
+fn f(n: Int) -> Int {
+  let a = g()
+  a + n
+}
+fn g() -> Result<Int, String> {
+  ok(1)
+}
+>>>>>>>> says
+3: E0111 Type mismatch in left numeric operand: expected 'Float', found 'Result<Int, String>'
+   This can fail. Pass the error on with '?', give a default with .unwrap_or(0), or use 'match'.
+
+######## nu_jsxdiv
+view App() {
+  render {
+    <div className="a">
+      <Text>Hello</Text>
+    </div>
+  }
+}
+>>>>>>>> says
+3: E0017 There are no tags in a view
+   Write Text("Hello"), or Column { Text("Hello") } to put things inside.
+
+######## nu_returnjsx
+view App() {
+  return (
+    <div>
+      <Text>Hello</Text>
+    </div>
+  )
+}
+>>>>>>>> says
+3: E0017 There are no tags in a view
+   Write Text("Hello"), or Column { Text("Hello") } to put things inside.
+
+######## nu_jsxcurly
+view App() {
+  state on: Bool = true
+  render {
+    {on && Text("a")}
+  }
+}
+>>>>>>>> says
+4: E0037 Code in render needs no braces around it
+   Write 'if done { ... }' or 'for item in items { ... }' directly.
+4: E0037 render chooses what to draw with 'if'
+   Write 'if done { Text("Ready") } else { Spinner() }'.
+>>>>>>>> smoke fix
+view App() {
+  state on: Bool = true
+  render {
+    if on { Text("a") }
+  }
+}
+
+######## nu_uiternary
+view App() {
+  state on: Bool = true
+  render {
+    on ? Text("a") : Text("b")
+  }
+}
+>>>>>>>> says
+4: E0037 render chooses what to draw with 'if'
+   Write 'if done { Text("Ready") } else { Spinner() }'.
+>>>>>>>> smoke fix
+view App() {
+  state on: Bool = true
+  render {
+    if on { Text("a") } else { Text("b") }
+  }
+}
+
+######## nu_uiternull
+view App() {
+  state on: Bool = true
+  render {
+    on ? Text("a") : null
+  }
+}
+>>>>>>>> says
+4: E0037 render chooses what to draw with 'if'
+   Write 'if done { Text("Ready") } else { Spinner() }'.
+>>>>>>>> smoke fix
+view App() {
+  state on: Bool = true
+  render {
+    if on { Text("a") }
+  }
+}
+
+######## nu_uiand
+view App() {
+  state n: Int = 0
+  render {
+    n > 0 && Card {
+      Text("a")
+    }
+  }
+}
+>>>>>>>> says
+4: E0037 render chooses what to draw with 'if'
+   Write 'if done { Text("Ready") } else { Spinner() }'.
+>>>>>>>> smoke fix
+view App() {
+  state n: Int = 0
+  render {
+    if n > 0 { Card {
+      Text("a")
+    } }
+  }
+}
+
+######## nu_uimap
+view App() {
+  state xs: List<String> = []
+  render {
+    Column {
+      xs.map((x) => (
+        Text(x)
+      ))
+    }
+  }
+}
+>>>>>>>> says
+5: E0037 render draws a list with 'for'
+   Write 'for item in items { Text(item) }'.
+>>>>>>>> smoke fix
+view App() {
+  state xs: List<String> = []
+  render {
+    Column {
+      for x in xs { Text(x) }
+    }
+  }
+}
+
+######## nu_uistr
+view App() {
+  render {
+    "Hello"
+  }
+}
+>>>>>>>> says
+3: E0017 Expected UI element, 'if', or 'for' inside render block, found a string
+   Show a text with Text("Hello").
+
+######## nu_uilet
+view App() {
+  state n: Int = 0
+  render {
+    let d = n * 2
+    Text("{d}")
+  }
+}
+>>>>>>>> says
+4: E0037 render only draws, so it has no 'let'
+   Declare it above 'render': 'derived d = ...'. It follows the state on its own.
+
+######## nu_uifn
+view App() {
+  state n: Int = 0
+  Text("{n}")
+  Button(label: "a", on_click: () => n += 1)
+}
+>>>>>>>> says
+4: E0037 A change goes between braces
+   Write () => { count = count + 1 }.
+3: E0037 What view 'App' shows goes inside 'render'
+   Write 'view App() { render { Text("Hello") } }'.
+>>>>>>>> smoke fix
+view App() {
+  state n: Int = 0
+  render {
+    Text("{n}")
+  Button(label: "a", on_click: () => { n += 1 })
+  }
+}
+
+######## nu_onclickargs
+view App() {
+  state n: Int = 0
+  fn add(k: Int) {
+    n = n + k
+  }
+  render {
+    Button(label: "Add", on_click: add(2))
+  }
+}
+>>>>>>>> says
+7: E0304 The prop 'on_click' of 'Button' needs a function, and this calls it while the view draws
+   Put '() => ' before the call, so it runs later.
+>>>>>>>> smoke fix
+view App() {
+  state n: Int = 0
+  fn add(k: Int) {
+    n = n + k
+  }
+  render {
+    Button(label: "Add", on_click: () => add(2))
+  }
+}
+
+######## nu_onclicksvc
+service S {
+  fn go() -> Int {
+    1
+  }
+}
+view App() uses [net] {
+  render {
+    Button(label: "Add", on_click: S.go())
+  }
+}
+>>>>>>>> says
+8: E0304 The prop 'on_click' of 'Button' needs a function, and this calls it while the view draws
+   Put '() => ' before the call, so it runs later.
+>>>>>>>> smoke fix
+service S {
+  fn go() -> Int {
+    1
+  }
+}
+view App() uses [net] {
+  render {
+    Button(label: "Add", on_click: () => S.go())
+  }
+}
+
+######## nu_onclicktoast
+view App() uses [ui] {
+  render {
+    Button(label: "Add", on_click: ui.toast("a"))
+  }
+}
+>>>>>>>> says
+3: E0304 The prop 'on_click' of 'Button' needs a function, and this calls it while the view draws
+   Put '() => ' before the call, so it runs later.
+>>>>>>>> smoke fix
+view App() uses [ui] {
+  render {
+    Button(label: "Add", on_click: () => ui.toast("a"))
+  }
+}
+
+######## nu_setstate
+view App() {
+  state n: Int = 0
+  render {
+    Button(label: "Add", on_click: () => setN(n + 1))
+  }
+}
+>>>>>>>> says
+4: E0105 Undefined identifier 'setN'
+   Change the state by writing to it, between braces: () => { n = ... }.
+
+######## nu_useeffect
+view App() {
+  state n: Int = 0
+  useEffect(() => {
+    n = 1
+  }, [])
+  render {
+    Text("a")
+  }
+}
+>>>>>>>> says
+3: E0014 Unexpected 'useEffect' inside view 'App'. Expected 'state', 'derived', 'on_mount', 'on_live', 'fn', or 'render'
+   Run code when the view opens with 'on_mount { ... }'.
+
+######## nu_bitor
+fn f(n: Int) -> Int {
+  n | 2
+}
+>>>>>>>> says
+2: E0018 Expected expression, found '|'
+   There are no operators on bits. Join conditions with && and ||.
+
+######## nu_shift
+fn f(n: Int) -> Int {
+  n << 2
+}
+>>>>>>>> says
+2: E0018 Expected expression, found '<'
+   There are no operators on bits. Join conditions with && and ||.
+
+######## nu_chain
+fn f(n: Int) -> Bool {
+  1 < n < 5
+}
+>>>>>>>> says
+2: E0111 Only two numbers or two texts have an order, found 'Bool' and 'Int'
+   Compare one pair at a time: low < value && value < high.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Bool {
+  1 < n && n < 5
+}
+
+######## nu_matchor
+fn f(n: Int) -> Int {
+  match n {
+    1 | 2 => 1
+    _ => 2
+  }
+}
+>>>>>>>> says
+3: E0037 An arm of a match has one pattern
+   Write one arm for each value: 1 => a  2 => a.
+
+######## nu_matchmissing
+enum S {
+  Open
+  Closed
+}
+fn f(s: S) -> Int {
+  match s {
+    S.Open => 1
+  }
+}
+>>>>>>>> says
+6: E0120 Non-exhaustive match on enum 'S': missing variant(s) S.Closed
+   Add the missing arm(s): S.Closed (or a '_ => ...' catch-all).
+
+######## nu_switchcase
+fn f(n: Int) -> Int {
+  switch (n) {
+    case 1:
+      return 1
+    default:
+      return 2
+  }
+}
+>>>>>>>> says
+2: E0037 Use 'match' instead of 'switch'
+   Write match value { 1 => a  2 => b  _ => c }. Each arm gives one value and there is no break.
+
+######## nu_trycatch
+fn f() -> Int {
+  try {
+    g()
+  } catch (e) {
+    print(e)
+  } finally {
+    print("x")
+  }
+  1
+}
+fn g() -> Int {
+  1
+}
+>>>>>>>> says
+2: E0037 There are no exceptions, so there is no 'try'
+   A function that can fail returns Result<T, String>. Read it with match call() { ok(v) => ...  err(e) => ... }, or pass the error on with call()?.
+
+######## nu_thrownew
+fn f() -> Result<Int, String> {
+  throw new Error("bad")
+}
+>>>>>>>> says
+2: E0037 There are no exceptions, so there is no 'throw'
+   Return the reason with 'return err("...")' from a function that gives a Result<T, String>.
+>>>>>>>> smoke fix
+fn f() -> Result<Int, String> {
+  return err("bad")
+}
+
+######## nu_raise
+fn f() -> Result<Int, String> {
+  raise ValueError("bad")
+}
+>>>>>>>> says
+2: E0037 There are no exceptions, so there is no 'raise'
+   Return the reason with 'return err("...")' from a function that gives a Result<T, String>.
+>>>>>>>> smoke fix
+fn f() -> Result<Int, String> {
+  return err("bad")
+}
+
+######## nu_printpy
+print "hello"
+>>>>>>>> says
+1: E0037 A call needs parentheses
+   Write print(value). Several values: print(a, b).
+>>>>>>>> smoke fix
+print("hello")
+
+######## nu_fromimport
+from math import sqrt
+print(1)
+>>>>>>>> says
+1: E0012 Unexpected 'from' at the top level
+   Bring in another file with 'import "./prices"', or some of its names with 'import { total } from "./prices"'.
+
+######## nu_usestd
+use std::collections::HashMap;
+print(1)
+>>>>>>>> says
+1: E0012 Unexpected 'use' at the top level
+   Bring in another file with 'import "./prices"', or some of its names with 'import { total } from "./prices"'.
+
+######## nu_package
+package main
+print(1)
+>>>>>>>> says
+1: E0012 Unexpected 'package' at the top level
+   A file needs no header. Delete this line.
+
+######## nu_includec
+#include <stdio.h>
+print(1)
+>>>>>>>> says
+1: E0002 Unexpected character '#'
+   A comment starts with //. A color goes in quotes: "#ff8800".
+>>>>>>>> smoke fix
+//include <stdio.h>
+print(1)
+
+######## nu_mainargs
+fn main(args: List<String>) {
+  print("a")
+}
+>>>>>>>> says
+it is right
+
+######## nu_dictpy
+let d = {"a": 1}
+print(d["a"])
+>>>>>>>> says
+it is right
+
+######## nu_dictun
+let d = {a: 1}
+print(d)
+>>>>>>>> says
+1: E0018 Map keys are strings. Write "a" instead of a
+   A map looks like {"a": value} and is read with m["a"]. For fixed fields declare 'model Name { a: Type }' and create it with Name(a: value).
+>>>>>>>> smoke fix
+let d = {"a": 1}
+print(d)
+
+######## nu_optdot
+model U {
+  name: Option<String>
+}
+fn f(u: U) -> Int {
+  u.name.len()
+}
+>>>>>>>> says
+5: E0114 Type 'Option<String>' has no method 'len'
+   The value may be missing. Give a default with .unwrap_or(""), or look inside with 'if let some(value) = ... { }'.
+
+######## nu_enumcase
+enum Shape {
+  case circle
+  case square
+}
+>>>>>>>> says
+2: E0037 An option of an enum has no 'case'
+   Write 'enum Shape { Circle  Square }'.
+3: E0037 An option of an enum has no 'case'
+   Write 'enum Shape { Circle  Square }'.
+>>>>>>>> smoke fix
+enum Shape {
+  circle
+  square
+}
+
+######## nu_enumeq
+enum Shape {
+  Circle = 1,
+  Square = 2
+}
+>>>>>>>> says
+2: E0037 An option of an enum has no value
+   Write 'enum Shape { Circle  Square }'. To get a number or a text from it, use a function with 'match'.
+3: E0037 An option of an enum has no value
+   Write 'enum Shape { Circle  Square }'. To get a number or a text from it, use a function with 'match'.
+>>>>>>>> smoke fix
+enum Shape {
+  Circle,
+  Square
+}
+
+######## nu_enumstr
+enum Size { "small", "large" }
+>>>>>>>> says
+1: E0037 The options of an enum are names, not texts
+   Write 'enum Size { Small  Large }'.
+1: E0037 The options of an enum are names, not texts
+   Write 'enum Size { Small  Large }'.
+>>>>>>>> smoke fix
+enum Size { Small, Large }
+
+######## nu_modeldefault
+model T {
+  id: String
+  done: Bool = False
+}
+>>>>>>>> says
+3: E0105 Undefined identifier 'False'
+   Booleans are lowercase: true and false.
+>>>>>>>> smoke fix
+model T {
+  id: String
+  done: Bool = false
+}
+
+######## nu_modelfn
+model T {
+  id: String
+  fn hi(self) -> String {
+    self.id
+  }
+}
+>>>>>>>> says
+3: E0037 A model has fields only
+   Put its functions in 'impl T { fn describe(self) -> String { ... } }', after the model.
+
+######## nu_implnoself
+model T {
+  id: String
+}
+impl T {
+  hi(self) -> String {
+    self.id
+  }
+}
+>>>>>>>> says
+5: E0037 A function starts with 'fn'
+   Write 'fn total(self) -> Int { ... }'.
+>>>>>>>> smoke fix
+model T {
+  id: String
+}
+impl T {
+  fn hi(self) -> String {
+    self.id
+  }
+}
+
+######## zz_impltraitfn
+model T {
+  id: String
+}
+service S {
+  list() -> Int {
+    1
+  }
+}
+>>>>>>>> says
+5: E0037 A function starts with 'fn'
+   Write 'fn total(self) -> Int { ... }'.
+>>>>>>>> smoke fix
+model T {
+  id: String
+}
+service S {
+  fn list() -> Int {
+    1
+  }
+}
+
+######## zz_isnot
+fn f(x: Option<Int>) -> Bool {
+  x is not None
+}
+>>>>>>>> says
+2: E0037 Use '!=' instead of 'is not'
+   Compare with == and !=. For a value that may be missing there are is_some() and is_none().
+>>>>>>>> smoke fix
+fn f(x: Option<Int>) -> Bool {
+  x != None
+}
+
+######## zz_it
+it("adds", () => {
+  expect(1 + 1).toBe(2)
+})
+>>>>>>>> says
+1: E0037 Use 'test' instead of 'it'
+   Write 'test "adds two numbers" { assert add(1, 2) == 3 }'.
+1: E0037 A test is written without parentheses
+   Write 'test "adds two numbers" { assert add(1, 2) == 3 }'.
+2: E0037 There is no 'expect'
+   Write 'assert add(1, 2) == 3'.
+>>>>>>>> smoke fix
+test "adds" {
+  assert 1 + 1 == 2
+}
+
+######## zz_asgn
+view App() {
+  state n: Int = 0
+  render {
+    Button(label: "a", on_click: () => n = n + 1)
+  }
+}
+>>>>>>>> says
+4: E0037 A change goes between braces
+   Write () => { count = count + 1 }.
+>>>>>>>> smoke fix
+view App() {
+  state n: Int = 0
+  render {
+    Button(label: "a", on_click: () => { n = n + 1 })
+  }
+}
+
+######## zz_guille
+let a = «hola»
+print(a)
+>>>>>>>> says
+1: E0002 A text needs double quotes
+   A text goes between double quotes: "hello".
+>>>>>>>> smoke fix
+let a = "hola"
+print(a)
+
+######## zz_dict3
+let d = {a: 1, b: 2, c: 3}
+print(d["a"])
+>>>>>>>> says
+1: E0018 Map keys are strings. Write "a" instead of a
+   A map looks like {"a": value} and is read with m["a"]. For fixed fields declare 'model Name { a: Type }' and create it with Name(a: value).
+>>>>>>>> smoke fix
+let d = {"a": 1, "b": 2, "c": 3}
+print(d["a"])
+
+######## zz_modopt
+model U {
+  name: Option<String>
+}
+fn f(u: U) -> String {
+  u.name.trim()
+}
+>>>>>>>> says
+5: E0114 Type 'Option<String>' has no method 'trim'
+   The value may be missing. Give a default with .unwrap_or(""), or look inside with 'if let some(value) = ... { }'.
+
+######## zz_ternparen
+fn f(n: Int) -> Int {
+  (n > 1) ? 1 : 2
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  if n > 1 { 1 } else { 2 }
+}
+
+######## zz_tern_call
+fn f(n: Int) -> Int {
+  max(n > 1 ? 1 : 2, 3)
+}
+>>>>>>>> says
+2: E0037 There is no 'condition ? a : b'
+   An if gives a value: if condition { a } else { b }.
+>>>>>>>> smoke fix
+fn f(n: Int) -> Int {
+  max(if n > 1 { 1 } else { 2 }, 3)
+}
+
+######## zz_validq
+fn g(n: Int) -> Result<Int, String> {
+  ok(n)
+}
+fn f(n: Int) -> Result<Int, String> {
+  let a = g(n)?
+  ok(max(g(a)?, g(2)?))
+}
+fn h(n: Int) -> Result<Map<String, Int>, String> {
+  ok({"a": g(n)?, "b": 2})
+}
+>>>>>>>> says
+it is right
+
+######## zz_validoneline
+fn g(n: Int) -> Result<Int, String> { ok(n) }
+fn f(n: Int) -> Result<Int, String> { let a = g(n)? ok(a) }
+>>>>>>>> says
+it is right
+
+######## zz_validmatch
+fn g(n: Int) -> Result<Int, String> { ok(n) }
+fn f(n: Int) -> Result<Int, String> {
+  match g(n)? {
+    1 => ok(1)
+    x => ok(x)
+  }
+}
+>>>>>>>> says
+it is right
+
+######## number_in_quotes
+fn price(n: Float) -> Float { n * 2 }
+fn f() -> Float {
+  price("2.5")
+}
+>>>>>>>> says
+3: E0111 Type mismatch in argument 'n' of 'price': expected 'Float', found 'String'
+   A number goes without quotes: 2.5.
+>>>>>>>> smoke fix
+fn price(n: Float) -> Float { n * 2 }
+fn f() -> Float {
+  price(2.5)
+}
+
+######## number_as_words
+fn f() -> Int {
+  let n: Int = "two"
+  n
+}
+>>>>>>>> says
+2: E0111 Type mismatch in variable 'n': expected 'Int', found 'String'
+   Write a number, without quotes: 2.

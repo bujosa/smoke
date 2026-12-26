@@ -46,7 +46,7 @@ fn mistakes() -> List<Mistake> {
     Mistake(name: "The wrong type", line: 19,
       start: r#"    Button(label: "Add", on_click: () => Jobs.add("Pump", "#, wrong: r#""two""#, rest: "))",
       code: "E0111", message: "Type mismatch in argument 'hours' of 'Jobs.add': expected 'Float', found 'String'",
-      hint: "Provide a value of type 'Float' instead of 'String'."),
+      hint: "Write a number, without quotes: 2.5."),
     Mistake(name: "The database in the page", line: 16,
       start: r#"  on_mount { jobs = "#, wrong: r#"db.all("Job")"#, rest: " }",
       code: "E0301", message: "Server-only effect 'db.read' used directly inside client view 'Home'",
