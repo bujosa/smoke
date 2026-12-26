@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/ports.rs"]
+mod ports;
+
 use aether::analyze;
 use aether::codegen::c_backend::emit_c;
 use std::io::{Read, Write};
@@ -7,11 +10,6 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-
-fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind 0");
-    l.local_addr().unwrap().port()
-}
 
 fn wait_ready(port: u16) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -202,7 +200,7 @@ service App {{
     );
 
     // 3. Boot native C11 binary in public upload mode
-    let port = free_port();
+    let port = ports::free_port();
     let db_path = dir.join("test.db");
     let uploads_dir = dir.join("uploads");
     let child = Command::new(&bin_file)
@@ -301,7 +299,7 @@ service App {{
         "POST",
         "/api/send",
         &[("Content-Type", "application/json")],
-        br#"{"body":"payload-123"}"#,
+        b"payload-123",
     );
     assert_eq!(st, 200, "net.post: {}", String::from_utf8_lossy(&b));
     let ptxt = String::from_utf8_lossy(&b);
@@ -357,7 +355,7 @@ service App {{
 
     // 4. Verify SMOKE_UPLOAD_ACCESS=private enforces Bearer auth on C11!
     drop(_guard);
-    let priv_port = free_port();
+    let priv_port = ports::free_port();
     let priv_child = Command::new(&bin_file)
         .env("PORT", priv_port.to_string())
         .env("SMOKE_DB_PATH", db_path.to_str().unwrap())

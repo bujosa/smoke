@@ -1,9 +1,12 @@
 //! Runs one Smoke program on the JavaScript server and as a C11 binary, so a
 //! test can ask both the same questions.
+#[path = "ports.rs"]
+pub mod ports;
+
 use aether::analyze_file;
 use aether::codegen::c_backend::emit_c;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -24,10 +27,7 @@ impl Drop for Server {
 
 impl Server {
     fn start(mut command: Command, dir: PathBuf) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
+        let port = ports::free_port();
         let child = command
             .env("PORT", port.to_string())
             .env("AETHER_DB_PATH", dir.join("app.db"))

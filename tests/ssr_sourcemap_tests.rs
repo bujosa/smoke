@@ -5,11 +5,14 @@
 //! counts every change it makes. Each source map is decoded here, by hand,
 //! back to the `.oki` file, line and column it names.
 
+#[path = "support/ports.rs"]
+mod ports;
+
 mod support;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -585,11 +588,7 @@ struct Server {
 
 impl Server {
     fn start(project: &Project, out: &Path, env: &[(&str, &str)]) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("find a free port")
-            .local_addr()
-            .expect("read the port")
-            .port();
+        let port = ports::free_port();
         let mut child = Command::new("node")
             .arg(out.join("server/server.mjs"))
             .env("PORT", port.to_string())

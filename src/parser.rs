@@ -10,6 +10,18 @@ use crate::span::Span;
 
 pub(crate) use habits::{foreign_component, foreign_type, foreign_type_hint};
 
+/// The operation of `+=`, `-=`, `*=`, `/=` and `%=`.
+fn compound_assignment(token: &TokenKind) -> Option<BinaryOp> {
+    Some(match token {
+        TokenKind::PlusEq => BinaryOp::Add,
+        TokenKind::MinusEq => BinaryOp::Sub,
+        TokenKind::StarEq => BinaryOp::Mul,
+        TokenKind::SlashEq => BinaryOp::Div,
+        TokenKind::PercentEq => BinaryOp::Mod,
+        _ => return None,
+    })
+}
+
 pub fn parse(source: &str) -> (Program, Vec<Diagnostic>) {
     parse_with_offset(source, 0)
 }
@@ -603,6 +615,7 @@ impl Parser {
                             | TokenKind::MinusEq
                             | TokenKind::StarEq
                             | TokenKind::SlashEq
+                            | TokenKind::PercentEq
                     )
             }
             _ => false,
@@ -2890,7 +2903,8 @@ impl Parser {
                         value,
                         span,
                     })
-                } else if self.eat(&TokenKind::PlusEq).is_some() {
+                } else if let Some(op) = compound_assignment(&self.peek().kind) {
+                    self.advance();
                     let rhs = self.parse_expr()?;
                     let span = expr.span.merge(rhs.span);
                     Some(Stmt::Assign {
@@ -2898,52 +2912,7 @@ impl Parser {
                         value: Expr {
                             kind: ExprKind::Binary {
                                 left: Box::new(expr),
-                                op: BinaryOp::Add,
-                                right: Box::new(rhs),
-                            },
-                            span,
-                        },
-                        span,
-                    })
-                } else if self.eat(&TokenKind::MinusEq).is_some() {
-                    let rhs = self.parse_expr()?;
-                    let span = expr.span.merge(rhs.span);
-                    Some(Stmt::Assign {
-                        target: expr.clone(),
-                        value: Expr {
-                            kind: ExprKind::Binary {
-                                left: Box::new(expr),
-                                op: BinaryOp::Sub,
-                                right: Box::new(rhs),
-                            },
-                            span,
-                        },
-                        span,
-                    })
-                } else if self.eat(&TokenKind::StarEq).is_some() {
-                    let rhs = self.parse_expr()?;
-                    let span = expr.span.merge(rhs.span);
-                    Some(Stmt::Assign {
-                        target: expr.clone(),
-                        value: Expr {
-                            kind: ExprKind::Binary {
-                                left: Box::new(expr),
-                                op: BinaryOp::Mul,
-                                right: Box::new(rhs),
-                            },
-                            span,
-                        },
-                        span,
-                    })
-                } else if self.eat(&TokenKind::SlashEq).is_some() {
-                    let rhs = self.parse_expr()?;
-                    let span = expr.span.merge(rhs.span);
-                    Some(Stmt::Assign {
-                        target: expr.clone(),
-                        value: Expr {
-                            kind: ExprKind::Binary {
-                                left: Box::new(expr),
-                                op: BinaryOp::Div,
+                                op,
                                 right: Box::new(rhs),
                             },
                             span,
@@ -3485,30 +3454,44 @@ impl Parser {
         Some(expr)
     }
 
+    /// `{"a": 1}` or `{:}`: a map, where a block could also start.
+    fn at_map(&self) -> bool {
+        let (first, second) = (&self.peek_nth(1).kind, &self.peek_nth(2).kind);
+        let text = matches!(first, TokenKind::StringLit(_) | TokenKind::RawStringLit(_));
+        self.check(&TokenKind::LBrace)
+            && (text && *second == TokenKind::Colon
+                || *first == TokenKind::Colon && *second == TokenKind::RBrace)
+    }
+
+    /// The value after `=>`: a block, a `return` or an expression.
+    fn arrow_body(&mut self, start: Span) -> Option<Expr> {
+        let block = if self.check(&TokenKind::LBrace) && !self.at_map() {
+            self.parse_block()?
+        } else if self.check(&TokenKind::Return) {
+            let stmt = self.parse_stmt()?;
+            let span = match &stmt {
+                Stmt::Return { span, .. } => *span,
+                _ => start,
+            };
+            Block {
+                stmts: vec![stmt],
+                span,
+            }
+        } else {
+            return self.parse_expr();
+        };
+        Some(Expr {
+            span: block.span,
+            kind: ExprKind::Block(block),
+        })
+    }
+
     /// What follows the parameters of a lambda. A lambda from another language has no
     /// '=>', and its error has been given.
     fn lambda_body(&mut self, start: Span, params: Vec<String>) -> Option<Expr> {
         self.eat(&TokenKind::FatArrow);
-        let body = if self.check(&TokenKind::LBrace) {
-            let blk = self.parse_block()?;
-            let bspan = blk.span;
-            Expr {
-                kind: ExprKind::Block(blk),
-                span: bspan,
-            }
-        } else if self.check(&TokenKind::Return) {
-            let stmt = self.parse_stmt()?;
-            let sspan = match &stmt {
-                Stmt::Return { span, .. } => *span,
-                _ => start,
-            };
-            Expr {
-                kind: ExprKind::Block(Block {
-                    stmts: vec![stmt],
-                    span: sspan,
-                }),
-                span: sspan,
-            }
+        let body = if self.check(&TokenKind::LBrace) || self.check(&TokenKind::Return) {
+            self.arrow_body(start)?
         } else {
             let value = self.parse_expr()?;
             self.foreign_lambda_assignment(value)?
@@ -3703,8 +3686,9 @@ impl Parser {
                 self.foreign_record_spread()
             }
             TokenKind::LBrace => {
-                let is_empty_map = matches!(self.peek_nth(1).kind, TokenKind::Colon)
-                    && matches!(self.peek_nth(2).kind, TokenKind::RBrace);
+                // `{}` as a value is the empty map. `{:}` says the same.
+                let next = usize::from(self.peek_nth(1).kind == TokenKind::Colon);
+                let is_empty_map = self.peek_nth(1 + next).kind == TokenKind::RBrace;
                 let is_kv_map = matches!(
                     self.peek_nth(1).kind,
                     TokenKind::StringLit(_) | TokenKind::RawStringLit(_)
@@ -3733,7 +3717,7 @@ impl Parser {
                 }
                 if is_empty_map {
                     let start = self.advance().span;
-                    self.advance(); // ':'
+                    self.eat(&TokenKind::Colon);
                     let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
                     Some(Expr {
                         kind: ExprKind::Map(Vec::new()),
@@ -3910,29 +3894,7 @@ impl Parser {
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let pattern = self.parse_pattern()?;
             self.match_arrow()?;
-            let body = if self.check(&TokenKind::LBrace) {
-                let blk = self.parse_block()?;
-                let bspan = blk.span;
-                Expr {
-                    kind: ExprKind::Block(blk),
-                    span: bspan,
-                }
-            } else if self.check(&TokenKind::Return) {
-                let stmt = self.parse_stmt()?;
-                let sspan = match &stmt {
-                    Stmt::Return { span, .. } => *span,
-                    _ => start,
-                };
-                Expr {
-                    kind: ExprKind::Block(Block {
-                        stmts: vec![stmt],
-                        span: sspan,
-                    }),
-                    span: sspan,
-                }
-            } else {
-                self.parse_expr()?
-            };
+            let body = self.arrow_body(start)?;
             let pspan = pattern_span(&pattern);
             let arm_span = pspan.merge(body.span);
             arms.push(MatchArm {

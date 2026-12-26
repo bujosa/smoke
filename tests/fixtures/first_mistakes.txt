@@ -1085,7 +1085,12 @@ fn f(xs: List<Int>) -> Int {
   xs.len
 }
 >>>>>>>> says
-it is right
+2: E0114 'len' is a method of 'List<Int>': call it
+   Write .len().
+>>>>>>>> smoke fix
+fn f(xs: List<Int>) -> Int {
+  xs.len()
+}
 
 ######## ex_lenfn
 fn f(xs: List<Int>) -> Int {

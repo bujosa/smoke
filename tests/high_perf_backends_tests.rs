@@ -1157,10 +1157,10 @@ gz_css_resp = urllib.request.urlopen(urllib.request.Request(base + "/styles.css"
 assert gz_css_resp.headers.get("Content-Encoding") == "gzip"
 assert gzip.decompress(gz_css_resp.read()) == raw_css
 
-# 3. Nested model + List<Int> JSON POST body
+# 3. A single model is the whole JSON body
 req_b = urllib.request.Request(
     base + "/api/batch",
-    data=json.dumps({{"req": {{"tag": {{"label": "fast"}}, "scores": [10, 20, 30]}}}}).encode(),
+    data=json.dumps({{"tag": {{"label": "fast"}}, "scores": [10, 20, 30]}}).encode(),
     headers={{"Content-Type": "application/json"}},
     method="POST",
 )

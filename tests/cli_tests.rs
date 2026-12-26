@@ -259,8 +259,8 @@ test "in another file" {
 }
 
 test "outside an assertion" {
-  let none: Option<Int> = None
-  let n = none.unwrap()
+  let gone: Option<Int> = None
+  let n = gone.unwrap()
 }
 "#,
     )

@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use crate::ast::*;
 use crate::codegen::js_expr::{emit_stmt, EmitCtx};
+use crate::constants::stmt_span;
 use crate::json::escape_str;
+use crate::resolve::item_span;
 use crate::span::FileMap;
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -322,23 +324,6 @@ pub(crate) enum Content<'a> {
     Browser(&'a Program),
 }
 
-fn item_span(item: &Item) -> crate::span::Span {
-    match item {
-        Item::Import(d) => d.span,
-        Item::Model(d) => d.span,
-        Item::Enum(d) => d.span,
-        Item::TypeAlias(d) => d.span,
-        Item::Trait(d) => d.span,
-        Item::TraitImpl(d) => d.span,
-        Item::Service(d) => d.span,
-        Item::View(d) => d.span,
-        Item::Route(d) => d.span,
-        Item::Fn(d) => d.span,
-        Item::Test(d) => d.span,
-        Item::Const(d) => d.span,
-    }
-}
-
 fn entry_index(files: &FileMap, offset: usize) -> usize {
     files
         .entries
@@ -565,19 +550,6 @@ pub(crate) fn finish(
     }
     js.push_str(&format!("//# sourceMappingURL={file}.map\n"));
     (js, Some(map.to_json()))
-}
-
-fn stmt_span(stmt: &Stmt) -> crate::span::Span {
-    match stmt {
-        Stmt::Let { span, .. }
-        | Stmt::Assign { span, .. }
-        | Stmt::Return { span, .. }
-        | Stmt::Assert { span, .. }
-        | Stmt::For { span, .. }
-        | Stmt::While { span, .. } => *span,
-        Stmt::Break(span) | Stmt::Continue(span) => *span,
-        Stmt::Expr(e) => e.span,
-    }
 }
 
 fn expr_blocks<'a>(expr: &'a Expr, out: &mut Vec<&'a Block>) {

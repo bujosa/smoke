@@ -430,20 +430,8 @@ fn cmd_build(args: &Args) -> i32 {
             0
         }
         Err(e) => {
-            let place = aether::codegen::c_backend::take_unsupported()
-                .map(|span| {
-                    let (file, local) = res.files.resolve(span);
-                    let at = file.line_col(local.start);
-                    format!(
-                        "{}:{}:{} is not available in the C backend\n  {}\n",
-                        file.name,
-                        at.line,
-                        at.col,
-                        file.line_text(at.line).trim()
-                    )
-                })
-                .unwrap_or_default();
-            command_error(json_mode, format!("Build failed: {place}{e}"))
+            let why = aether::codegen::refused::explain(&res.files, &e);
+            command_error(json_mode, format!("Build failed: {why}"))
         }
     }
 }
@@ -759,7 +747,7 @@ fn cmd_run(args: &Args) -> i32 {
             return 1;
         }
         return aether::codegen::console::run_compiled(p, args.target).unwrap_or_else(|e| {
-            eprintln!("{e}");
+            eprintln!("{}", aether::codegen::refused::explain(&checked.files, &e));
             1
         });
     }

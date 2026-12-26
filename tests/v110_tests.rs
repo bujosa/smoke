@@ -1,7 +1,9 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 mod support;
 
 use std::fs;
-use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
 use aether::analyze;
@@ -24,11 +26,6 @@ fn pick_runtime() -> &'static str {
     } else {
         "node"
     }
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().unwrap().port()
 }
 
 #[test]
@@ -209,7 +206,7 @@ view CatalogView uses [ui] {
     let _ = fs::remove_dir_all(&out_dir);
     build_program(&res.program, BuildTarget::All, &out_dir).expect("build metrics app");
 
-    let port = free_port();
+    let port = ports::free_port();
     let rt = pick_runtime();
     let mut child = Command::new(rt)
         .arg(out_dir.join("server/server.mjs"))

@@ -2277,11 +2277,14 @@ pub fn emit_http_and_jobs_js(program: &Program, ctx: &EmitCtx) -> String {
                 } else if raw_body_only {
                     arg_exprs.push("rawBody".to_string());
                 } else if single_complex_body && p.name == non_path[0].name {
-                    arg_exprs.push(format!(
-                        "{}(parsedJson, {})",
-                        decoder_expr(&p.ty, ctx),
-                        escape_str(&p.name)
-                    ));
+                    let name = escape_str(&p.name);
+                    let inner = p.ty.args.first().filter(|_| p.ty.name == "Option");
+                    let value = if ctx.enums.contains_key(&inner.unwrap_or(&p.ty).name) {
+                        format!("__ae_enumBody(parsedJson, {name})")
+                    } else {
+                        "parsedJson".to_string()
+                    };
+                    arg_exprs.push(format!("{}({value}, {name})", decoder_expr(&p.ty, ctx)));
                 } else if has_body_method {
                     let dec = decoder_expr(&p.ty, ctx);
                     let k = escape_str(&p.name);

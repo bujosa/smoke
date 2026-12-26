@@ -6,7 +6,7 @@
 mod servers;
 
 use aether::analyze;
-use aether::codegen::c_backend::{emit_c, take_unsupported};
+use aether::codegen::{c_backend::emit_c, refused};
 use servers::{temp_dir, Server};
 use std::path::Path;
 use std::process::Command;
@@ -188,7 +188,7 @@ fn a_build_names_the_expression_c_cannot_compile() {
     let analysis = analyze("gap.smoke", source);
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     assert!(emit_c(&analysis.program).is_err());
-    let span = take_unsupported().expect("the place where the C backend stopped");
+    let span = refused::take().expect("the place where C stopped").span;
     assert!(source[span.start..span.end].contains("flat_map"));
 
     let dir = temp_dir("gap");

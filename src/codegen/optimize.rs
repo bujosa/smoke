@@ -15,6 +15,9 @@ use crate::ast::*;
 #[derive(Clone)]
 struct InlineFn {
     params: Vec<String>,
+    /// Constants the body reads. A caller may have another meaning for these names.
+    outside: Vec<String>,
+    float: bool,
     body: Expr,
 }
 
@@ -52,14 +55,27 @@ pub fn optimize_program(program: &Program, inline_small_fns: bool) -> Program {
                 Stmt::Return { value: Some(e), .. } | Stmt::Expr(e) => e,
                 _ => continue,
             };
+            // An Int given to a Float parameter becomes a Float, which only a call does.
+            let float = |ty: &TypeExpr| ty.name == "Float";
+            let floats = f.params.iter().filter(|p| float(&p.ty)).count();
+            let same_number = match f.return_type.as_ref().is_some_and(float) {
+                true => floats == f.params.len(),
+                false => floats == 0,
+            };
             if expr_node_count(body_expr) <= 14
+                && same_number
                 && !expr_calls_ident(body_expr, &f.name)
                 && expr_is_inline_safe(body_expr)
             {
+                let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+                let mut outside = Vec::new();
+                names_outside(body_expr, &params, &mut outside);
                 inlinable.insert(
                     f.name.clone(),
                     InlineFn {
-                        params: f.params.iter().map(|p| p.name.clone()).collect(),
+                        params,
+                        outside,
+                        float: floats > 0,
                         body: body_expr.clone(),
                     },
                 );
@@ -260,6 +276,35 @@ fn expr_is_inline_safe(expr: &Expr) -> bool {
     }
 }
 
+/// The names a function reads that are not its parameters.
+fn names_outside(expr: &Expr, params: &[String], out: &mut Vec<String>) {
+    match &expr.kind {
+        ExprKind::Ident(name) if !params.contains(name) => out.push(name.clone()),
+        ExprKind::Unary { expr, .. } => names_outside(expr, params, out),
+        ExprKind::Binary { left, right, .. } => {
+            names_outside(left, params, out);
+            names_outside(right, params, out);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            names_outside(cond, params, out);
+            for stmt in [Some(then_block), else_block.as_ref()]
+                .into_iter()
+                .flatten()
+                .flat_map(|block| &block.stmts)
+            {
+                if let Stmt::Expr(e) = stmt {
+                    names_outside(e, params, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn substitute_params(expr: &Expr, bindings: &HashMap<&str, &Expr>) -> Expr {
     let kind = match &expr.kind {
         ExprKind::Ident(n) => {
@@ -417,6 +462,14 @@ fn fold_block(
                             else_block.as_mut().map(|eb| std::mem::take(&mut eb.stmts))
                         };
                         if let Some(stmts) = chosen {
+                            // Its names stay inside: outside they may name something else.
+                            if stmts.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                                cond.kind = ExprKind::Bool(true);
+                                then_block.stmts = stmts;
+                                *else_block = None;
+                                kept.push(stmt);
+                                continue;
+                            }
                             let mut ended = false;
                             for s in stmts {
                                 let t = matches!(
@@ -642,7 +695,11 @@ fn fold_expr(
                     if !shadow.contains(fn_name) && args.iter().all(|a| a.name.is_none()) {
                         if let Some(target) = inlinable.get(fn_name) {
                             if target.params.len() == args.len()
-                                && args.iter().all(|a| is_pure_atomic(&a.value.kind))
+                                && args.iter().all(|a| match a.value.kind {
+                                    ExprKind::Float(_) => true,
+                                    _ => !target.float && is_pure_atomic(&a.value.kind),
+                                })
+                                && !target.outside.iter().any(|name| shadow.contains(name))
                             {
                                 let bindings: HashMap<&str, &Expr> = target
                                     .params
@@ -669,14 +726,23 @@ fn fold_expr(
     }
 }
 
+fn exact(value: Option<i64>) -> Option<ExprKind> {
+    use crate::lexer::LARGEST_INT;
+    value
+        .filter(|n| (-LARGEST_INT..=LARGEST_INT).contains(n))
+        .map(ExprKind::Int)
+}
+
 fn fold_binary(left: &ExprKind, op: BinaryOp, right: &ExprKind) -> Option<ExprKind> {
     match (left, op, right) {
-        // Integer constant folding (checked for overflow / div-by-zero)
-        (ExprKind::Int(a), BinaryOp::Add, ExprKind::Int(b)) => a.checked_add(*b).map(ExprKind::Int),
-        (ExprKind::Int(a), BinaryOp::Sub, ExprKind::Int(b)) => a.checked_sub(*b).map(ExprKind::Int),
-        (ExprKind::Int(a), BinaryOp::Mul, ExprKind::Int(b)) => a.checked_mul(*b).map(ExprKind::Int),
+        // Integer constant folding. A result that JavaScript could not hold exactly is
+        // left for the program, so that folding never changes it.
+        (ExprKind::Int(a), BinaryOp::Add, ExprKind::Int(b)) => exact(a.checked_add(*b)),
+        (ExprKind::Int(a), BinaryOp::Sub, ExprKind::Int(b)) => exact(a.checked_sub(*b)),
+        (ExprKind::Int(a), BinaryOp::Mul, ExprKind::Int(b)) => exact(a.checked_mul(*b)),
+        // Dividing two whole numbers gives a Float: 7 / 2 is 3.5.
         (ExprKind::Int(a), BinaryOp::Div, ExprKind::Int(b)) if *b != 0 => {
-            a.checked_div(*b).map(ExprKind::Int)
+            Some(ExprKind::Float(*a as f64 / *b as f64))
         }
         (ExprKind::Int(a), BinaryOp::Mod, ExprKind::Int(b)) if *b != 0 => {
             a.checked_rem(*b).map(ExprKind::Int)
@@ -721,7 +787,6 @@ fn fold_binary(left: &ExprKind, op: BinaryOp, right: &ExprKind) -> Option<ExprKi
         (l, BinaryOp::Mul, ExprKind::Int(1)) => Some(l.clone()),
         (ExprKind::Int(1), BinaryOp::Mul, r) => Some(r.clone()),
         (l, BinaryOp::Sub, ExprKind::Int(0)) => Some(l.clone()),
-        (l, BinaryOp::Div, ExprKind::Int(1)) => Some(l.clone()),
         _ => None,
     }
 }

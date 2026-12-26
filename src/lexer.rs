@@ -73,6 +73,7 @@ pub enum TokenKind {
     StarEq,
     Slash,
     SlashEq,
+    PercentEq,
     Percent,
     Eq,
     EqEq,
@@ -157,6 +158,7 @@ impl TokenKind {
             StarEq => "*=",
             Slash => "/",
             SlashEq => "/=",
+            PercentEq => "%=",
             Percent => "%",
             Eq => "=",
             EqEq => "==",
@@ -181,6 +183,9 @@ pub struct Token {
     pub newline_before: bool,
     pub has_escapes: bool,
 }
+
+/// JavaScript, which runs most targets, counts one by one up to here.
+pub const LARGEST_INT: i64 = 9_007_199_254_740_991;
 
 pub struct Lexer<'a> {
     src: &'a str,
@@ -438,6 +443,7 @@ impl<'a> Lexer<'a> {
             (b'-', Some(b'=')) => Some(TokenKind::MinusEq),
             (b'*', Some(b'=')) => Some(TokenKind::StarEq),
             (b'/', Some(b'=')) => Some(TokenKind::SlashEq),
+            (b'%', Some(b'=')) => Some(TokenKind::PercentEq),
             _ => None,
         };
         if let Some(kind) = two {
@@ -733,6 +739,27 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// `e21`, `e-3` or `E+5` after the digits of a number.
+    fn eat_exponent(&mut self) -> bool {
+        if !matches!(self.peek(), Some(b'e' | b'E')) {
+            return false;
+        }
+        let mut end = self.pos + 1;
+        if matches!(self.bytes.get(end), Some(b'+' | b'-')) {
+            end += 1;
+        }
+        let digits = end;
+        while self.bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+        if end == digits || self.bytes.get(end).is_some_and(word) {
+            return false;
+        }
+        self.pos = end;
+        true
+    }
+
     fn lex_number(&mut self) -> Token {
         let start = self.pos;
         while let Some(b) = self.peek() {
@@ -754,11 +781,28 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+        is_float |= self.eat_exponent();
         let raw = self.src[start..self.pos].replace('_', "");
         let kind = if is_float {
             TokenKind::FloatLit(raw.parse::<f64>().unwrap_or(0.0))
         } else {
-            TokenKind::IntLit(raw.parse::<i64>().unwrap_or(0))
+            let value = raw.parse::<i64>().ok().filter(|n| *n <= LARGEST_INT);
+            if value.is_none() {
+                let span = self.mk_span(start, self.pos);
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0005",
+                        "syntax",
+                        format!("{raw} does not fit in an Int"),
+                        span,
+                    )
+                    .with_hint(format!(
+                        "The largest Int is {LARGEST_INT}. Write a Float, {raw}.0, for an approximate number, or quotes for a code that is not used to calculate."
+                    ))
+                    .with_fix("Write a Float", span, format!("{raw}.0")),
+                );
+            }
+            TokenKind::IntLit(value.unwrap_or(0))
         };
         Token {
             kind,

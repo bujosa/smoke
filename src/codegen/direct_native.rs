@@ -12,19 +12,37 @@
 //! Supports pure console/compute programs with `Int`, `Float`, `Bool`, `String` literals,
 //! top-level `let` constants, recursion, multi-function calls (up to 6 args), `let`/`let mut`
 //! (register-allocated in callee-saved hardware registers), arithmetic (`+ - * / %`) with
-//! constant-divisor magic-number strength reduction, FP math (`float()`, `int()`, `math.sqrt()`,
-//! `math.abs()`), comparisons with fused branch emission, short-circuit `&&`/`||`, `if`/`else`,
+//! constant-divisor magic-number strength reduction, FP math (`floor()`, `ceil()`, `math.sqrt()`,
+//! `abs()`, `min()`, `max()`), comparisons with fused branch emission, short-circuit `&&`/`||`, `if`/`else`,
 //! `while`, `for i in a..b` / `a..=b`, `break`/`continue`, `return`, and `print(...)`.
 
 use super::console;
+use super::refused;
+use super::whole::may_overflow;
 use crate::ast::{
-    BinaryOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Item, Program, Stmt, TypeExpr, UnaryOp,
+    BinaryOp, Block, CallArg, ConstDecl, Expr, ExprKind, FnDecl, Item, Program, Stmt, TypeExpr,
+    UnaryOp,
 };
+use crate::span::Span;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const BIN_LIMIT: &str = "Direct native machine-code backend (--target bin) supports pure console/compute programs with Int, Float, Bool, String literals, loops, conditionals, recursion, math.sqrt/abs, and print() on macOS ARM64, Linux x86_64/ARM64, and Windows x86_64. Use --target c, --target native, or --target server for HTTP/SQLite/List features.";
+/// The refused place says the rest: see `refused`.
+const BIN_LIMIT: &str = "The bin target compiles console programs made of functions with Int, Float and Bool values. Use --target c, --target native or --target console for the rest of the language.";
+
+/// Every variable of a function has its own place, and there are not that many.
+fn crowded(span: Span) -> &'static str {
+    let why = "this function has too many variables for this target";
+    refused::because(span, why.to_string());
+    BIN_LIMIT
+}
+
+/// A statement this target cannot compile.
+fn refuse(stmt: &Stmt) -> &'static str {
+    refused::because(crate::constants::stmt_span(stmt), String::new());
+    BIN_LIMIT
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeArch {
@@ -59,7 +77,7 @@ impl NativeArch {
             all(target_os = "windows", target_arch = "x86_64"),
         )))]
         {
-            Err(BIN_LIMIT)
+            Err("The bin target makes programs for macOS on Apple chips, Linux on x86-64 and ARM64, and Windows on x86-64. Use --target c on this machine.")
         }
     }
 
@@ -80,6 +98,40 @@ enum BTy {
     Void,
 }
 
+/// How a function is called: its place in the program, its parameters and its result.
+struct Sig {
+    index: usize,
+    params: Vec<BTy>,
+    ret: BTy,
+}
+
+/// The printer of Float values, written in Smoke. See the file for the method.
+const NUMBER: &str = include_str!("direct_native/number.smoke");
+const PRINT_FLOAT: &str = "__ae_print_float";
+/// Scratch memory for it, on the stack.
+const NUMBER_BYTES: u32 = 1152;
+
+/// Why a program ends before its last line. The other targets say the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Remainder,
+    TooLarge,
+}
+
+impl Stop {
+    const ALL: [Stop; 2] = [Stop::Remainder, Stop::TooLarge];
+
+    fn message(self) -> &'static str {
+        match self {
+            Stop::Remainder => "error: the remainder of a division by 0 has no value\n",
+            Stop::TooLarge => "error: this number does not fit in an Int\n",
+        }
+    }
+}
+
+/// 2^63 as a Float: `floor` and `ceil` need a smaller one.
+const INT_END: i64 = 0x43E0_0000_0000_0000;
+
 fn map_bty(t: &TypeExpr) -> Result<BTy, &'static str> {
     match t.name.as_str() {
         "Int" => Ok(BTy::Int),
@@ -87,7 +139,7 @@ fn map_bty(t: &TypeExpr) -> Result<BTy, &'static str> {
         "Bool" => Ok(BTy::Bool),
         "String" => Ok(BTy::Str),
         "Void" => Ok(BTy::Void),
-        _ => Err(BIN_LIMIT),
+        _ => refused::watch(t.span, Err(BIN_LIMIT)),
     }
 }
 
@@ -131,6 +183,21 @@ pub(crate) fn signed_div_magic(d: i64) -> (i64, u32, bool) {
     (magic, shift, add_needed)
 }
 
+/// What both processors compile.
+struct Code<'a> {
+    fns: &'a [&'a FnDecl],
+    /// Functions from here on are the Float printer.
+    helpers: usize,
+    consts: &'a [&'a ConstDecl],
+    sigs: &'a HashMap<String, Sig>,
+    main: usize,
+}
+
+/// Two branches that leave a different kind of number in the same register.
+fn mixed(a: BTy, b: BTy) -> bool {
+    matches!((a, b), (BTy::Int, BTy::Float) | (BTy::Float, BTy::Int))
+}
+
 pub fn can_compile(program: &Program) -> bool {
     NativeArch::host()
         .and_then(|arch| emit_executable(program, arch))
@@ -157,6 +224,7 @@ pub fn build_bin(program: &Program, out_dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn emit_executable(program: &Program, arch: NativeArch) -> Result<Vec<u8>, &'static str> {
+    refused::take();
     let specialized = crate::traits::native_console(program)?;
     let program = specialized.as_ref();
     let mut fns: Vec<&FnDecl> = Vec::new();
@@ -170,52 +238,72 @@ pub fn emit_executable(program: &Program, arch: NativeArch) -> Result<Vec<u8>, &
                     && f.ensures.is_empty()
                     && f.type_params.is_empty() =>
             {
-                if f.params.len() > 6 {
+                if let Some(param) = f.params.get(6) {
+                    let why = "this target takes up to 6 parameters in a function";
+                    refused::because(param.span, why.to_string());
                     return Err(BIN_LIMIT);
                 }
                 fns.push(f);
             }
             Item::Const(c) => consts.push(c),
             Item::Test(_) | Item::Import(_) => {}
-            _ => return Err(BIN_LIMIT),
+            _ => return Err(refused::item(item, BIN_LIMIT)),
         }
     }
-    let main_fn = console::entry(program).ok_or(BIN_LIMIT)?;
+    let main_fn = console::entry(program).ok_or(console::NO_MAIN)?;
     if !main_fn.params.is_empty() || main_fn.return_type.is_some() {
         return Err(BIN_LIMIT);
     }
 
-    let mut fn_sigs: HashMap<String, (usize, BTy)> = HashMap::new();
+    // Only used when the program prints a Float; `compile_program` leaves it out otherwise.
+    let (number, _) = crate::parser::parse(NUMBER);
+    let helpers = fns.len();
+    fns.extend(number.items.iter().filter_map(|item| match item {
+        Item::Fn(f) => Some(f.as_ref()),
+        _ => None,
+    }));
+
+    let mut fn_sigs: HashMap<String, Sig> = HashMap::new();
     for (idx, f) in fns.iter().enumerate() {
         let ret = match &f.return_type {
             Some(t) => map_bty(t)?,
             None => BTy::Void,
         };
+        let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let pt = map_bty(&p.ty)?;
             if pt == BTy::Str || pt == BTy::Void {
+                refused::because(p.span, String::new());
                 return Err(BIN_LIMIT);
             }
+            params.push(pt);
         }
-        fn_sigs.insert(f.name.clone(), (idx, ret));
+        let index = idx;
+        fn_sigs.insert(f.name.clone(), Sig { index, params, ret });
     }
-    let main_idx = fn_sigs.get("main").ok_or(BIN_LIMIT)?.0;
+    let code = Code {
+        fns: &fns,
+        helpers,
+        consts: &consts,
+        sigs: &fn_sigs,
+        main: fn_sigs.get("main").ok_or(BIN_LIMIT)?.index,
+    };
 
     match arch {
         NativeArch::MacOsArm64 => {
-            let code = arm64::compile_program(&fns, &consts, &fn_sigs, main_idx, true)?;
-            Ok(emit_macho_arm64(&code))
+            let bytes = arm64::compile_program(&code, true)?;
+            Ok(emit_macho_arm64(&bytes))
         }
         NativeArch::LinuxArm64 => {
-            let code = arm64::compile_program(&fns, &consts, &fn_sigs, main_idx, false)?;
-            Ok(emit_elf64(&code, 183))
+            let bytes = arm64::compile_program(&code, false)?;
+            Ok(emit_elf64(&bytes, 183))
         }
         NativeArch::LinuxX86_64 => {
-            let out = x86_64::compile_program(&fns, &consts, &fn_sigs, main_idx, false)?;
+            let out = x86_64::compile_program(&code, false)?;
             Ok(emit_elf64(&out.code, 62))
         }
         NativeArch::WindowsX86_64 => {
-            let out = x86_64::compile_program(&fns, &consts, &fn_sigs, main_idx, true)?;
+            let out = x86_64::compile_program(&code, true)?;
             Ok(emit_pe64_x86_64(out))
         }
     }
@@ -729,6 +817,8 @@ mod arm64 {
         call_patches: Vec<(usize, usize)>,
         print_i64_patches: Vec<usize>,
         print_f64_patches: Vec<usize>,
+        /// Branches out of the program when a value makes no sense.
+        stops: Vec<(BranchPatch, Stop)>,
         darwin: bool,
     }
 
@@ -741,6 +831,7 @@ mod arm64 {
                 call_patches: Vec::new(),
                 print_i64_patches: Vec::new(),
                 print_f64_patches: Vec::new(),
+                stops: Vec::new(),
                 darwin,
             }
         }
@@ -934,104 +1025,56 @@ mod arm64 {
             self.emit(0xD65F_03C0);
             entry
         }
-        fn emit_print_f64_helper(&mut self) -> usize {
-            // void ae_print_f64(uint64_t f64_bits in x0): formats up to 6 trimmed decimal places + '\n'
+        /// Gives the Float printer its scratch memory.
+        fn emit_print_f64_helper(&mut self, printer: usize) -> usize {
             let entry = self.pos();
             self.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
             self.emit(0x9100_03FD); // mov x29, sp
-            self.emit(0xD101_03FF); // sub sp, sp, #64
-            self.emit(0x9101_03E9); // add x9, sp, #64
-            self.mov_reg(10, 9);
-            // Store '\n'
-            self.mov_imm64(12, 10);
-            self.emit(0x381F_FD4C);
-            // x11 = sign bit (x0 >> 63); clear sign bit via fabs in d0
-            // lsr x11, x0, #63 -> UBFM x11, x0, #63, #63 = 0xD37F_FC0B
-            self.emit(0xD37F_FC0B);
-            self.emit(0x9E67_0000); // fmov d0, x0
-            self.emit(0x1E60_C000); // fabs d0, d0
-                                    // scaled = (int64_t)(d0 * 1_000_000.0 + 0.5)
-            self.mov_imm64(12, 1_000_000.0f64.to_bits() as i64);
-            self.emit(0x9E67_0181); // fmov d1, x12
-            self.emit(0x1E61_0800); // fmul d0, d0, d1
-            self.mov_imm64(12, 0.5f64.to_bits() as i64);
-            self.emit(0x9E67_0181); // fmov d1, x12
-            self.emit(0x1E61_2800); // fadd d0, d0, d1
-            self.emit(0x9E78_0000); // fcvtzs x0, d0  (x0 = scaled >= 0)
-                                    // If scaled == 0, clear negative sign so -0.0 prints "0"
-            let keep_sign = self.pos();
+            self.emit(0xD100_03FF | (NUMBER_BYTES << 10)); // sub sp, sp, #NUMBER_BYTES
+            self.emit(0x9100_03E1); // mov x1, sp
+            let at = self.pos();
             self.emit(0);
-            self.mov_imm64(11, 0);
-            let after_zero = self.pos();
-            self.patch_cbnz(keep_sign, 0, after_zero);
-            // x12 = 1_000_000; x14 = int_part = x0 / 1_000_000; x15 = frac = x0 % 1_000_000
-            self.mov_imm64(12, 1_000_000);
-            self.emit(0x9ACC_080E); // udiv x14, x0, x12
-            self.emit(0x9B0C_81CF); // msub x15, x14, x12, x0
-            self.mov_imm64(13, 10);
-            // If frac == 0, jump to emit_int
-            let skip_frac = self.pos();
-            self.emit(0);
-            // x16 = 6 remaining frac digits; strip trailing zeros while frac % 10 == 0
-            self.mov_imm64(16, 6);
-            let trim_top = self.pos();
-            self.emit(0x9ACD_09E4); // udiv x4, x15, x13
-            self.emit(0x9B0D_BC85); // msub x5, x4, x13, x15
-            let trim_done = self.pos();
-            self.emit(0);
-            self.mov_reg(15, 4);
-            self.emit(0xD100_0610); // sub x16, x16, #1
-            let j_trim = self.pos();
-            self.emit(0);
-            self.patch_b(j_trim, trim_top);
-            let frac_emit_top = self.pos();
-            self.patch_cbnz(trim_done, 5, frac_emit_top);
-            // Emit x16 digits from x15
-            self.emit(0x9ACD_09E4); // udiv x4, x15, x13
-            self.emit(0x9B0D_BC85); // msub x5, x4, x13, x15
-            self.emit(0x9100_C0A5); // add x5, x5, #48
-            self.emit(0x381F_FD45); // strb w5, [x10, #-1]!
-            self.mov_reg(15, 4);
-            self.emit(0xD100_0610); // sub x16, x16, #1
-            let j_frac = self.pos();
-            self.emit(0);
-            self.patch_cbnz(j_frac, 16, frac_emit_top);
-            // Store '.'
-            self.mov_imm64(12, b'.' as i64);
-            self.emit(0x381F_FD4C);
-            // Emit int_part (x14)
-            let int_loop = self.pos();
-            self.patch_cbz(skip_frac, 15, int_loop);
-            self.emit(0x9ACD_09C4); // udiv x4, x14, x13
-            self.emit(0x9B0D_B885); // msub x5, x4, x13, x14
-            self.emit(0x9100_C0A5); // add x5, x5, #48
-            self.emit(0x381F_FD45); // strb w5, [x10, #-1]!
-            self.mov_reg(14, 4);
-            let j_int = self.pos();
-            self.emit(0);
-            self.patch_cbnz(j_int, 14, int_loop);
-            // Optional '-'
-            let skip_minus = self.pos();
-            self.emit(0);
-            self.mov_imm64(12, b'-' as i64);
-            self.emit(0x381F_FD4C);
-            let after_minus = self.pos();
-            self.patch_cbz(skip_minus, 11, after_minus);
-            // write(1, x10, x9 - x10)
-            self.mov_imm64(0, 1);
-            self.mov_reg(1, 10);
-            self.emit(0xCB0A_0122);
-            self.emit_syscall_write();
-            self.emit(0x9100_03BF);
-            self.emit(0xA8C1_7BFD);
-            self.emit(0xD65F_03C0);
+            self.call_patches.push((at, printer));
+            self.emit(0x9100_03BF); // mov sp, x29
+            self.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+            self.emit(0xD65F_03C0); // ret
             entry
+        }
+        fn patch_branch(&mut self, patch: &BranchPatch, target: usize) {
+            match *patch {
+                BranchPatch::BCond(at, cc) => self.patch_bcond(at, cc, target),
+                BranchPatch::Cbz(at, reg) => self.patch_cbz(at, reg, target),
+                BranchPatch::Cbnz(at, reg) => self.patch_cbnz(at, reg, target),
+            }
+        }
+        fn emit_stops(&mut self) {
+            let stops = std::mem::take(&mut self.stops);
+            for stop in Stop::ALL {
+                let entry = self.pos();
+                let mut used = false;
+                for (patch, _) in stops.iter().filter(|(_, why)| *why == stop) {
+                    self.patch_branch(patch, entry);
+                    used = true;
+                }
+                if !used {
+                    continue;
+                }
+                let text = self.add_string(stop.message().as_bytes().to_vec());
+                self.mov_imm64(0, 2);
+                let at = self.pos();
+                self.emit(0);
+                self.str_patches.push((at, text, 1));
+                self.mov_imm64(2, stop.message().len() as i64);
+                self.emit_syscall_write();
+                self.mov_imm64(0, 1);
+                self.emit_syscall_exit();
+            }
         }
         fn finalize(
             mut self,
             fn_addrs: &[usize],
             print_i64_addr: usize,
-            print_f64_addr: usize,
+            print_f64_addr: Option<usize>,
         ) -> Vec<u8> {
             for (at, fi) in std::mem::take(&mut self.call_patches) {
                 self.patch_bl(at, fn_addrs[fi]);
@@ -1040,7 +1083,7 @@ mod arm64 {
                 self.patch_bl(at, print_i64_addr);
             }
             for at in std::mem::take(&mut self.print_f64_patches) {
-                self.patch_bl(at, print_f64_addr);
+                self.patch_bl(at, print_f64_addr.unwrap_or_default());
             }
             let code_bytes_len = self.insns.len() * 4;
             let mut rodata = Vec::new();
@@ -1077,7 +1120,10 @@ mod arm64 {
 
     struct FnGen<'a> {
         asm: &'a mut Asm,
-        fn_sigs: &'a HashMap<String, (usize, BTy)>,
+        fn_sigs: &'a HashMap<String, Sig>,
+        ret: BTy,
+        /// Compiling `number.smoke`, which may use the primitives.
+        helper: bool,
         locals: HashMap<String, (Loc, BTy)>,
         next_slot: usize,
         is_zero_frame_leaf: bool,
@@ -1094,10 +1140,15 @@ mod arm64 {
         let mut n = 0;
         for s in &b.stmts {
             match s {
-                Stmt::Let { .. } => n += 1,
-                Stmt::While { body, .. } => n += count_block_locals(body),
-                Stmt::For { body, .. } => n += 2 + count_block_locals(body),
-                Stmt::Expr(e) => n += count_expr_locals(e),
+                Stmt::Let { value, .. } => n += 1 + count_expr_locals(value),
+                Stmt::Assign { value, .. } | Stmt::Expr(value) => n += count_expr_locals(value),
+                Stmt::Return { value: Some(v), .. } => n += count_expr_locals(v),
+                Stmt::While { cond, body, .. } => {
+                    n += count_expr_locals(cond) + count_block_locals(body)
+                }
+                Stmt::For { iter, body, .. } => {
+                    n += 2 + count_expr_locals(iter) + count_block_locals(body)
+                }
                 _ => {}
             }
         }
@@ -1107,10 +1158,19 @@ mod arm64 {
     fn count_expr_locals(e: &Expr) -> usize {
         match &e.kind {
             ExprKind::If {
+                cond,
                 then_block,
                 else_block,
-                ..
-            } => count_block_locals(then_block) + else_block.as_ref().map_or(0, count_block_locals),
+            } => {
+                count_expr_locals(cond)
+                    + count_block_locals(then_block)
+                    + else_block.as_ref().map_or(0, count_block_locals)
+            }
+            ExprKind::Unary { expr, .. } => count_expr_locals(expr),
+            ExprKind::Binary { left, right, .. } => {
+                count_expr_locals(left) + count_expr_locals(right)
+            }
+            ExprKind::Call { args, .. } => args.iter().map(|a| count_expr_locals(&a.value)).sum(),
             _ => 0,
         }
     }
@@ -1191,6 +1251,34 @@ mod arm64 {
         })
     }
 
+    fn block_has_while(b: &Block) -> bool {
+        fn in_expr(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_block,
+                } => {
+                    in_expr(cond)
+                        || block_has_while(then_block)
+                        || else_block.as_ref().is_some_and(block_has_while)
+                }
+                ExprKind::Unary { expr, .. } => in_expr(expr),
+                ExprKind::Binary { left, right, .. } => in_expr(left) || in_expr(right),
+                _ => false,
+            }
+        }
+        b.stmts.iter().any(|s| match s {
+            Stmt::While { .. } => true,
+            Stmt::For { body, .. } => block_has_while(body),
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                in_expr(value)
+            }
+            Stmt::Return { value: Some(v), .. } => in_expr(v),
+            _ => false,
+        })
+    }
+
     fn find_const_mod_in_expr(e: &Expr) -> Option<i64> {
         match &e.kind {
             ExprKind::Binary {
@@ -1261,25 +1349,18 @@ mod arm64 {
                         || self.expr_maybe_float(left)
                         || self.expr_maybe_float(right)
                 }
-                ExprKind::Call { callee, args } => {
+                ExprKind::Call { callee, .. } => {
                     if let ExprKind::Field { object, field } = &callee.kind {
                         if matches!(&object.kind, ExprKind::Ident(m) if m == "math") {
-                            return field == "sqrt"
-                                || (field == "abs"
-                                    && args
-                                        .first()
-                                        .is_some_and(|a| self.expr_maybe_float(&a.value)));
+                            return field == "sqrt";
                         }
                     }
                     if let ExprKind::Ident(n) = &callee.kind {
-                        if n == "float" {
-                            return true;
-                        }
-                        if n == "int" {
+                        if matches!(n.as_str(), "floor" | "ceil") {
                             return false;
                         }
-                        if let Some(&(_, ret_ty)) = self.fn_sigs.get(n.as_str()) {
-                            return ret_ty == BTy::Float;
+                        if let Some(sig) = self.fn_sigs.get(n.as_str()) {
+                            return sig.ret == BTy::Float;
                         }
                     }
                     true
@@ -1423,11 +1504,7 @@ mod arm64 {
         }
 
         fn patch_branch_if_false(&mut self, patch: BranchPatch, target: usize) {
-            match patch {
-                BranchPatch::BCond(at, cc) => self.asm.patch_bcond(at, cc, target),
-                BranchPatch::Cbz(at, reg) => self.asm.patch_cbz(at, reg, target),
-                BranchPatch::Cbnz(at, reg) => self.asm.patch_cbnz(at, reg, target),
-            }
+            self.asm.patch_branch(&patch, target);
         }
 
         fn emit_stmts(
@@ -1450,23 +1527,23 @@ mod arm64 {
                         let mut ty = self.emit_expr(value)?;
                         if let Some(t) = ann {
                             let ann_ty = map_bty(t)?;
-                            if ty == BTy::Int && ann_ty == BTy::Float {
-                                self.asm.emit(0x9E62_0000); // scvtf d0, x0
-                                self.asm.emit(0x9E66_0000); // fmov x0, d0
-                            }
+                            self.widen(ty, ann_ty);
                             ty = ann_ty;
                         }
                         if ty == BTy::Str || ty == BTy::Void {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         }
-                        let loc = self.alloc_local(name, ty)?;
+                        let loc = self
+                            .alloc_local(name, ty)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Assign { target, value, .. } => {
                         let ExprKind::Ident(n) = &target.kind else {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         };
-                        let (loc, l_ty) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
+                        let (loc, l_ty) =
+                            *self.locals.get(n.as_str()).ok_or_else(|| refuse(stmt))?;
                         // Peephole: `x = x + imm12` or `x = x - imm12` in a register!
                         if l_ty == BTy::Int {
                             if let (Loc::Reg(dst_r), ExprKind::Binary { left, op, right }) =
@@ -1498,16 +1575,12 @@ mod arm64 {
                                 }
                             }
                         }
-                        let vty = self.emit_expr(value)?;
-                        if vty == BTy::Int && l_ty == BTy::Float {
-                            self.asm.emit(0x9E62_0000);
-                            self.asm.emit(0x9E66_0000);
-                        }
+                        self.emit_as(value, l_ty)?;
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Return { value, .. } => {
                         if let Some(v) = value {
-                            self.emit_expr(v)?;
+                            self.emit_as(v, self.ret)?;
                         }
                         if self.is_zero_frame_leaf {
                             self.asm.emit(0xD65F_03C0); // direct ret (zero branch, zero epilogue!)
@@ -1522,7 +1595,8 @@ mod arm64 {
                             && !expr_has_call(cond)
                             && !block_has_call(body);
                         // Hoist constant loop bound into x9 and constant modulo into (x10, x11)
-                        let hoisted_bound: Option<(u32, u32)> = if leaf_loop {
+                        // An inner loop would write its own limit to x9.
+                        let hoisted_bound = if leaf_loop && !block_has_while(body) {
                             if let ExprKind::Binary { left, op, right } = &cond.kind {
                                 let inv_cc = match op {
                                     BinaryOp::Lt => Some(10u32),   // b.ge
@@ -1586,19 +1660,23 @@ mod arm64 {
                         var, iter, body, ..
                     } => {
                         let ExprKind::Binary { left, op, right } = &iter.kind else {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         };
                         let inclusive = match op {
                             BinaryOp::Range => false,
                             BinaryOp::RangeInclusive => true,
-                            _ => return Err(BIN_LIMIT),
+                            _ => return Err(refuse(stmt)),
                         };
                         let saved_for = self.locals.clone();
                         self.emit_expr(left)?;
-                        let vloc = self.alloc_local(var, BTy::Int)?;
+                        let vloc = self
+                            .alloc_local(var, BTy::Int)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, vloc);
                         self.emit_expr(right)?;
-                        let eloc = self.alloc_local("__ae_end", BTy::Int)?;
+                        let eloc = self
+                            .alloc_local("__ae_end", BTy::Int)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, eloc);
 
                         let top = self.asm.pos();
@@ -1649,14 +1727,18 @@ mod arm64 {
                         self.asm.emit(0);
                         self.loops
                             .last_mut()
-                            .ok_or(BIN_LIMIT)?
+                            .ok_or_else(|| refuse(stmt))?
                             .break_patches
                             .push(p);
                     }
                     Stmt::Continue(_) => {
                         let p = self.asm.pos();
                         self.asm.emit(0);
-                        self.loops.last_mut().ok_or(BIN_LIMIT)?.cont_patches.push(p);
+                        self.loops
+                            .last_mut()
+                            .ok_or_else(|| refuse(stmt))?
+                            .cont_patches
+                            .push(p);
                     }
                     Stmt::Expr(e) => {
                         last_ty = self.emit_expr(e)?;
@@ -1664,7 +1746,7 @@ mod arm64 {
                             break;
                         }
                     }
-                    _ => return Err(BIN_LIMIT),
+                    _ => return Err(refuse(stmt)),
                 }
             }
             Ok(last_ty)
@@ -1677,7 +1759,60 @@ mod arm64 {
             Ok(last_ty)
         }
 
+        fn stop_if(&mut self, cond: u32, why: Stop) {
+            let at = self.asm.pos();
+            self.asm.emit(0);
+            self.asm.stops.push((BranchPatch::BCond(at, cond), why));
+        }
+
+        /// Makes the Int in x0 a Float where the program asks for one.
+        fn widen(&mut self, from: BTy, to: BTy) {
+            if from == BTy::Int && to == BTy::Float {
+                self.asm.emit(0x9E62_0000); // scvtf d0, x0
+                self.asm.emit(0x9E66_0000); // fmov x0, d0
+            }
+        }
+
+        fn emit_as(&mut self, expr: &Expr, to: BTy) -> Result<(), &'static str> {
+            let from = self.emit_expr(expr)?;
+            self.widen(from, to);
+            Ok(())
+        }
+
+        /// The operations `number.smoke` is written with.
+        fn emit_primitive(&mut self, name: &str, args: &[CallArg]) -> Result<BTy, &'static str> {
+            self.emit_expr(&args[0].value)?;
+            if name == "__peek" {
+                self.asm.emit(0xF940_0000); // ldr x0, [x0]
+                return Ok(BTy::Int);
+            }
+            self.asm.push_x0();
+            self.emit_expr(&args[1].value)?;
+            if name == "__write" {
+                self.asm.mov_reg(2, 0);
+                self.asm.pop_reg(1);
+                self.asm.mov_imm64(0, 1);
+                self.asm.emit_syscall_write();
+                return Ok(BTy::Void);
+            }
+            self.asm.pop_reg(1);
+            let (code, ty) = match name {
+                "__poke" => (0xF900_0020, BTy::Void),  // str x0, [x1]
+                "__poke8" => (0x3900_0020, BTy::Void), // strb w0, [x1]
+                "__shl" => (0x9AC0_2020, BTy::Int),    // lsl x0, x1, x0
+                "__shr" => (0x9AC0_2420, BTy::Int),    // lsr x0, x1, x0
+                _ => return Err(BIN_LIMIT),
+            };
+            self.asm.emit(code);
+            Ok(ty)
+        }
+
         fn emit_expr(&mut self, expr: &Expr) -> Result<BTy, &'static str> {
+            let result = self.lower_expr(expr);
+            refused::watch(expr.span, result)
+        }
+
+        fn lower_expr(&mut self, expr: &Expr) -> Result<BTy, &'static str> {
             match &expr.kind {
                 ExprKind::Int(n) => {
                     self.asm.mov_imm64(0, *n);
@@ -1764,27 +1899,6 @@ mod arm64 {
                                     return Ok(BTy::Int);
                                 }
                                 return Err(BIN_LIMIT);
-                            }
-                        }
-                    }
-                    // Fast path: fused multiply-add `acc + i * k` when both `acc` and `i` are in registers!
-                    if *op == BinaryOp::Add {
-                        if let (
-                            Some((acc_r, BTy::Int)),
-                            ExprKind::Binary {
-                                left: ml,
-                                op: BinaryOp::Mul,
-                                right: mr,
-                            },
-                        ) = (self.reg_local(left), &right.kind)
-                        {
-                            if let (Some((ir, BTy::Int)), ExprKind::Int(k)) =
-                                (self.reg_local(ml), &mr.kind)
-                            {
-                                self.asm.mov_imm64(0, *k);
-                                // madd x0, ir, x0, acc_r: 0x9B00_0000 | (0<<16) | (acc_r<<10) | (ir<<5) | 0
-                                self.asm.emit(0x9B00_0000 | (acc_r << 10) | (ir << 5));
-                                return Ok(BTy::Int);
                             }
                         }
                     }
@@ -1878,6 +1992,9 @@ mod arm64 {
                                 Ok(BTy::Float)
                             }
                             BinaryOp::Div => {
+                                // A divisor of -0 counts as 0, see `js_expr`.
+                                self.asm.emit(0x9E67_03E2); // fmov d2, xzr
+                                self.asm.emit(0x1E62_2821); // fadd d1, d1, d2
                                 self.asm.emit(0x1E61_1800);
                                 self.asm.emit(0x9E66_0000);
                                 Ok(BTy::Float)
@@ -1904,17 +2021,27 @@ mod arm64 {
                             _ => Err(BIN_LIMIT),
                         };
                     }
+                    let sides = (rreg << 16) | (lreg << 5);
+                    let checked = !self.helper && may_overflow(left, *op, right);
                     match op {
-                        BinaryOp::Add => {
-                            self.asm.emit(0x8B00_0000 | (rreg << 16) | (lreg << 5));
-                            Ok(BTy::Int)
-                        }
-                        BinaryOp::Sub => {
-                            self.asm.emit(0xCB00_0000 | (rreg << 16) | (lreg << 5));
+                        BinaryOp::Add | BinaryOp::Sub => {
+                            let sub = if *op == BinaryOp::Sub { 0x4000_0000 } else { 0 };
+                            let flags = if checked { 0x2000_0000 } else { 0 };
+                            self.asm.emit((0x8B00_0000 | sub | flags) | sides); // add(s)/sub(s)
+                            if checked {
+                                self.stop_if(6, Stop::TooLarge); // vs
+                            }
                             Ok(BTy::Int)
                         }
                         BinaryOp::Mul => {
-                            self.asm.emit(0x9B00_7C00 | (rreg << 16) | (lreg << 5));
+                            if checked {
+                                self.asm.emit(0x9B40_7C02 | sides); // smulh x2, l, r
+                            }
+                            self.asm.emit(0x9B00_7C00 | sides);
+                            if checked {
+                                self.asm.emit(0xEB80_FC5F); // cmp x2, x0, asr #63
+                                self.stop_if(1, Stop::TooLarge); // ne
+                            }
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
@@ -1926,6 +2053,13 @@ mod arm64 {
                             Ok(BTy::Float)
                         }
                         BinaryOp::Mod => {
+                            if !matches!(right.kind, ExprKind::Int(d) if d != 0) {
+                                let at = self.asm.pos();
+                                self.asm.emit(0);
+                                self.asm
+                                    .stops
+                                    .push((BranchPatch::Cbz(at, rreg), Stop::Remainder));
+                            }
                             self.asm.emit(0x9AC0_0C02 | (rreg << 16) | (lreg << 5));
                             self.asm.emit(0x9B00_8040 | (rreg << 16) | (lreg << 10));
                             Ok(BTy::Int)
@@ -1965,7 +2099,10 @@ mod arm64 {
                         self.asm.emit(0);
                         let else_pos = self.asm.pos();
                         self.patch_branch_if_false(br_else, else_pos);
-                        self.emit_block(eb, true)?;
+                        let other = self.emit_block(eb, true)?;
+                        if mixed(ty, other) {
+                            return Err(BIN_LIMIT);
+                        }
                         let end_pos = self.asm.pos();
                         self.asm.patch_b(j_end, end_pos);
                         Ok(ty)
@@ -1976,72 +2113,69 @@ mod arm64 {
                     }
                 }
                 ExprKind::Call { callee, args } => {
-                    // Support `math.sqrt(x)` and `math.abs(x)`
                     if let ExprKind::Field { object, field } = &callee.kind {
                         if matches!(&object.kind, ExprKind::Ident(m) if m == "math")
+                            && field == "sqrt"
                             && args.len() == 1
                         {
-                            if field == "sqrt" {
-                                let ty = self.emit_expr(&args[0].value)?;
-                                if ty == BTy::Int {
-                                    self.asm.emit(0x9E62_0000);
-                                } else if ty == BTy::Float {
-                                    self.asm.emit(0x9E67_0000);
-                                } else {
-                                    return Err(BIN_LIMIT);
-                                }
-                                self.asm.emit(0x1E61_C000); // fsqrt d0, d0
-                                self.asm.emit(0x9E66_0000); // fmov x0, d0
-                                return Ok(BTy::Float);
-                            }
-                            if field == "abs" {
-                                let ty = self.emit_expr(&args[0].value)?;
-                                if ty == BTy::Float {
-                                    self.asm.emit(0x9E67_0000);
-                                    self.asm.emit(0x1E60_C000); // fabs d0, d0
-                                    self.asm.emit(0x9E66_0000);
-                                    return Ok(BTy::Float);
-                                }
-                                if ty == BTy::Int {
-                                    self.asm.emit(0xF100_001F); // cmp x0, #0
-                                    self.asm.emit(0xDA80_B400); // csneg x0, x0, x0, ge -> wait cond GE=10: 0xDA80_A400!
-                                                                // Correct: CSNEG Xd, Xn, Xm, cond = 0xDA80_0400 | (Xm<<16) | (cond<<12) | (Xn<<5) | Xd
-                                                                // Replace previous line: overwrite cleanly!
-                                    let last = self.asm.insns.len() - 1;
-                                    self.asm.insns[last] = 0xDA80_A400;
-                                    return Ok(BTy::Int);
-                                }
+                            let ty = self.emit_expr(&args[0].value)?;
+                            if ty == BTy::Int {
+                                self.asm.emit(0x9E62_0000);
+                            } else if ty == BTy::Float {
+                                self.asm.emit(0x9E67_0000);
+                            } else {
                                 return Err(BIN_LIMIT);
                             }
+                            self.asm.emit(0x1E61_C000); // fsqrt d0, d0
+                            self.asm.emit(0x9E66_0000); // fmov x0, d0
+                            return Ok(BTy::Float);
                         }
                         return Err(BIN_LIMIT);
                     }
                     let ExprKind::Ident(n) = &callee.kind else {
                         return Err(BIN_LIMIT);
                     };
-                    if n == "float" && args.len() == 1 {
-                        let ty = self.emit_expr(&args[0].value)?;
-                        if ty == BTy::Int {
-                            self.asm.emit(0x9E62_0000);
-                            self.asm.emit(0x9E66_0000);
-                            return Ok(BTy::Float);
+                    if matches!(n.as_str(), "floor" | "ceil") && args.len() == 1 {
+                        if self.emit_expr(&args[0].value)? == BTy::Float {
+                            self.asm.emit(0x9E67_0000); // fmov d0, x0
+                            self.asm.mov_imm64(1, INT_END);
+                            self.asm.emit(0x9E67_0021); // fmov d1, x1
+                            self.asm.emit(0x1E60_C002); // fabs d2, d0
+                            self.asm.emit(0x1E61_2040); // fcmp d2, d1
+                            self.stop_if(5, Stop::TooLarge); // pl: not smaller, or NaN
+                            self.asm.emit(match n.as_str() {
+                                "floor" => 0x9E70_0000, // fcvtms x0, d0
+                                _ => 0x9E68_0000,       // fcvtps x0, d0
+                            });
                         }
-                        if ty == BTy::Float {
-                            return Ok(BTy::Float);
-                        }
-                        return Err(BIN_LIMIT);
+                        return Ok(BTy::Int);
                     }
-                    if n == "int" && args.len() == 1 {
+                    if n == "abs" && args.len() == 1 {
                         let ty = self.emit_expr(&args[0].value)?;
                         if ty == BTy::Float {
-                            self.asm.emit(0x9E67_0000);
-                            self.asm.emit(0x9E78_0000); // fcvtzs x0, d0
-                            return Ok(BTy::Int);
+                            self.asm.emit(0x9E67_0000); // fmov d0, x0
+                            self.asm.emit(0x1E60_C000); // fabs d0, d0
+                            self.asm.emit(0x9E66_0000); // fmov x0, d0
+                        } else {
+                            self.asm.emit(0xF100_001F); // cmp x0, #0
+                            self.asm.emit(0xDA80_A400); // cneg x0, x0, lt
                         }
-                        if ty == BTy::Int {
-                            return Ok(BTy::Int);
+                        return Ok(ty);
+                    }
+                    if matches!(n.as_str(), "min" | "max") && args.len() == 2 {
+                        let a = self.emit_expr(&args[0].value)?;
+                        self.asm.push_x0();
+                        let b = self.emit_expr(&args[1].value)?;
+                        self.asm.pop_reg(1);
+                        if (a, b) != (BTy::Int, BTy::Int) {
+                            return Err(BIN_LIMIT);
                         }
-                        return Err(BIN_LIMIT);
+                        self.asm.emit(0xEB00_003F); // cmp x1, x0
+                        self.asm.emit(match n.as_str() {
+                            "min" => 0x9A80_B020, // csel x0, x1, x0, lt
+                            _ => 0x9A80_C020,     // csel x0, x1, x0, gt
+                        });
+                        return Ok(BTy::Int);
                     }
                     if n == "print" && args.len() == 1 {
                         if let ExprKind::Str(s) = &args[0].value.kind {
@@ -2097,19 +2231,23 @@ mod arm64 {
                             _ => return Err(BIN_LIMIT),
                         }
                     }
-                    let &(fidx, ret_ty) = self.fn_sigs.get(n.as_str()).ok_or(BIN_LIMIT)?;
-                    if args.len() > 6 {
+                    if self.helper && n.starts_with("__") && !n.starts_with("__ae_") {
+                        return self.emit_primitive(n, args);
+                    }
+                    let sigs = self.fn_sigs;
+                    let sig = sigs.get(n.as_str()).ok_or(BIN_LIMIT)?;
+                    if args.len() != sig.params.len() || args.iter().any(|a| a.name.is_some()) {
                         return Err(BIN_LIMIT);
                     }
                     match args.len() {
                         0 => {}
                         1 => {
                             // Fast path: 1-arg call leaves arg0 directly in x0 (ZERO push/pop!)
-                            self.emit_expr(&args[0].value)?;
+                            self.emit_as(&args[0].value, sig.params[0])?;
                         }
                         _ => {
-                            for a in args {
-                                self.emit_expr(&a.value)?;
+                            for (a, to) in args.iter().zip(&sig.params) {
+                                self.emit_as(&a.value, *to)?;
                                 self.asm.push_x0();
                             }
                             for i in (0..args.len()).rev() {
@@ -2119,21 +2257,15 @@ mod arm64 {
                     }
                     let at = self.asm.pos();
                     self.asm.emit(0);
-                    self.asm.call_patches.push((at, fidx));
-                    Ok(ret_ty)
+                    self.asm.call_patches.push((at, sig.index));
+                    Ok(sig.ret)
                 }
                 _ => Err(BIN_LIMIT),
             }
         }
     }
 
-    pub fn compile_program(
-        fns: &[&FnDecl],
-        consts: &[&ConstDecl],
-        fn_sigs: &HashMap<String, (usize, BTy)>,
-        main_idx: usize,
-        darwin: bool,
-    ) -> Result<Vec<u8>, &'static str> {
+    pub fn compile_program(code: &Code, darwin: bool) -> Result<Vec<u8>, &'static str> {
         let mut asm = Asm::new(darwin);
         let true_str = asm.add_string(b"true\n".to_vec());
         let false_str = asm.add_string(b"false\n".to_vec());
@@ -2141,13 +2273,18 @@ mod arm64 {
         // Entry stub `_start`: call main(), then exit(0)
         let call_main_at = asm.pos();
         asm.emit(0);
-        asm.call_patches.push((call_main_at, main_idx));
+        asm.call_patches.push((call_main_at, code.main));
         asm.mov_imm64(0, 0);
         asm.emit_syscall_exit();
 
-        let mut fn_addrs = Vec::with_capacity(fns.len());
-        for f in fns {
+        let mut fn_addrs = Vec::with_capacity(code.fns.len());
+        for (index, f) in code.fns.iter().enumerate() {
             fn_addrs.push(asm.pos());
+            let helper = index >= code.helpers;
+            if helper && asm.print_f64_patches.is_empty() {
+                continue;
+            }
+            let consts = if helper { &[] } else { code.consts };
             let total_locals = f.params.len() + consts.len() + count_block_locals(&f.body);
             let is_leaf =
                 !block_has_call(&f.body) && consts.iter().all(|c| !expr_has_call(&c.value));
@@ -2159,6 +2296,7 @@ mod arm64 {
             if !is_zero_frame_leaf
                 && consts.is_empty()
                 && !f.params.is_empty()
+                && f.return_type.as_ref().is_some_and(|t| t.name != "Float")
                 && map_bty(&f.params[0].ty).ok() == Some(BTy::Int)
             {
                 if let Some(Stmt::Expr(Expr {
@@ -2238,7 +2376,7 @@ mod arm64 {
             } else {
                 let raw = (stack_locals * 8).div_ceil(16) * 16;
                 if raw > 240 {
-                    return Err(BIN_LIMIT);
+                    return Err(crowded(f.name_span));
                 }
                 raw as u32
             };
@@ -2263,9 +2401,15 @@ mod arm64 {
                 }
             }
 
+            let ret = match &f.return_type {
+                Some(t) => map_bty(t)?,
+                None => BTy::Void,
+            };
             let mut fg = FnGen {
                 asm: &mut asm,
-                fn_sigs,
+                fn_sigs: code.sigs,
+                ret,
+                helper,
                 locals: HashMap::new(),
                 next_slot: 0,
                 is_zero_frame_leaf,
@@ -2288,7 +2432,8 @@ mod arm64 {
                 fg.asm.store_loc(0, loc);
             }
             let has_ret = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
-            fg.emit_stmts(&f.body.stmts[body_start_idx..], has_ret, true)?;
+            let tail = fg.emit_stmts(&f.body.stmts[body_start_idx..], has_ret, true)?;
+            fg.widen(tail, ret);
 
             let epilogue = fg.asm.pos();
             for rp in fg.ret_patches {
@@ -2317,7 +2462,12 @@ mod arm64 {
         }
 
         let print_i64_addr = asm.emit_print_i64_helper();
-        let print_f64_addr = asm.emit_print_f64_helper();
+        let print_f64_addr = if asm.print_f64_patches.is_empty() {
+            None
+        } else {
+            Some(asm.emit_print_f64_helper(code.sigs[PRINT_FLOAT].index))
+        };
+        asm.emit_stops();
         Ok(asm.finalize(&fn_addrs, print_i64_addr, print_f64_addr))
     }
 }
@@ -2357,7 +2507,10 @@ mod x86_64 {
         call_patches: Vec<(usize, usize)>,
         print_i64_patches: Vec<usize>,
         print_f64_patches: Vec<usize>,
+        /// Jumps out of the program when a value makes no sense.
+        stops: Vec<(usize, Stop)>,
         win_write_patches: Vec<usize>,
+        win_error_patches: Vec<usize>,
         iat_get_std_handle: Vec<usize>,
         iat_write_file: Vec<usize>,
         iat_exit_process: Vec<usize>,
@@ -2373,7 +2526,9 @@ mod x86_64 {
                 call_patches: Vec::new(),
                 print_i64_patches: Vec::new(),
                 print_f64_patches: Vec::new(),
+                stops: Vec::new(),
                 win_write_patches: Vec::new(),
+                win_error_patches: Vec::new(),
                 iat_get_std_handle: Vec::new(),
                 iat_write_file: Vec::new(),
                 iat_exit_process: Vec::new(),
@@ -2494,16 +2649,17 @@ mod x86_64 {
                 self.mov_rr(0, 2); // mov rax, rdx
             }
         }
-        fn emit_win_write_helper(&mut self) -> usize {
-            // void ae_win_write(rsi=buf, rdx=len) using Win64 ABI
+        /// void ae_win_write(rsi=buf, rdx=len) using Win64 ABI. `handle` is -11 for the
+        /// output and -12 for errors.
+        fn emit_win_write_helper(&mut self, handle: i32) -> usize {
             let entry = self.pos();
             self.emit(&[0x55, 0x48, 0x89, 0xE5]); // push rbp; mov rbp, rsp
             self.emit(&[0x53, 0x41, 0x54]); // push rbx; push r12 (now rsp % 16 == 0)
             self.mov_rr(3, 6); // mov rbx, rsi
             self.mov_rr(12, 2); // mov r12, rdx
             self.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (32 shadow + 8 arg5 + 8 written)
-                                                // mov ecx, -11 (STD_OUTPUT_HANDLE)
-            self.emit(&[0xB9, 0xF5, 0xFF, 0xFF, 0xFF]);
+            self.buf.push(0xB9); // mov ecx, handle
+            self.buf.extend_from_slice(&handle.to_le_bytes());
             // call [rip + iat_GetStdHandle]
             self.emit(&[0xFF, 0x15]);
             let p_gsh = self.pos();
@@ -2548,83 +2704,64 @@ mod x86_64 {
             self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]);
             entry
         }
-        fn emit_print_f64_helper(&mut self) -> usize {
-            // void ae_print_f64(rax = f64_bits): formats up to 6 trimmed decimal places + '\n'
+        /// Gives the Float printer its scratch memory.
+        fn emit_print_f64_helper(&mut self, printer: usize) -> usize {
             let entry = self.pos();
-            self.emit(&[0x55, 0x48, 0x89, 0xE5]);
-            self.emit(&[0x48, 0x83, 0xEC, 64]);
-            self.mov_rr(8, 5); // r8 = end
-            self.mov_rr(9, 5); // r9 = cursor
-            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, 10]); // '\n'
-                                                                  // r10 = sign bit (rax >> 63)
-            self.mov_rr(10, 0);
-            self.emit(&[0x49, 0xC1, 0xEA, 63]); // shr r10, 63
-                                                // Clear sign bit of rax: abs_bits
-            self.mov_imm64(1, 0x7FFF_FFFF_FFFF_FFFFu64 as i64);
-            self.emit(&[0x48, 0x21, 0xC8]); // and rax, rcx
-                                            // xmm0 = f64(rax) * 1_000_000.0 + 0.5 -> rax = cvttsd2si(xmm0)
-            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
-            self.mov_imm64(1, 1_000_000.0f64.to_bits() as i64);
-            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
-            self.emit(&[0xF2, 0x0F, 0x59, 0xC1]); // mulsd xmm0, xmm1
-            self.mov_imm64(1, 0.5f64.to_bits() as i64);
-            self.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
-            self.emit(&[0xF2, 0x0F, 0x58, 0xC1]); // addsd xmm0, xmm1
-            self.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
-                                                        // If scaled == 0, clear r10 (avoid "-0")
-            self.emit(&[0x48, 0x85, 0xC0, 0x75, 0x03, 0x4D, 0x31, 0xD2]);
-            // rax = int_part, rdx = frac_part via div 1_000_000
-            self.mov_imm64(11, 1_000_000);
-            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]); // xor rdx, rdx; div r11
-                                                              // Save int_part in rdi (7), frac in rax, r11 = 10
-            self.mov_rr(7, 0); // rdi = int_part
-            self.mov_rr(0, 2); // rax = frac_part
-            self.mov_imm64(11, 10);
-            let skip_frac = self.emit_jz_placeholder();
-            // rcx = 6 digits; trim trailing zeros
-            self.mov_imm64(1, 6);
-            let trim_top = self.pos();
-            self.mov_rr(6, 0); // rsi = frac backup
-            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]); // div 10 -> q=rax, r=rdx
-            self.emit(&[0x48, 0x85, 0xD2]); // test rdx, rdx
-            let trim_done = self.emit_jcc_placeholder(0x85); // jnz trim_done
-            self.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
-            let j_trim = self.emit_jmp_placeholder();
-            self.patch_rel32(j_trim, trim_top);
-            let trim_end = self.pos();
-            self.patch_rel32(trim_done, trim_end);
-            self.mov_rr(0, 6); // restore frac into rax
-            let frac_loop = self.pos();
-            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]);
-            self.emit(&[0x80, 0xC2, 0x30, 0x49, 0xFF, 0xC9, 0x41, 0x88, 0x11]);
-            self.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
-            let j_frac = self.emit_jcc_placeholder(0x85); // jnz frac_loop
-            self.patch_rel32(j_frac, frac_loop);
-            // Push '.'
-            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, b'.']);
-            let int_start = self.pos();
-            self.patch_rel32(skip_frac, int_start);
-            self.mov_rr(0, 7); // rax = int_part
-            let int_loop = self.pos();
-            self.emit(&[0x48, 0x31, 0xD2, 0x49, 0xF7, 0xF3]);
-            self.emit(&[0x80, 0xC2, 0x30, 0x49, 0xFF, 0xC9, 0x41, 0x88, 0x11]);
-            let j_int = self.emit_jnz_placeholder();
-            self.patch_rel32(j_int, int_loop);
-            self.emit(&[0x4D, 0x85, 0xD2, 0x74, 0x07]);
-            self.emit(&[0x49, 0xFF, 0xC9, 0x41, 0xC6, 0x01, b'-']);
-            self.mov_rr(6, 9);
-            self.mov_rr(2, 8);
-            self.emit(&[0x4C, 0x29, 0xCA]);
-            self.emit_write_rsi_rdx();
-            self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]);
+            self.emit(&[0x55, 0x48, 0x89, 0xE5]); // push rbp; mov rbp, rsp
+            self.emit(&[0x48, 0x81, 0xEC]); // sub rsp, NUMBER_BYTES
+            self.buf.extend_from_slice(&NUMBER_BYTES.to_le_bytes());
+            self.mov_rr(7, 0); // mov rdi, rax
+            self.mov_rr(6, 4); // mov rsi, rsp
+            self.buf.push(0xE8);
+            let at = self.pos();
+            self.emit(&[0, 0, 0, 0]);
+            self.call_patches.push((at, printer));
+            self.emit(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]); // mov rsp, rbp; pop rbp; ret
             entry
+        }
+        fn emit_stops(&mut self) {
+            let stops = std::mem::take(&mut self.stops);
+            for stop in Stop::ALL {
+                let entry = self.pos();
+                let mut used = false;
+                for (at, _) in stops.iter().filter(|(_, why)| *why == stop) {
+                    self.patch_rel32(*at, entry);
+                    used = true;
+                }
+                if !used {
+                    continue;
+                }
+                let text = self.add_string(stop.message().as_bytes().to_vec());
+                self.emit(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+                self.emit(&[0x48, 0x8D, 0x35]); // lea rsi, [rip + disp32]
+                let at = self.pos();
+                self.emit(&[0, 0, 0, 0]);
+                self.str_patches.push((at, text));
+                self.mov_imm64(2, stop.message().len() as i64);
+                if self.windows {
+                    self.buf.push(0xE8);
+                    let at = self.pos();
+                    self.emit(&[0, 0, 0, 0]);
+                    self.win_error_patches.push(at);
+                    self.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+                    self.emit(&[0xB9, 1, 0, 0, 0]); // mov ecx, 1
+                    self.emit(&[0xFF, 0x15]); // call [rip + iat_ExitProcess]
+                    let at = self.pos();
+                    self.emit(&[0, 0, 0, 0]);
+                    self.iat_exit_process.push(at);
+                } else {
+                    self.emit(&[0xB8, 1, 0, 0, 0, 0xBF, 2, 0, 0, 0, 0x0F, 0x05]); // write(2, …)
+                    self.emit(&[0xB8, 60, 0, 0, 0, 0xBF, 1, 0, 0, 0, 0x0F, 0x05]);
+                    // exit(1)
+                }
+            }
         }
         fn finalize(
             mut self,
             fn_addrs: &[usize],
             print_i64_addr: usize,
-            print_f64_addr: usize,
-            win_write_addr: Option<usize>,
+            print_f64_addr: Option<usize>,
+            win_write_addrs: Option<(usize, usize)>,
         ) -> Compiled {
             for (at, fi) in std::mem::take(&mut self.call_patches) {
                 self.patch_rel32(at, fn_addrs[fi]);
@@ -2633,11 +2770,14 @@ mod x86_64 {
                 self.patch_rel32(at, print_i64_addr);
             }
             for at in std::mem::take(&mut self.print_f64_patches) {
-                self.patch_rel32(at, print_f64_addr);
+                self.patch_rel32(at, print_f64_addr.unwrap_or_default());
             }
-            if let Some(wa) = win_write_addr {
+            if let Some((out, error)) = win_write_addrs {
                 for at in std::mem::take(&mut self.win_write_patches) {
-                    self.patch_rel32(at, wa);
+                    self.patch_rel32(at, out);
+                }
+                for at in std::mem::take(&mut self.win_error_patches) {
+                    self.patch_rel32(at, error);
                 }
             }
             let code_len = self.buf.len();
@@ -2662,7 +2802,10 @@ mod x86_64 {
 
     struct FnGen<'a> {
         asm: &'a mut Asm,
-        fn_sigs: &'a HashMap<String, (usize, BTy)>,
+        fn_sigs: &'a HashMap<String, Sig>,
+        ret: BTy,
+        /// Compiling `number.smoke`, which may use the primitives.
+        helper: bool,
         locals: HashMap<String, (Loc, BTy)>,
         next_slot: usize,
         ret_patches: Vec<usize>,
@@ -2712,33 +2855,29 @@ mod x86_64 {
                         let mut ty = self.emit_expr(value)?;
                         if let Some(t) = ann {
                             let ann_ty = map_bty(t)?;
-                            if ty == BTy::Int && ann_ty == BTy::Float {
-                                self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
-                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
-                            }
+                            self.widen(ty, ann_ty);
                             ty = ann_ty;
                         }
                         if ty == BTy::Str || ty == BTy::Void {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         }
-                        let loc = self.alloc_local(name, ty)?;
+                        let loc = self
+                            .alloc_local(name, ty)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Assign { target, value, .. } => {
                         let ExprKind::Ident(n) = &target.kind else {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         };
-                        let (loc, l_ty) = *self.locals.get(n.as_str()).ok_or(BIN_LIMIT)?;
-                        let vty = self.emit_expr(value)?;
-                        if vty == BTy::Int && l_ty == BTy::Float {
-                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
-                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
-                        }
+                        let (loc, l_ty) =
+                            *self.locals.get(n.as_str()).ok_or_else(|| refuse(stmt))?;
+                        self.emit_as(value, l_ty)?;
                         self.asm.store_loc(0, loc);
                     }
                     Stmt::Return { value, .. } => {
                         if let Some(v) = value {
-                            self.emit_expr(v)?;
+                            self.emit_as(v, self.ret)?;
                         }
                         let p = self.asm.emit_jmp_placeholder();
                         self.ret_patches.push(p);
@@ -2768,19 +2907,23 @@ mod x86_64 {
                         var, iter, body, ..
                     } => {
                         let ExprKind::Binary { left, op, right } = &iter.kind else {
-                            return Err(BIN_LIMIT);
+                            return Err(refuse(stmt));
                         };
                         let inclusive = match op {
                             BinaryOp::Range => false,
                             BinaryOp::RangeInclusive => true,
-                            _ => return Err(BIN_LIMIT),
+                            _ => return Err(refuse(stmt)),
                         };
                         let saved_for = self.locals.clone();
                         self.emit_expr(left)?;
-                        let vloc = self.alloc_local(var, BTy::Int)?;
+                        let vloc = self
+                            .alloc_local(var, BTy::Int)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, vloc);
                         self.emit_expr(right)?;
-                        let eloc = self.alloc_local("__ae_end", BTy::Int)?;
+                        let eloc = self
+                            .alloc_local("__ae_end", BTy::Int)
+                            .map_err(|_| crowded(crate::constants::stmt_span(stmt)))?;
                         self.asm.store_loc(0, eloc);
 
                         let top = self.asm.pos();
@@ -2816,13 +2959,17 @@ mod x86_64 {
                         let p = self.asm.emit_jmp_placeholder();
                         self.loops
                             .last_mut()
-                            .ok_or(BIN_LIMIT)?
+                            .ok_or_else(|| refuse(stmt))?
                             .break_patches
                             .push(p);
                     }
                     Stmt::Continue(_) => {
                         let p = self.asm.emit_jmp_placeholder();
-                        self.loops.last_mut().ok_or(BIN_LIMIT)?.cont_patches.push(p);
+                        self.loops
+                            .last_mut()
+                            .ok_or_else(|| refuse(stmt))?
+                            .cont_patches
+                            .push(p);
                     }
                     Stmt::Expr(e) => {
                         last_ty = self.emit_expr(e)?;
@@ -2830,14 +2977,64 @@ mod x86_64 {
                             break;
                         }
                     }
-                    _ => return Err(BIN_LIMIT),
+                    _ => return Err(refuse(stmt)),
                 }
             }
             self.locals = saved;
             Ok(last_ty)
         }
 
+        /// Makes the Int in rax a Float where the program asks for one.
+        fn widen(&mut self, from: BTy, to: BTy) {
+            if from == BTy::Int && to == BTy::Float {
+                self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+            }
+        }
+
+        fn emit_as(&mut self, expr: &Expr, to: BTy) -> Result<(), &'static str> {
+            let from = self.emit_expr(expr)?;
+            self.widen(from, to);
+            Ok(())
+        }
+
+        /// The operations `number.smoke` is written with.
+        fn emit_primitive(&mut self, name: &str, args: &[CallArg]) -> Result<BTy, &'static str> {
+            self.emit_expr(&args[0].value)?;
+            if name == "__peek" {
+                self.asm.emit(&[0x48, 0x8B, 0x00]); // mov rax, [rax]
+                return Ok(BTy::Int);
+            }
+            self.asm.buf.push(0x50); // push rax
+            self.emit_expr(&args[1].value)?;
+            if name == "__write" {
+                self.asm.mov_rr(2, 0); // mov rdx, rax
+                self.asm.buf.push(0x5E); // pop rsi
+                self.asm.emit_write_rsi_rdx();
+                return Ok(BTy::Void);
+            }
+            if matches!(name, "__shl" | "__shr") {
+                self.asm.mov_rr(1, 0); // mov rcx, rax
+                self.asm.buf.push(0x58); // pop rax
+                let which = if name == "__shl" { 0xE0 } else { 0xE8 };
+                self.asm.emit(&[0x48, 0xD3, which]); // shl/shr rax, cl
+                return Ok(BTy::Int);
+            }
+            self.asm.buf.push(0x59); // pop rcx
+            match name {
+                "__poke" => self.asm.emit(&[0x48, 0x89, 0x01]), // mov [rcx], rax
+                "__poke8" => self.asm.emit(&[0x88, 0x01]),      // mov [rcx], al
+                _ => return Err(BIN_LIMIT),
+            }
+            Ok(BTy::Void)
+        }
+
         fn emit_expr(&mut self, expr: &Expr) -> Result<BTy, &'static str> {
+            let result = self.lower_expr(expr);
+            refused::watch(expr.span, result)
+        }
+
+        fn lower_expr(&mut self, expr: &Expr) -> Result<BTy, &'static str> {
             match &expr.kind {
                 ExprKind::Int(n) => {
                     self.asm.mov_imm64(0, *n);
@@ -2939,6 +3136,9 @@ mod x86_64 {
                                 Ok(BTy::Float)
                             }
                             BinaryOp::Div => {
+                                // A divisor of -0 counts as 0, see `js_expr`.
+                                self.asm.emit(&[0x66, 0x0F, 0x57, 0xD2]); // xorpd xmm2, xmm2
+                                self.asm.emit(&[0xF2, 0x0F, 0x58, 0xCA]); // addsd xmm1, xmm2
                                 self.asm.emit(&[0xF2, 0x0F, 0x5E, 0xC1]);
                                 self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
                                 Ok(BTy::Float)
@@ -2983,16 +3183,16 @@ mod x86_64 {
                         };
                     }
                     match op {
-                        BinaryOp::Add => {
-                            self.asm.emit(&[0x48, 0x01, 0xC8]);
-                            Ok(BTy::Int)
-                        }
-                        BinaryOp::Sub => {
-                            self.asm.emit(&[0x48, 0x29, 0xC8]);
-                            Ok(BTy::Int)
-                        }
-                        BinaryOp::Mul => {
-                            self.asm.emit(&[0x48, 0x0F, 0xAF, 0xC1]);
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                            match op {
+                                BinaryOp::Add => self.asm.emit(&[0x48, 0x01, 0xC8]),
+                                BinaryOp::Sub => self.asm.emit(&[0x48, 0x29, 0xC8]),
+                                _ => self.asm.emit(&[0x48, 0x0F, 0xAF, 0xC1]),
+                            }
+                            if !self.helper && may_overflow(left, *op, right) {
+                                let at = self.asm.emit_jcc_placeholder(0x80); // jo
+                                self.asm.stops.push((at, Stop::TooLarge));
+                            }
                             Ok(BTy::Int)
                         }
                         BinaryOp::Div => {
@@ -3004,6 +3204,11 @@ mod x86_64 {
                             Ok(BTy::Float)
                         }
                         BinaryOp::Mod => {
+                            if !matches!(right.kind, ExprKind::Int(d) if d != 0) {
+                                self.asm.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                                let at = self.asm.emit_jcc_placeholder(0x84);
+                                self.asm.stops.push((at, Stop::Remainder));
+                            }
                             self.asm
                                 .emit(&[0x48, 0x99, 0x48, 0xF7, 0xF9, 0x48, 0x89, 0xD0]);
                             Ok(BTy::Int)
@@ -3043,7 +3248,10 @@ mod x86_64 {
                         let j_end = self.asm.emit_jmp_placeholder();
                         let epos = self.asm.pos();
                         self.asm.patch_rel32(j_else, epos);
-                        self.emit_block(eb, true)?;
+                        let other = self.emit_block(eb, true)?;
+                        if mixed(ty, other) {
+                            return Err(BIN_LIMIT);
+                        }
                         let end = self.asm.pos();
                         self.asm.patch_rel32(j_end, end);
                         Ok(ty)
@@ -3056,65 +3264,73 @@ mod x86_64 {
                 ExprKind::Call { callee, args } => {
                     if let ExprKind::Field { object, field } = &callee.kind {
                         if matches!(&object.kind, ExprKind::Ident(m) if m == "math")
+                            && field == "sqrt"
                             && args.len() == 1
                         {
-                            if field == "sqrt" {
-                                let ty = self.emit_expr(&args[0].value)?;
-                                if ty == BTy::Int {
-                                    self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
-                                } else if ty == BTy::Float {
-                                    self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
-                                } else {
-                                    return Err(BIN_LIMIT);
-                                }
-                                self.asm.emit(&[0xF2, 0x0F, 0x51, 0xC0]); // sqrtsd xmm0, xmm0
-                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
-                                return Ok(BTy::Float);
-                            }
-                            if field == "abs" {
-                                let ty = self.emit_expr(&args[0].value)?;
-                                if ty == BTy::Float {
-                                    self.asm.mov_imm64(1, 0x7FFF_FFFF_FFFF_FFFFu64 as i64);
-                                    self.asm.emit(&[0x48, 0x21, 0xC8]);
-                                    return Ok(BTy::Float);
-                                }
-                                if ty == BTy::Int {
-                                    // cqo; xor rax, rdx; sub rax, rdx
-                                    self.asm
-                                        .emit(&[0x48, 0x99, 0x48, 0x31, 0xD0, 0x48, 0x29, 0xD0]);
-                                    return Ok(BTy::Int);
-                                }
+                            let ty = self.emit_expr(&args[0].value)?;
+                            if ty == BTy::Int {
+                                self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                            } else if ty == BTy::Float {
+                                self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
+                            } else {
                                 return Err(BIN_LIMIT);
                             }
+                            self.asm.emit(&[0xF2, 0x0F, 0x51, 0xC0]); // sqrtsd xmm0, xmm0
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+                            return Ok(BTy::Float);
                         }
                         return Err(BIN_LIMIT);
                     }
                     let ExprKind::Ident(n) = &callee.kind else {
                         return Err(BIN_LIMIT);
                     };
-                    if n == "float" && args.len() == 1 {
-                        let ty = self.emit_expr(&args[0].value)?;
-                        if ty == BTy::Int {
-                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
-                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
-                            return Ok(BTy::Float);
+                    if matches!(n.as_str(), "floor" | "ceil") && args.len() == 1 {
+                        if self.emit_expr(&args[0].value)? == BTy::Float {
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                            self.asm.mov_imm64(1, i64::MAX);
+                            self.asm.emit(&[0x48, 0x21, 0xC1]); // and rcx, rax
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xD1]); // movq xmm2, rcx
+                            self.asm.mov_imm64(1, INT_END);
+                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                            self.asm.emit(&[0x66, 0x0F, 0x2E, 0xCA]); // ucomisd xmm1, xmm2
+                            let at = self.asm.emit_jcc_placeholder(0x86); // jbe
+                            self.asm.stops.push((at, Stop::TooLarge));
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
+                            let floor = n == "floor";
+                            // One less when the cut went up, one more when it went down.
+                            self.asm
+                                .emit(&[0x66, 0x0F, 0x2E, if floor { 0xC8 } else { 0xC1 }]);
+                            self.asm.emit(&[0x0F, 0x97, 0xC1, 0x48, 0x0F, 0xB6, 0xC9]); // seta
+                            self.asm
+                                .emit(&[0x48, if floor { 0x29 } else { 0x01 }, 0xC8]);
                         }
-                        if ty == BTy::Float {
-                            return Ok(BTy::Float);
-                        }
-                        return Err(BIN_LIMIT);
+                        return Ok(BTy::Int);
                     }
-                    if n == "int" && args.len() == 1 {
+                    if n == "abs" && args.len() == 1 {
                         let ty = self.emit_expr(&args[0].value)?;
                         if ty == BTy::Float {
-                            self.asm.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
-                            self.asm.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]);
-                            return Ok(BTy::Int);
+                            self.asm.mov_imm64(1, i64::MAX);
+                            self.asm.emit(&[0x48, 0x21, 0xC8]); // and rax, rcx
+                        } else {
+                            // cqo; xor rax, rdx; sub rax, rdx
+                            self.asm
+                                .emit(&[0x48, 0x99, 0x48, 0x31, 0xD0, 0x48, 0x29, 0xD0]);
                         }
-                        if ty == BTy::Int {
-                            return Ok(BTy::Int);
+                        return Ok(ty);
+                    }
+                    if matches!(n.as_str(), "min" | "max") && args.len() == 2 {
+                        let a = self.emit_expr(&args[0].value)?;
+                        self.asm.buf.push(0x50); // push rax
+                        let b = self.emit_expr(&args[1].value)?;
+                        self.asm.buf.push(0x59); // pop rcx
+                        if (a, b) != (BTy::Int, BTy::Int) {
+                            return Err(BIN_LIMIT);
                         }
-                        return Err(BIN_LIMIT);
+                        let which = if n == "min" { 0x4C } else { 0x4F };
+                        self.asm.emit(&[0x48, 0x39, 0xC1]); // cmp rcx, rax
+                        self.asm.emit(&[0x48, 0x0F, which, 0xC1]); // cmovl/cmovg rax, rcx
+                        return Ok(BTy::Int);
                     }
                     if n == "print" && args.len() == 1 {
                         if let ExprKind::Str(s) = &args[0].value.kind {
@@ -3155,20 +3371,24 @@ mod x86_64 {
                             _ => return Err(BIN_LIMIT),
                         }
                     }
-                    let &(fidx, ret_ty) = self.fn_sigs.get(n.as_str()).ok_or(BIN_LIMIT)?;
-                    if args.len() > 6 {
+                    if self.helper && n.starts_with("__") && !n.starts_with("__ae_") {
+                        return self.emit_primitive(n, args);
+                    }
+                    let sigs = self.fn_sigs;
+                    let sig = sigs.get(n.as_str()).ok_or(BIN_LIMIT)?;
+                    if args.len() != sig.params.len() || args.iter().any(|a| a.name.is_some()) {
                         return Err(BIN_LIMIT);
                     }
                     match args.len() {
                         0 => {}
                         1 => {
                             // Fast path: 1-arg call moves rax directly to rdi (ZERO push/pop!)
-                            self.emit_expr(&args[0].value)?;
+                            self.emit_as(&args[0].value, sig.params[0])?;
                             self.asm.mov_rr(ARG_REGS[0], 0);
                         }
                         _ => {
-                            for a in args {
-                                self.emit_expr(&a.value)?;
+                            for (a, to) in args.iter().zip(&sig.params) {
+                                self.emit_as(&a.value, *to)?;
                                 self.asm.buf.push(0x50);
                             }
                             for i in (0..args.len()).rev() {
@@ -3184,21 +3404,15 @@ mod x86_64 {
                     self.asm.buf.push(0xE8);
                     let at = self.asm.pos();
                     self.asm.emit(&[0, 0, 0, 0]);
-                    self.asm.call_patches.push((at, fidx));
-                    Ok(ret_ty)
+                    self.asm.call_patches.push((at, sig.index));
+                    Ok(sig.ret)
                 }
                 _ => Err(BIN_LIMIT),
             }
         }
     }
 
-    pub fn compile_program(
-        fns: &[&FnDecl],
-        consts: &[&ConstDecl],
-        fn_sigs: &HashMap<String, (usize, BTy)>,
-        main_idx: usize,
-        windows: bool,
-    ) -> Result<Compiled, &'static str> {
+    pub fn compile_program(code: &Code, windows: bool) -> Result<Compiled, &'static str> {
         let mut asm = Asm::new(windows);
         let true_str = asm.add_string(b"true\n".to_vec());
         let false_str = asm.add_string(b"false\n".to_vec());
@@ -3209,7 +3423,7 @@ mod x86_64 {
             asm.buf.push(0xE8);
             let call_main_at = asm.pos();
             asm.emit(&[0, 0, 0, 0]);
-            asm.call_patches.push((call_main_at, main_idx));
+            asm.call_patches.push((call_main_at, code.main));
             asm.emit(&[0x31, 0xC9]); // xor ecx, ecx
             asm.emit(&[0xFF, 0x15]); // call [rip + iat_ExitProcess]
             let p_exit = asm.pos();
@@ -3219,22 +3433,33 @@ mod x86_64 {
             asm.buf.push(0xE8);
             let call_main_at = asm.pos();
             asm.emit(&[0, 0, 0, 0]);
-            asm.call_patches.push((call_main_at, main_idx));
+            asm.call_patches.push((call_main_at, code.main));
             asm.emit(&[0xB8, 60, 0, 0, 0, 0x31, 0xFF, 0x0F, 0x05]);
         }
 
-        let mut fn_addrs = Vec::with_capacity(fns.len());
-        for f in fns {
+        let mut fn_addrs = Vec::with_capacity(code.fns.len());
+        for (index, f) in code.fns.iter().enumerate() {
             fn_addrs.push(asm.pos());
+            let helper = index >= code.helpers;
+            if helper && asm.print_f64_patches.is_empty() {
+                continue;
+            }
+            let consts = if helper { &[] } else { code.consts };
             asm.emit(&[
                 0x55, 0x48, 0x89, 0xE5, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
             ]);
             asm.emit(&[0x48, 0x81, 0xEC]);
             asm.buf.extend_from_slice(&264u32.to_le_bytes());
 
+            let ret = match &f.return_type {
+                Some(t) => map_bty(t)?,
+                None => BTy::Void,
+            };
             let mut fg = FnGen {
                 asm: &mut asm,
-                fn_sigs,
+                fn_sigs: code.sigs,
+                ret,
+                helper,
                 locals: HashMap::new(),
                 next_slot: 0,
                 ret_patches: Vec::new(),
@@ -3253,7 +3478,8 @@ mod x86_64 {
                 fg.asm.store_loc(0, loc);
             }
             let has_ret = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
-            fg.emit_block(&f.body, has_ret)?;
+            let tail = fg.emit_block(&f.body, has_ret)?;
+            fg.widen(tail, ret);
 
             let epilogue = fg.asm.pos();
             for rp in fg.ret_patches {
@@ -3266,9 +3492,17 @@ mod x86_64 {
         }
 
         let print_i64_addr = asm.emit_print_i64_helper();
-        let print_f64_addr = asm.emit_print_f64_helper();
+        let print_f64_addr = if asm.print_f64_patches.is_empty() {
+            None
+        } else {
+            Some(asm.emit_print_f64_helper(code.sigs[PRINT_FLOAT].index))
+        };
+        asm.emit_stops();
         let win_write_addr = if windows {
-            Some(asm.emit_win_write_helper())
+            Some((
+                asm.emit_win_write_helper(-11),
+                asm.emit_win_write_helper(-12),
+            ))
         } else {
             None
         };

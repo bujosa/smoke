@@ -6,13 +6,19 @@ use std::process::{Command, Stdio};
 
 /// Runs the program. A failed `?`, `unwrap` or `assert` ends it with one clear line
 /// and exit code 1. `SMOKE_DEBUG=1` adds the JavaScript trace.
+pub(super) const NO_MAIN: &str =
+    "Add print(\"Hello, world!\") or fn main() { ... } to the entry file.";
+const TOO_DEEP: &str =
+    "too many calls inside one another. Does a function call itself without an end?";
+
 const ENTRY_JS: &str = r#"
 try {
   await main();
 } catch (__e) {
   const __bail = __e && __e.__aeBail === true;
   if (!__bail && !(__e instanceof Error)) throw __e;
-  const __why = !__bail ? __e.message
+  const __why = __e instanceof RangeError && /call stack/.test(__e.message) ? "TOO_DEEP"
+    : !__bail ? __e.message
     : __e.v && __e.v._tag === "Err" ? __ae_show(__e.v.error, false)
     : "a value is missing (none)";
   console.error("error: " + __why);
@@ -90,8 +96,7 @@ pub fn emit(program: &Program, local: bool) -> Result<String, String> {
         }
         return Ok(source);
     }
-    let main = entry(program)
-        .ok_or("Add print(\"Hello, world!\") or fn main() { ... } to the entry file.")?;
+    let main = entry(program).ok_or(NO_MAIN)?;
     if !main.params.is_empty() || main.extern_from.is_some() {
         return Err("Console entry must be a local fn main() with no parameters.".to_string());
     }
@@ -120,7 +125,7 @@ pub fn emit(program: &Program, local: bool) -> Result<String, String> {
         source.push_str(&emit_shared_fns_js(program, &ctx));
         source
     };
-    code.push_str(ENTRY_JS);
+    code.push_str(&ENTRY_JS.replace("TOO_DEEP", TOO_DEEP));
     Ok(code)
 }
 
@@ -226,7 +231,25 @@ fn run_native_bytes(bytes: &[u8], exe_name: &str) -> Result<i32, String> {
         let _ = std::fs::remove_file(&tmp);
     }
     let status = Command::new(&path).status().map_err(|e| e.to_string())?;
-    Ok(status.code().unwrap_or(1))
+    Ok(exit_code(status))
+}
+
+/// A compiled program that uses all its stack is killed without a word.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    let no_stack = {
+        use std::os::unix::process::ExitStatusExt;
+        // SIGSEGV, and SIGBUS on macOS.
+        matches!(status.signal(), Some(11))
+            || cfg!(target_os = "macos") && status.signal() == Some(10)
+    };
+    #[cfg(not(unix))]
+    let no_stack = status.code() == Some(0xC000_00FD_u32 as i32);
+    if no_stack {
+        eprintln!("error: {TOO_DEEP}");
+        return 1;
+    }
+    status.code().unwrap_or(1)
 }
 
 /// An explicit native run never starts a JavaScript runtime, even on a build error.
@@ -249,7 +272,7 @@ pub fn run_compiled(program: &Program, target: super::BuildTarget) -> Result<i32
         let status = Command::new(&exe.path)
             .status()
             .map_err(|e| e.to_string())?;
-        Ok(status.code().unwrap_or(1))
+        Ok(exit_code(status))
     })();
     let _ = std::fs::remove_dir_all(dir);
     result

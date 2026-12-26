@@ -1,0 +1,240 @@
+// Prints a Float with the fewest digits that read back as the same number, as JavaScript
+// does. The method is Steele and White's (1990): keep value/one as whole numbers of any
+// size and take one digit at a time until the rest is smaller than half the gap to the
+// next Float.
+//
+// The machine-code backend adds this file to programs that print a Float. `p` is scratch
+// memory: three numbers of 40 words with 30 bits each (value, gap, one), 18 digits and
+// the text. `__peek`, `__poke`, `__poke8`, `__shl`, `__shr` and `__write` are single
+// instructions of that backend.
+
+fn __ae_times_ten(at: Int, n: Int) {
+  let mut i = 0
+  let mut carry = 0
+  while i < n {
+    let word = __peek(at + i * 8) * 10 + carry
+    __poke(at + i * 8, word % 1073741824)
+    carry = __shr(word, 30)
+    i = i + 1
+  }
+}
+
+// The sign of value * v + gap * g - one * o.
+fn __ae_sign(p: Int, n: Int, v: Int, g: Int, o: Int) -> Int {
+  let mut i = n - 1
+  let mut sum = 0
+  while i >= 0 {
+    let at = p + i * 8
+    sum = sum * 1073741824 + __peek(at) * v + __peek(at + 320) * g - __peek(at + 640) * o
+    if sum > 64 { return 1 }
+    if sum < -64 { return -1 }
+    i = i - 1
+  }
+  if sum > 0 { return 1 }
+  if sum < 0 { return -1 }
+  return 0
+}
+
+fn __ae_take_one(p: Int, n: Int) {
+  let mut i = 0
+  let mut borrow = 0
+  while i < n {
+    let mut word = __peek(p + i * 8) - __peek(p + 640 + i * 8) - borrow
+    borrow = 0
+    if word < 0 {
+      word = word + 1073741824
+      borrow = 1
+    }
+    __poke(p + i * 8, word)
+    i = i + 1
+  }
+}
+
+fn __ae_place(at: Int, value: Int, shift: Int) {
+  let by = shift % 30
+  let mut word = at
+  let mut left = shift
+  while left >= 30 {
+    left = left - 30
+    word = word + 8
+  }
+  let low = __shl(value % 1073741824, by)
+  let high = __shl(__shr(value, 30), by) + __shr(low, 30)
+  __poke(word, low % 1073741824)
+  __poke(word + 8, high % 1073741824)
+  __poke(word + 16, __shr(high, 30))
+}
+
+// Writes the digits after the scratch numbers; returns count * 1024 + point, where the
+// value is 0.digits * 10^(point - 512).
+fn __ae_digits(p: Int, exponent: Int, part: Int) -> Int {
+  let mut m = part
+  let mut up = 0
+  let mut down = 1074
+  if exponent > 0 {
+    m = part + 4503599627370496
+    if exponent >= 1075 {
+      up = exponent - 1075
+      down = 0
+    } else {
+      down = 1075 - exponent
+    }
+  }
+  let mut n = 5
+  let mut bits = up + down
+  while bits >= 30 {
+    bits = bits - 30
+    n = n + 1
+  }
+  let mut i = 0
+  while i < n {
+    __poke(p + i * 8, 0)
+    __poke(p + 320 + i * 8, 0)
+    __poke(p + 640 + i * 8, 0)
+    i = i + 1
+  }
+  __ae_place(p, m * 4, up)
+  __ae_place(p + 320, 1, up)
+  __ae_place(p + 640, 4, down)
+  // Just below a power of two the Floats are twice as close.
+  let mut below = -2
+  if part == 0 && exponent > 1 { below = -1 }
+  // An even number also owns the exact middle points.
+  let mut edge = 0
+  if part % 2 == 0 { edge = 1 }
+  let mut point = 512
+  while __ae_sign(p, n, 1, 2, 1) > 0 - edge {
+    __ae_times_ten(p + 640, n)
+    point = point + 1
+  }
+  while __ae_sign(p, n, 10, 20, 1) <= 0 - edge {
+    __ae_times_ten(p, n)
+    __ae_times_ten(p + 320, n)
+    point = point - 1
+  }
+  let mut count = 0
+  let mut more = true
+  while more {
+    __ae_times_ten(p, n)
+    __ae_times_ten(p + 320, n)
+    let mut digit = 0
+    while __ae_sign(p, n, 1, 0, 1) >= 0 {
+      __ae_take_one(p, n)
+      digit = digit + 1
+    }
+    let low = __ae_sign(p, n, 1, below, 0) < edge
+    let high = __ae_sign(p, n, 1, 2, 1) > 0 - edge
+    if low || high { more = false }
+    if high {
+      if low {
+        let half = __ae_sign(p, n, 2, 0, 1)
+        if half > 0 || (half == 0 && digit % 2 == 1) { digit = digit + 1 }
+      } else {
+        digit = digit + 1
+      }
+    }
+    __poke(p + 960 + count * 8, digit + 48)
+    count = count + 1
+  }
+  return count * 1024 + point
+}
+
+fn __ae_print_float(bits: Int, p: Int) {
+  let all = __shr(__shl(bits, 1), 1)
+  let exponent = __shr(all, 52)
+  let part = all % 4503599627370496
+  if all == 0 {
+    print("0")
+    return
+  }
+  if exponent == 2047 {
+    if part > 0 {
+      print("NaN")
+      return
+    }
+    if bits < 0 {
+      print("-Infinity")
+      return
+    }
+    print("Infinity")
+    return
+  }
+  let found = __ae_digits(p, exponent, part)
+  let count = __shr(found, 10)
+  let point = found % 1024 - 512
+  let digits = p + 960
+  let text = p + 1104
+  let mut at = text
+  if bits < 0 {
+    __poke8(at, 45)
+    at = at + 1
+  }
+  let mut i = 0
+  if point > 21 || point < -5 {
+    while i < count {
+      if i == 1 {
+        __poke8(at, 46)
+        at = at + 1
+      }
+      __poke8(at, __peek(digits + i * 8))
+      at = at + 1
+      i = i + 1
+    }
+    __poke8(at, 101)
+    let mut power = point - 1
+    if power < 0 {
+      __poke8(at + 1, 45)
+      power = 0 - power
+    } else {
+      __poke8(at + 1, 43)
+    }
+    at = at + 2
+    let mut hundreds = 0
+    while power >= 100 {
+      power = power - 100
+      hundreds = hundreds + 1
+    }
+    let mut tens = 0
+    while power >= 10 {
+      power = power - 10
+      tens = tens + 1
+    }
+    if hundreds > 0 {
+      __poke8(at, hundreds + 48)
+      at = at + 1
+    }
+    if hundreds + tens > 0 {
+      __poke8(at, tens + 48)
+      at = at + 1
+    }
+    __poke8(at, power + 48)
+    at = at + 1
+  } else {
+    if point <= 0 {
+      __poke8(at, 48)
+      __poke8(at + 1, 46)
+      at = at + 2
+      i = point
+      while i < 0 {
+        __poke8(at, 48)
+        at = at + 1
+        i = i + 1
+      }
+    }
+    while i < count || i < point {
+      if i > 0 && i == point {
+        __poke8(at, 46)
+        at = at + 1
+      }
+      if i < count {
+        __poke8(at, __peek(digits + i * 8))
+      } else {
+        __poke8(at, 48)
+      }
+      at = at + 1
+      i = i + 1
+    }
+  }
+  __poke8(at, 10)
+  __write(text, at + 1 - text)
+}

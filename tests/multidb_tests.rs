@@ -1,3 +1,6 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -316,9 +319,7 @@ fn server_live_polyglot_routing_secrets_redaction_dns_and_tracing() {
     fs::create_dir_all(&db_dir).unwrap();
 
     // Pick an ephemeral free port
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let port = ports::free_port();
 
     let mut child = Command::new("node")
         .arg(&server_js)
@@ -509,9 +510,7 @@ service Users {
         .clone();
     assert!(bin.exists());
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let port = ports::free_port();
 
     let mut child = Command::new(&bin)
         .env("PORT", port.to_string())

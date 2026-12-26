@@ -1,0 +1,449 @@
+Programs that every target must run the same way, or refuse. Under each one: what it
+prints, and the reason of each target that refuses it. tests/same_everywhere.mjs checks
+it and SAME_UPDATE=1 records it again.
+
+=== Fields, items and maps inside a record change in place
+model P { x: Int, xs: List<Int>, m: Map<Int> }
+fn main() {
+  let mut p = P(x: 1, xs: [1, 2], m: {"a": 1})
+  p.x = 5
+  p.xs[1] = 9
+  p.m["z"] = 3
+  p.xs.push(4)
+  print(p)
+}
+--- prints
+{x: 5, xs: [1, 9, 4], m: {a: 1, z: 3}}
+--- not on native, line 1: this target cannot compile this part yet
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A record is updated from its own items
+model P { x: Int, xs: List<Int> }
+fn main() {
+  let mut p = P(x: 1, xs: [1, 2])
+  p.x += 5
+  p.xs[1] *= 9
+  p.xs.push(4)
+  p.xs[0] = p.xs[1] + p.xs[2]
+  print(p)
+}
+--- prints
+{x: 6, xs: [22, 18, 4]}
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A list of lists changes, then a missing row stops the program
+fn main() {
+  let mut g = [[1, 2], [3]]
+  g[0][1] = 7
+  g[1].push(8)
+  print(g)
+  g[5][0] = 1
+}
+--- prints
+[[1, 7], [3, 8]]
+[exit 1] error: there is no item 5 in a list of 2
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== Two names for one list: the change shows under both
+fn main() {
+  let mut a = [1]
+  let mut b = [a]
+  a.push(2)
+  print(b)
+}
+--- prints
+[[1, 2]]
+--- not on c, line 4: 'a' and 'b' share a value, and this changes both. This target copies lists, maps and records
+--- not on native, line 4: 'a' and 'b' share a value, and this changes both. This target copies lists, maps and records
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A function returns the list it was given
+fn same(xs: List<Int>) -> List<Int> { xs }
+fn main() {
+  let mut a = [1]
+  let b = same(a)
+  a.push(2)
+  print(b)
+}
+--- prints
+[1, 2]
+--- not on c, line 5: 'a' and 'b' share a value, and this changes both. This target copies lists, maps and records
+--- not on native, line 5: 'a' and 'b' share a value, and this changes both. This target copies lists, maps and records
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A function builds a grid
+fn grid(n: Int) -> List<List<Int>> {
+  let mut out: List<List<Int>> = []
+  for i in 0..n {
+    let mut row: List<Int> = []
+    for j in 0..n { row.push(i * j) }
+    out.push(row)
+  }
+  out
+}
+fn main() {
+  let mut g = grid(3)
+  g[1][1] = 50
+  print(g)
+}
+--- prints
+[[0, 0, 0], [0, 50, 2], [0, 2, 4]]
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== The same name starts a new list inside a loop
+fn main() {
+  let mut out: List<List<Int>> = []
+  let mut row: List<Int> = []
+  for i in 0..7 {
+    row.push(i)
+    if row.len() == 3 {
+      out.push(row)
+      row = []
+    }
+  }
+  out.push(row)
+  print(out)
+}
+--- prints
+[[0, 1, 2], [3, 4, 5], [6]]
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== One row twice in a grid
+fn main() {
+  let row = [0, 0]
+  let mut g = [row, row]
+  g[0][0] = 1
+  print(g)
+}
+--- prints
+[[1, 0], [1, 0]]
+--- not on c, line 4: 'g' holds one value in two places, and this changes both. This target copies lists, maps and records
+--- not on native, line 4: 'g' holds one value in two places, and this changes both. This target copies lists, maps and records
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A function returns one row twice
+fn blank() -> List<List<Int>> {
+  let row = [0, 0]
+  [row, row]
+}
+fn main() {
+  let mut g = blank()
+  g[0][0] = 1
+  print(g)
+}
+--- prints
+[[1, 0], [1, 0]]
+--- not on c, line 7: 'g' holds one value in two places, and this changes both. This target copies lists, maps and records
+--- not on native, line 7: 'g' holds one value in two places, and this changes both. This target copies lists, maps and records
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A list is sorted in place
+fn main() {
+  let mut xs = [3, 1, 2]
+  for i in 0..xs.len() {
+    for j in i + 1..xs.len() {
+      if xs[j] < xs[i] { let t = xs[i]; xs[i] = xs[j]; xs[j] = t }
+    }
+  }
+  print(xs)
+}
+--- prints
+[1, 2, 3]
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A queue grows while it is read
+model Node { name: String, next: List<Int> }
+fn main() {
+  let nodes = [Node(name: "a", next: [1, 2]), Node(name: "b", next: [2]), Node(name: "c", next: [])]
+  let mut queue = [0]
+  let mut seen: List<String> = []
+  let mut i = 0
+  while i < queue.len() {
+    let node = nodes[queue[i]]
+    seen.push(node.name)
+    for n in node.next { queue.push(n) }
+    i += 1
+  }
+  print(seen)
+}
+--- prints
+["a", "b", "c", "c"]
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== Words are counted with a default
+fn main() {
+  let mut counts: Map<Int> = {}
+  for w in ["b", "a", "b", "10", "2", "c", "b"] { counts[w] = counts.get(w).unwrap_or(0) + 1 }
+  print(counts)
+}
+--- prints
+{"2": 1, "10": 1, b: 3, a: 1, c: 1}
+--- not on native, line 2: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== Words are counted with has()
+fn main() {
+  let mut counts: Map<Int> = {}
+  for w in ["b", "a", "b", "10", "2", "c", "b"] {
+    if counts.has(w) { counts[w] += 1 } else { counts[w] = 1 }
+  }
+  print(counts)
+  print(counts.keys())
+}
+--- prints
+{"2": 1, "10": 1, b: 3, a: 1, c: 1}
+["2", "10", "b", "a", "c"]
+--- not on native, line 2: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A record in a list changes after another one was read
+model T { title: String, done: Bool }
+fn main() {
+  let mut ts = [T(title: "a", done: false), T(title: "b", done: false)]
+  ts[1].done = true
+  let t = ts[0]
+  ts.push(T(title: "c", done: true))
+  print(t)
+  print(ts)
+}
+--- prints
+{title: "a", done: false}
+[{title: "a", done: false}, {title: "b", done: true}, {title: "c", done: true}]
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A record in a list changes after it got a name
+model T { title: String, done: Bool }
+fn main() {
+  let mut ts = [T(title: "a", done: false), T(title: "b", done: false)]
+  let t = ts[1]
+  ts[1].done = true
+  print(t)
+}
+--- prints
+{title: "b", done: true}
+--- not on c, line 5: 'ts' and 't' share a value, and this changes both. This target copies lists, maps and records
+--- not on native, line 5: 'ts' and 't' share a value, and this changes both. This target copies lists, maps and records
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A list grows while a loop reads it
+fn main() {
+  let mut xs = [1, 2, 3]
+  for x in xs { if x < 3 { xs.push(x + 5) } }
+  print(xs)
+}
+--- prints
+[1, 2, 3, 6, 7]
+--- not on c, line 3: 'xs' changes here while a loop reads it
+--- not on native, line 3: 'xs' changes here while a loop reads it
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== Local names win over the modules with the same name
+fn total(queue: List<Int>) -> Int { queue.sum() + queue.len() }
+fn main() {
+  let mut db = [3, 1]
+  db.push(4)
+  db[0] = 9
+  let log = db.map((time) => time + 1)
+  let json = "text"
+  let math = 2
+  print("{db} {log} {json.len()} {math * 2} {total(db)}")
+  for http in db { print(http) }
+}
+--- prints
+[9, 1, 4] [10, 2, 5] 4 4 17
+9
+1
+4
+--- not on native, line 6: this target cannot compile this part yet
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== A variable takes the name of a function and calls it
+fn total(n: Int) -> Int { n * 2 }
+fn main() {
+  let total = total(4)
+  print(total)
+}
+--- prints
+8
+
+=== An inner variable is made from the outer one
+fn main() {
+  let x = 1
+  if x > 0 {
+    let x = x + 1
+    print(x)
+  }
+  let xs = [1, 2]
+  for xs in xs { print(xs) }
+  print(x)
+  print(xs)
+}
+--- prints
+2
+1
+2
+1
+[1, 2]
+--- not on bin, line 7: this target cannot compile this part yet
+
+=== A block with a fixed condition keeps its variables
+fn main() {
+  let x = 1
+  if true {
+    let x = 7
+    print(x)
+  }
+  print(x)
+}
+--- prints
+7
+1
+
+=== Values are read before the item that does not exist
+fn shout(n: Int) -> Int {
+  print("value")
+  n
+}
+fn main() {
+  let mut xs = [1]
+  xs[3] = shout(5)
+}
+--- prints
+value
+[exit 1] error: there is no item 3 in a list of 1
+--- not on bin, line 6: this target cannot compile this part yet
+
+=== A remainder by zero stops the program
+fn left(a: Int, b: Int) -> Int { a % b }
+fn main() {
+  print(left(7, 3))
+  print(left(7, 0))
+}
+--- prints
+1
+[exit 1] error: the remainder of a division by 0 has no value
+
+=== A key that is not in the map stops the program
+fn main() {
+  let ages = {"Ana": 30}
+  print(ages["Ana"])
+  print(ages["Luis"])
+}
+--- prints
+30
+[exit 1] error: the map has no key "Luis"
+--- not on native, line 2: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== assert stops with its message
+fn main() {
+  let n = 3
+  assert n > 1
+  assert n > 5, "n is too small"
+}
+--- prints
+[exit 1] error: n is too small
+--- not on c, line 3: this target cannot compile this part yet
+--- not on native, line 3: this target cannot compile this part yet
+--- not on bin, line 3: this target cannot compile this part yet
+
+=== Whole-number keys come first in a map
+fn main() {
+  let mut m: Map<Int> = {}
+  for key in ["b", "10", "a", "2", "02", "-1"] { m[key] = m.len() }
+  m.remove("b")
+  m["b"] = 9
+  print(m)
+  print(m.keys())
+}
+--- prints
+{"2": 3, "10": 1, a: 2, "02": 4, "-1": 5, b: 9}
+["2", "10", "a", "02", "-1", "b"]
+--- not on native, line 2: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A map with many keys
+fn main() {
+  let mut m: Map<Int> = {}
+  for i in 0..3000 { m["k{i * 7 % 3000}"] = i }
+  for i in 0..3000 { if i % 3 == 0 { m.remove("k{i}") } }
+  let mut sum = 0
+  for i in 0..3000 { sum += m.get("k{i}").unwrap_or(0) }
+  print("{m.len()} {sum}")
+  print(m.has("k3") || !m.has("k4"))
+}
+--- prints
+2000 3000000
+false
+--- not on native, line 2: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== Recursion
+fn fib(n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn gcd(a: Int, b: Int) -> Int { if b == 0 { a } else { gcd(b, a % b) } }
+fn main() {
+  print(fib(24))
+  print(gcd(1071, 462))
+}
+--- prints
+46368
+21
+
+=== Primes, with break and continue
+fn main() {
+  let mut found = 0
+  let mut n = 1
+  while true {
+    n += 1
+    let mut prime = true
+    let mut d = 2
+    while d * d <= n {
+      if n % d == 0 {
+        prime = false
+        break
+      }
+      d += 1
+    }
+    if !prime { continue }
+    found += 1
+    if found == 200 { break }
+  }
+  print(n)
+}
+--- prints
+1223
+
+=== Decimals keep their shortest form
+fn main() {
+  let mut x = 1.0
+  for i in 0..12 {
+    x = x * 7.3 / 1.9
+    print(x)
+    print(1.0 / x)
+  }
+}
+--- prints
+3.8421052631578947
+0.2602739726027397
+14.761772853185596
+0.06774254081441171
+56.71628517276571
+0.01763162021197017
+217.9099377690472
+0.004589051835992237
+837.2329187968655
+0.0011944107518335957
+3216.737003798484
+0.00031087403129915505
+12359.042172488911
+0.00008091241910525953
+47484.74097851003
+0.00002105939675342371
+182441.37323322275
+0.000005481212853630829
+700958.960317119
+0.000001426617044095695
+2693158.110692089
+3.713112854495645e-7
+10347396.951606447
+9.664266333618802e-8

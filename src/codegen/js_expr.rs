@@ -69,6 +69,14 @@ function __ae_includes(col, item) {
   if (Array.isArray(col)) return col.some((x) => __ae_eq(x, item));
   return false;
 }
+function __ae_index_of(col, item) {
+  if (typeof item !== "object" || !Array.isArray(col)) return col.indexOf(item);
+  return col.findIndex((x) => __ae_eq(x, item));
+}
+function __ae_rem(a, b) {
+  if (b === 0) throw new __ae$Panic("the remainder of a division by 0 has no value");
+  return a % b;
+}
 function __ae_len(v) {
   if (typeof v === "string" || Array.isArray(v)) return v.length;
   if (v && typeof v === "object") return Object.keys(v).length;
@@ -180,6 +188,21 @@ function __ae_parse_float(s) {
   const n = Number(t);
   return Number.isFinite(n) ? some(n) : None;
 }
+// `list[i]`, `text[i]` and `map[key]`. A place that does not exist stops the program.
+function __ae_item(v, k) {
+  if (Array.isArray(v) || typeof v === "string") {
+    if (k >= 0 && k < v.length) return v[k];
+    throw new __ae$Panic("there is no " + (typeof v === "string" ? "character " + k + " in a text of " : "item " + k + " in a list of ") + v.length);
+  }
+  if (v != null && Object.getPrototypeOf(v) === Object.prototype && !Object.prototype.hasOwnProperty.call(v, k))
+    throw new __ae$Panic("the map has no key " + JSON.stringify(k));
+  return v[k];
+}
+function __ae_put(v, k, value) {
+  if (Array.isArray(v) && !(k >= 0 && k < v.length))
+    throw new __ae$Panic("there is no item " + k + " in a list of " + v.length);
+  v[k] = value;
+}
 function __ae_map_set(m, k, v) {
   if (m && typeof m === "object") m[String(k)] = v;
 }
@@ -235,6 +258,7 @@ function __ae_dec_string(v, p) {
 }
 function __ae_dec_int(v, p) {
   if (typeof v !== "number" || !Number.isInteger(v)) __ae_fail(p, "expected Int, got " + __ae_kind(v));
+  if (!Number.isSafeInteger(v)) __ae_fail(p, "this number is too large for an Int");
   return v;
 }
 function __ae_dec_float(v, p) {
@@ -1052,7 +1076,7 @@ const ai = {
 const email = {};
 "#;
 
-fn expr_uses_ident(expr: &Expr, target: &str) -> bool {
+pub(crate) fn expr_uses_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(n) => n == target,
         ExprKind::Field { object, field } => {
@@ -1106,7 +1130,7 @@ fn block_uses_ident(block: &Block, target: &str) -> bool {
     block.stmts.iter().any(|s| stmt_uses_ident(s, target))
 }
 
-fn stmt_uses_ident(stmt: &Stmt, target: &str) -> bool {
+pub(crate) fn stmt_uses_ident(stmt: &Stmt, target: &str) -> bool {
     match stmt {
         Stmt::Let { value, .. } => expr_uses_ident(value, target),
         Stmt::Assign {
@@ -1312,6 +1336,26 @@ const CORE_HELPER_DEFS: &[(&str, &[&str], &str)] = &[
         "function __ae_unwrap(v) {\n  if (v && (v._tag === \"Ok\" || v._tag === \"Some\")) return v.value;\n  throw new __ae$Panic(\"unwrap failed: the value is \" + __ae_show(v, true));\n}\n",
     ),
     (
+        "__ae_index_of",
+        &["__ae_eq"],
+        "function __ae_index_of(col, item) {\n  if (typeof item !== \"object\" || !Array.isArray(col)) return col.indexOf(item);\n  return col.findIndex((x) => __ae_eq(x, item));\n}\n",
+    ),
+    (
+        "__ae_rem",
+        &["__ae$Panic"],
+        "function __ae_rem(a, b) {\n  if (b === 0) throw new __ae$Panic(\"the remainder of a division by 0 has no value\");\n  return a % b;\n}\n",
+    ),
+    (
+        "__ae_item",
+        &["__ae$Panic"],
+        "function __ae_item(v, k) {\n  if (Array.isArray(v) || typeof v === \"string\") {\n    if (k >= 0 && k < v.length) return v[k];\n    throw new __ae$Panic(\"there is no \" + (typeof v === \"string\" ? \"character \" + k + \" in a text of \" : \"item \" + k + \" in a list of \") + v.length);\n  }\n  if (v != null && Object.getPrototypeOf(v) === Object.prototype && !Object.prototype.hasOwnProperty.call(v, k))\n    throw new __ae$Panic(\"the map has no key \" + JSON.stringify(k));\n  return v[k];\n}\n",
+    ),
+    (
+        "__ae_put",
+        &["__ae$Panic"],
+        "function __ae_put(v, k, value) {\n  if (Array.isArray(v) && !(k >= 0 && k < v.length))\n    throw new __ae$Panic(\"there is no item \" + k + \" in a list of \" + v.length);\n  v[k] = value;\n}\n",
+    ),
+    (
         "__ae_unwrap_or",
         &[],
         "function __ae_unwrap_or(v, fallback) {\n  if (v && (v._tag === \"Ok\" || v._tag === \"Some\")) return v.value;\n  return fallback;\n}\n",
@@ -1464,7 +1508,7 @@ const CORE_HELPER_DEFS: &[(&str, &[&str], &str)] = &[
     (
         "__ae_dec_int",
         &["__ae_fail", "__ae_kind"],
-        "function __ae_dec_int(v, p) {\n  if (typeof v !== \"number\" || !Number.isInteger(v)) __ae_fail(p, \"expected Int, got \" + __ae_kind(v));\n  return v;\n}\n",
+        "function __ae_dec_int(v, p) {\n  if (typeof v !== \"number\" || !Number.isInteger(v)) __ae_fail(p, \"expected Int, got \" + __ae_kind(v));\n  if (!Number.isSafeInteger(v)) __ae_fail(p, \"this number is too large for an Int\");\n  return v;\n}\n",
     ),
     (
         "__ae_dec_float",
@@ -1647,6 +1691,7 @@ pub struct EmitCtx {
     pub async_locals: HashSet<crate::span::Span>,
     pub client_async_locals: HashSet<crate::span::Span>,
     pub binding_calls: std::sync::Arc<HashSet<crate::span::Span>>,
+    pub local_receivers: std::sync::Arc<LocalReceivers>,
     pub task_ops: std::sync::Arc<HashMap<crate::span::Span, TaskOp>>,
     pub task_calls: std::sync::Arc<HashSet<crate::span::Span>>,
     pub clipboard_calls: std::sync::Arc<HashSet<crate::span::Span>>,
@@ -1727,6 +1772,7 @@ impl EmitCtx {
             local_calls: program.local_calls.clone(),
             callback_aliases: program.callback_aliases.clone(),
             binding_calls: program.binding_calls.clone(),
+            local_receivers: program.local_receivers.clone(),
             task_ops: program.task_ops.clone(),
             task_calls: program.task_calls.clone(),
             clipboard_calls: program.clipboard_calls.clone(),
@@ -3071,6 +3117,30 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
             }
             format!("{}{} {} = {};\n", indent, kw, name, emit_expr(value, ctx))
         }
+        Stmt::Assign {
+            target,
+            value,
+            span,
+        } if matches!(target.kind, ExprKind::Index { .. }) => {
+            let ExprKind::Index { object, index } = &target.kind else {
+                unreachable!()
+            };
+            let (before, value) = if matches!(
+                value.kind,
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            ) {
+                let tmp = format!("__ae_new{}", span.start);
+                let steps = emit_dest_expr(value, ctx, &Dest::Assign(tmp.clone()), indent);
+                (format!("{indent}let {tmp};\n{steps}"), tmp)
+            } else {
+                (String::new(), emit_expr(value, ctx))
+            };
+            format!(
+                "{before}{indent}__ae_put({}, {}, {value});\n",
+                emit_expr(object, ctx),
+                emit_expr(index, ctx)
+            )
+        }
         Stmt::Assign { target, value, .. } => {
             let sync_dest = if let ExprKind::Ident(var) = &target.kind {
                 if ctx.state_vars.contains(var) && ctx.state_setter_mode == StateMode::SyncState {
@@ -3215,6 +3285,15 @@ pub fn emit_stmt(stmt: &Stmt, ctx: &EmitCtx, indent: &str) -> String {
     }
 }
 
+/// How many items `take` and `skip` cover. Less than none is none.
+fn count(expr: &Expr, ctx: &EmitCtx) -> String {
+    let n = emit_expr(expr, ctx);
+    match expr.kind {
+        ExprKind::Int(value) if value >= 0 => n,
+        _ => format!("Math.max(0, {n})"),
+    }
+}
+
 pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
     match &expr.kind {
         ExprKind::Int(n) => n.to_string(),
@@ -3284,13 +3363,32 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             format!("({}{})", op_str, emit_expr(expr, ctx))
         }
         ExprKind::Binary { left, op, right } => {
-            let l = emit_expr(left, ctx);
-            let r = emit_expr(right, ctx);
+            let side = |side: &Expr| {
+                let code = emit_expr(side, ctx);
+                if *op == BinaryOp::Add && ctx.shown_parts.contains(&side.span) {
+                    format!("__ae_text({code})")
+                } else {
+                    code
+                }
+            };
+            let (l, mut r) = (side(left), side(right));
+            // A whole number has no -0, but `0 * -1` leaves one in JavaScript and dividing
+            // by it changes the sign of Infinity. `-0 + 0` is 0.
+            if *op == BinaryOp::Div
+                && !matches!(&right.kind, ExprKind::Int(n) if *n != 0)
+                && !matches!(&right.kind, ExprKind::Float(n) if *n != 0.0)
+            {
+                r = format!("({r} + 0)");
+            }
             let op_str = match op {
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
                 BinaryOp::Div => "/",
+                // Only a written number is known not to be 0.
+                BinaryOp::Mod if !matches!(right.kind, ExprKind::Int(n) if n != 0) => {
+                    return format!("__ae_rem({l}, {r})");
+                }
                 BinaryOp::Mod => "%",
                 BinaryOp::Eq => return format!("__ae_eq({}, {})", l, r),
                 BinaryOp::Neq => return format!("(!__ae_eq({}, {}))", l, r),
@@ -3319,7 +3417,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             }
         }
         ExprKind::Index { object, index } => {
-            format!("{}[{}]", emit_expr(object, ctx), emit_expr(index, ctx))
+            format!(
+                "__ae_item({}, {})",
+                emit_expr(object, ctx),
+                emit_expr(index, ctx)
+            )
         }
         ExprKind::Try(inner) => {
             format!("__ae_try({})", emit_expr(inner, ctx))
@@ -3580,26 +3682,24 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
             }
             // Helper methods on Result/Option/List/String/Map (skip capability namespaces)
             if let ExprKind::Field { object, field } = &callee.kind {
-                let is_ns = matches!(
-                    &object.kind,
-                    ExprKind::Ident(n)
-                        if matches!(
-                            n.as_str(),
-                            "db" | "env"
-                                | "net"
-                                | "storage"
-                                | "auth"
-                                | "ui"
-                                | "json"
-                                | "fs"
-                                | "time"
-                                | "device"
-                                | "log"
-                                | "rand"
-                                | "http"
-                        ) || ctx.enums.contains_key(n)
-                          || ctx.services.contains(n)
-                );
+                let is_ns = object.module_name(&ctx.local_receivers).is_some_and(|n| {
+                    matches!(
+                        n.as_str(),
+                        "db" | "env"
+                            | "net"
+                            | "storage"
+                            | "auth"
+                            | "ui"
+                            | "json"
+                            | "fs"
+                            | "time"
+                            | "device"
+                            | "log"
+                            | "rand"
+                            | "http"
+                    ) || ctx.enums.contains_key(n)
+                        || ctx.services.contains(n)
+                });
                 let obj_js = emit_expr(object, ctx);
                 if !is_ns {
                     match field.as_str() {
@@ -3692,7 +3792,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         }
                         "index_of" if args.len() == 1 => {
                             return format!(
-                                "({}).indexOf({})",
+                                "__ae_index_of({}, {})",
                                 obj_js,
                                 emit_expr(&args[0].value, ctx)
                             );
@@ -3750,15 +3850,11 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                             return format!(
                                 "({}).slice(0, {})",
                                 obj_js,
-                                emit_expr(&args[0].value, ctx)
+                                count(&args[0].value, ctx)
                             );
                         }
                         "skip" if args.len() == 1 => {
-                            return format!(
-                                "({}).slice({})",
-                                obj_js,
-                                emit_expr(&args[0].value, ctx)
-                            );
+                            return format!("({}).slice({})", obj_js, count(&args[0].value, ctx));
                         }
                         "reverse" if args.is_empty() => {
                             return format!("[...({})].reverse()", obj_js);
@@ -3866,7 +3962,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                 }
 
                 // Capability namespaces, service calls and async intrinsics
-                if let ExprKind::Ident(root) = &object.kind {
+                if let Some(root) = object.module_name(&ctx.local_receivers) {
                     if ctx.postgres && matches!(root.as_str(), "db" | "queue") {
                         let values = if matches!(
                             field.as_str(),
@@ -4012,7 +4108,7 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                     field: cap,
                 } = &object.kind
                 {
-                    if let ExprKind::Ident(root) = &inner_obj.kind {
+                    if let Some(root) = inner_obj.module_name(&ctx.local_receivers) {
                         if root == "device"
                             && matches!(
                                 (cap.as_str(), field.as_str()),
@@ -4179,7 +4275,7 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
     }
     match &callee.kind {
         ExprKind::Field { object, field } => {
-            if let ExprKind::Ident(root) = &object.kind {
+            if let Some(root) = object.module_name(&ctx.local_receivers) {
                 if ctx.postgres && matches!(root.as_str(), "db" | "queue") {
                     return true;
                 }
@@ -4216,7 +4312,7 @@ pub fn call_is_async(callee: &Expr, ctx: &EmitCtx) -> bool {
                 field: cap,
             } = &object.kind
             {
-                if let ExprKind::Ident(root) = &inner_obj.kind {
+                if let Some(root) = inner_obj.module_name(&ctx.local_receivers) {
                     if root == "device"
                         && matches!(
                             (cap.as_str(), field.as_str()),

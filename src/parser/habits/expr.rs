@@ -1,6 +1,7 @@
 //! Operators and values: `a ? b : c`, `??`, `|x| x + 1`, `[...items]`, `items[1:3]`.
 
 use super::*;
+use crate::parser::compound_assignment;
 
 impl Parser {
     /// `??`, written as two touching question marks.
@@ -625,12 +626,9 @@ impl Parser {
 
     /// `() => count += 1`: a change is a statement, so it goes between braces.
     pub(in crate::parser) fn foreign_lambda_assignment(&mut self, target: Expr) -> Option<Expr> {
-        let op = match self.peek_kind() {
-            TokenKind::Eq => None,
-            TokenKind::PlusEq => Some(BinaryOp::Add),
-            TokenKind::MinusEq => Some(BinaryOp::Sub),
-            TokenKind::StarEq => Some(BinaryOp::Mul),
-            TokenKind::SlashEq => Some(BinaryOp::Div),
+        let op = match (self.peek_kind(), compound_assignment(self.peek_kind())) {
+            (TokenKind::Eq, _) => None,
+            (_, Some(op)) => Some(op),
             _ => return Some(target),
         };
         let operator = self.advance().span;

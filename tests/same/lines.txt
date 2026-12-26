@@ -1,0 +1,1070 @@
+# Each line is a program that prints one value: what comes before " ;; " is set up first,
+# and " ; " ends a line of it. Under each one: what it prints on every target, and the targets
+# that refuse it. tests/same_everywhere.mjs checks it and SAME_UPDATE=1 records it again.
+
+## Numbers
+1 + 2 * 3 - 4
+    3
+7 / 2
+    3.5
+6 / 2
+    3
+1.0 / 3.0
+    0.3333333333333333
+2.0
+    2
+0.1 + 0.2
+    0.30000000000000004
+1e21
+    1e+21
+1.0e-7
+    1e-7
+123456789.125
+    123456789.125
+100000000000000000000.0
+    100000000000000000000
+7 % 3
+    1
+-7 % 3
+    -1
+7 % -3
+    1
+7.5 % 2.0
+    1.5
+  not on bin
+-7.5 % 2.0
+    -1.5
+  not on bin
+-0.0
+    0
+0.0 - 0.0
+    0
+1 / 0
+    Infinity
+-1 / 0
+    -Infinity
+0 / 0
+    NaN
+5 % 0
+    [exit 1] error: the remainder of a division by 0 has no value
+floor(2.7)
+    2
+floor(-2.7)
+    -3
+ceil(2.1)
+    3
+ceil(-2.1)
+    -2
+round(2.5)
+    3
+  not on bin
+round(3.5)
+    4
+  not on bin
+round(-2.5)
+    -2
+  not on bin
+round(2.4)
+    2
+  not on bin
+abs(-3)
+    3
+abs(-3.5)
+    3.5
+min(1, 2)
+    1
+max(1, 2.5)
+    2.5
+  not on bin
+min(-1.5, 2)
+    -1.5
+  not on bin
+math.sqrt(16.0)
+    4
+math.sin(1.0)
+    0.8414709848078965
+  not on c, bin
+math.cos(1.0)
+    0.5403023058681398
+  not on c, bin
+9007199254740991
+    9007199254740991
+2147483647 + 1
+    2147483648
+1000000 * 1000000
+    1000000000000
+3 * 1.5
+    4.5
+1 + 0.5
+    1.5
+10.0 * 10
+    100
+
+## Comparisons
+1 < 2
+    true
+2.5 >= 2
+    true
+1 == 1.0
+    true
+"a" < "b"
+    true
+  not on bin
+"a" < "B"
+    false
+  not on bin
+"Z" < "a"
+    true
+  not on bin
+"abc" < "abd"
+    true
+  not on bin
+"é" < "z"
+    false
+  not on bin
+"a" == "a"
+    true
+  not on bin
+"a" != "b"
+    true
+  not on bin
+"10" < "9"
+    true
+  not on bin
+true && false
+    false
+true || false
+    true
+!true
+    false
+!(1 < 2)
+    false
+true == true
+    true
+1 < 2 && 2 < 3
+    true
+
+## Texts
+"a" + "b"
+    ab
+"n " + 5
+    n 5
+  not on bin
+5 + " n"
+    5 n
+  not on bin
+"x " + 1.5
+    x 1.5
+  not on bin
+"x " + 2.0
+    x 2
+  not on bin
+"x " + true
+    x true
+  not on bin
+"hello".len()
+    5
+  not on bin
+"héllo".len()
+    5
+  not on bin
+"😀".len()
+    2
+  not on bin
+"😀a".slice(0, 1)
+    �
+  not on c, native, bin
+"hello".to_upper()
+    HELLO
+  not on bin
+"straße".to_upper()
+    STRASSE
+  not on bin
+"ÁÉ".to_lower()
+    áé
+  not on bin
+"  hi ".trim()
+    hi
+  not on bin
+"hello".contains("ell")
+    true
+  not on bin
+"hello".starts_with("he")
+    true
+  not on bin
+"hello".ends_with("lo")
+    true
+  not on bin
+"hello".slice(1, 3)
+    el
+  not on c, native, bin
+"hello".slice(1)
+    ello
+  not on c, native, bin
+"hello".slice(-2)
+    lo
+  not on c, native, bin
+"hello".slice(3, 1)
+    
+  not on c, native, bin
+"hello".slice(1, 99)
+    ello
+  not on c, native, bin
+"hello".index_of("l")
+    2
+  not on native, bin
+"hello".index_of("z")
+    -1
+  not on native, bin
+"a,b,c".split(",")
+    ["a", "b", "c"]
+  not on c, native, bin
+"a,b,c".split(",").len()
+    3
+  not on c, native, bin
+"".split(",").len()
+    1
+  not on c, native, bin
+"abc".split("")
+    ["a", "b", "c"]
+  not on c, native, bin
+"a-b-a".replace("a", "x")
+    x-b-x
+  not on bin
+"aaa".replace("a", "aa")
+    aaaaaa
+  not on bin
+"hello"[0]
+    h
+  not on c, native, bin
+"hello"[-1]
+    [exit 1] error: there is no character -1 in a text of 5
+  not on c, native, bin
+"ab".repeat(3)
+    ababab
+  not on c, native, bin
+"ab".repeat(0)
+    
+  not on c, native, bin
+"7".pad_start(3, "0")
+    007
+  not on native, bin
+"7".pad_end(3, "0")
+    700
+  not on native, bin
+"42".parse_int().unwrap_or(0)
+    42
+  not on c, native, bin
+"4x".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+" 42 ".parse_int().unwrap_or(-1)
+    42
+  not on c, native, bin
+"4.5".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"-7".parse_int().unwrap_or(0)
+    -7
+  not on c, native, bin
+"+7".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"0x10".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"1e3".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"99999999999999999999".parse_int().unwrap_or(-1)
+    -1
+  not on c, native, bin
+"4.5".parse_float().unwrap_or(0.0)
+    4.5
+  not on c, native, bin
+"4".parse_float().unwrap_or(0.0)
+    4
+  not on c, native, bin
+".5".parse_float().unwrap_or(-1.0)
+    0.5
+  not on c, native, bin
+"1e3".parse_float().unwrap_or(-1.0)
+    1000
+  not on c, native, bin
+"abc".parse_float().unwrap_or(-1.0)
+    -1
+  not on c, native, bin
+"NaN".parse_float().unwrap_or(-1.0)
+    -1
+  not on c, native, bin
+"inf".parse_float().unwrap_or(-1.0)
+    -1
+  not on c, native, bin
+"".is_empty()
+    true
+  not on native, bin
+"a\nb"
+    a
+    b
+"tab\tq\"q\\"
+    tab	q"q\
+5.to_string()
+    5
+  not on bin
+(5).to_string() + "!"
+    5!
+  not on bin
+let f = 2.0 ;; f.to_string()
+    2
+  not on bin
+let f = 2.5 ;; "f is {f}"
+    f is 2.5
+  not on bin
+let f = 2.0 ;; "f is {f}"
+    f is 2
+  not on bin
+let b = true ;; "b is {b}"
+    b is true
+  not on bin
+let x = 1.0e21 ;; "{x}"
+    1e+21
+  not on bin
+let x = 123456789012.5 ;; "{x}"
+    123456789012.5
+  not on bin
+"a b".split(" ").join("-")
+    a-b
+  not on c, native, bin
+"hello world".split(" ").map((w) => w.to_upper()).join(" ")
+    HELLO WORLD
+  not on c, native, bin
+
+"😀" < "！"
+    true
+  not on bin
+["！", "😀", "z", "é", "Z"].sorted()
+    ["Z", "z", "é", "😀", "！"]
+  not on native, bin
+"  a\t".trim() + "|"
+    a|
+  not on bin
+"a b" == "a b"
+    true
+  not on bin
+## Lists
+[3, 1, 2]
+    [3, 1, 2]
+  not on bin
+[1.0, 2.5]
+    [1, 2.5]
+  not on bin
+["a", "b"]
+    ["a", "b"]
+  not on bin
+[true, false]
+    [true, false]
+  not on bin
+[]
+    []
+  not on bin
+[[1, 2], [3]]
+    [[1, 2], [3]]
+  not on bin
+[3, 1, 2].sorted()
+    [1, 2, 3]
+  not on native, bin
+[10, 9, 1].sorted()
+    [1, 9, 10]
+  not on native, bin
+["b", "a", "C"].sorted()
+    ["C", "a", "b"]
+  not on native, bin
+["é", "z", "a"].sorted()
+    ["a", "z", "é"]
+  not on native, bin
+[2.5, 1.5].sorted()
+    [1.5, 2.5]
+  not on native, bin
+[3, 1, 2].sorted((a, b) => b - a)
+    [3, 2, 1]
+  not on native, bin
+[1, 2, 3].map((n) => n * 2)
+    [2, 4, 6]
+  not on native, bin
+[1, 2, 3].filter((n) => n > 1)
+    [2, 3]
+  not on native, bin
+[1, 2, 3].sum()
+    6
+  not on bin
+[1.5, 2.5].sum()
+    4
+  not on bin
+[1, 2, 3].reduce(0, (a, b) => a + b)
+    6
+  not on native, bin
+[1, 2, 3].reduce("", (a, b) => a + b)
+    123
+  not on native, bin
+[1, 2, 3].first().unwrap_or(0)
+    1
+  not on bin
+[1, 2, 3].last().unwrap_or(0)
+    3
+  not on bin
+[1, 2, 3].find((n) => n > 1).unwrap_or(0)
+    2
+  not on native, bin
+[1, 2, 3].find_index((n) => n > 1)
+    1
+  not on native, bin
+[1, 2, 3].find_index((n) => n > 9)
+    -1
+  not on native, bin
+[1, 2, 3].index_of(3)
+    2
+  not on native, bin
+[1, 2, 3].index_of(9)
+    -1
+  not on native, bin
+[1, 2, 3].contains(2)
+    true
+  not on native, bin
+["a", "b"].contains("b")
+    true
+  not on native, bin
+[1, 2, 3].len()
+    3
+  not on bin
+[1, 2, 3].is_empty()
+    false
+  not on bin
+[1, 2, 3].take(2)
+    [1, 2]
+  not on native, bin
+[1, 2, 3].take(9)
+    [1, 2, 3]
+  not on native, bin
+[1, 2, 3].take(-1)
+    []
+  not on native, bin
+[1, 2, 3].skip(1)
+    [2, 3]
+  not on native, bin
+[1, 2, 3].skip(9)
+    []
+  not on native, bin
+[1, 2, 3].slice(1)
+    [2, 3]
+  not on c, native, bin
+[1, 2, 3].slice(0, 2)
+    [1, 2]
+  not on c, native, bin
+[1, 2, 3].slice(-2)
+    [2, 3]
+  not on c, native, bin
+[1, 2, 3].reverse()
+    [3, 2, 1]
+  not on native, bin
+[1, 2, 2, 1].unique()
+    [1, 2]
+  not on native, bin
+["a", "a"].unique()
+    ["a"]
+  not on native, bin
+[1, 2].concat([3])
+    [1, 2, 3]
+  not on native, bin
+[1, 2].appended(3)
+    [1, 2, 3]
+  not on bin
+[1, 2, 3].join("-")
+    1-2-3
+  not on native, bin
+["a", "b"].join(", ")
+    a, b
+  not on native, bin
+[1.5, 2.0].join(" ")
+    1.5 2
+  not on native, bin
+[1, 2].any((n) => n > 1)
+    true
+  not on native, bin
+[1, 2].all((n) => n > 1)
+    false
+  not on native, bin
+[[1], [2, 3]].flat()
+    [1, 2, 3]
+  not on c, native, bin
+[1, 2].flat_map((n) => [n, n])
+    [1, 1, 2, 2]
+  not on c, native, bin
+[1, 2, 3][0]
+    1
+  not on bin
+[1, 2, 3][-1]
+    [exit 1] error: there is no item -1 in a list of 3
+  not on bin
+[1, 2, 3][5]
+    [exit 1] error: there is no item 5 in a list of 3
+  not on bin
+["a"][3]
+    [exit 1] error: there is no item 3 in a list of 1
+  not on bin
+(0..3).len()
+    3
+  not on c, native, bin
+0..3
+    [0, 1, 2]
+  not on c, native, bin
+0..=3
+    [0, 1, 2, 3]
+  not on c, native, bin
+(0..3).map((n) => n * n)
+    [0, 1, 4]
+  not on c, native, bin
+let xs = [1, 2] ;; "xs {xs}"
+    xs [1, 2]
+  not on bin
+let xs = ["a", "b"] ;; "xs {xs}"
+    xs ["a", "b"]
+  not on bin
+[1, 2] == [1, 2]
+    true
+  not on bin
+[1, 2] == [1, 3]
+    false
+  not on bin
+let mut xs = [1] ; xs.push(2) ;; xs
+    [1, 2]
+  not on bin
+let mut xs = [1] ; let ys = xs ; xs.push(2) ;; ys
+    [1, 2]
+  not on c, native, bin
+let mut xs = [3, 1] ; let ys = xs.sorted() ;; xs
+    [3, 1]
+  not on native, bin
+let mut xs = [1, 2] ; xs[0] = 9 ;; xs
+    [9, 2]
+  not on bin
+let mut xs = [1, 2] ; xs[5] = 9 ;; xs.len()
+    [exit 1] error: there is no item 5 in a list of 2
+  not on bin
+
+## Maps
+{"a": 1, "b": 2}
+    {a: 1, b: 2}
+  not on native, bin
+{:}
+    {}
+  not on native, bin
+{"a": 1}["a"]
+    1
+  not on native, bin
+let m = {"a": 1} ;; m["z"]
+    [exit 1] error: the map has no key "z"
+  not on native, bin
+let m = {"a": 1} ;; m.get("a").unwrap_or(0)
+    1
+  not on native, bin
+let m = {"a": 1} ;; m.get("z").unwrap_or(0)
+    0
+  not on native, bin
+let m = {"a": 1} ;; m.has("a")
+    true
+  not on native, bin
+let m = {"b": 1, "a": 2} ;; m.keys()
+    ["b", "a"]
+  not on native, bin
+let m = {"b": 1, "a": 2} ;; m.values()
+    [1, 2]
+  not on native, bin
+let m = {"b": 1, "a": 2} ;; m.len()
+    2
+  not on native, bin
+let mut m = {"b": 1} ; m.set("a", 2) ;; m.keys()
+    ["b", "a"]
+  not on native, bin
+let mut m = {"b": 1} ; m["a"] = 2 ;; m
+    {b: 1, a: 2}
+  not on native, bin
+let mut m = {"b": 1, "a": 2} ; m.remove("b") ;; m
+    {a: 2}
+  not on native, bin
+let mut m = {"b": 1, "a": 2} ;; m.remove("z")
+    false
+  not on native, bin
+let m = {"2": 1, "1": 2} ;; m.keys()
+    ["1", "2"]
+  not on native, bin
+let m = {"10": 1, "9": 2, "x": 3} ;; m.keys()
+    ["9", "10", "x"]
+  not on native, bin
+let m = {"a": "x"} ;; "m {m}"
+    m {a: "x"}
+  not on native, bin
+{"a": 1} == {"a": 1}
+    true
+  not on native, bin
+let m = {"a": [1, 2]} ;; m["a"].len()
+    2
+  not on native, bin
+let m = {"__proto__": 1} ;; m.keys()
+    ["__proto__"]
+  not on native, bin
+let m = {"toString": 1} ;; m.has("constructor")
+    false
+  not on native, bin
+let m = {"a": 1} ;; m.get("constructor").is_some()
+    false
+  not on native, bin
+
+## Options and results
+some(3)
+    some(3)
+  not on bin
+let x: Option<Int> = none ;; x
+    none
+  not on native, bin
+let x = some(3) ;; x.is_some()
+    true
+  not on native, bin
+let x = some(3) ;; x.is_none()
+    false
+  not on native, bin
+let x = some(3) ;; x.unwrap()
+    3
+  not on native, bin
+let x: Option<Int> = none ;; x.unwrap()
+    [exit 1] error: unwrap failed: the value is none
+  not on native, bin
+let x: Option<Int> = none ;; x.unwrap_or(4)
+    4
+  not on native, bin
+let x = some("a") ;; "x is {x}"
+    x is some("a")
+  not on bin
+some(3) == some(3)
+    true
+  not on bin
+let x: Option<Int> = none ;; x == none
+    true
+  not on c, native, bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(1)
+    ok(1)
+  not on bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(0)
+    err("low")
+  not on bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(0).unwrap_or(9)
+    9
+  not on native, bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(0).is_err()
+    true
+  not on native, bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(0).unwrap()
+    [exit 1] error: unwrap failed: the value is err("low")
+  not on native, bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; "r {f(1)}"
+    r ok(1)
+  not on bin
+[1].first()
+    some(1)
+  not on bin
+[1].find((n) => n > 5)
+    none
+  not on native, bin
+some(0).unwrap_or(5)
+    0
+  not on bin
+some("").unwrap_or("x")
+    
+  not on bin
+some(false).unwrap_or(true)
+    false
+  not on bin
+some(some(1))
+    some(some(1))
+  not on bin
+
+## Records and enums
+model P { x: Int ; y: Float } ;; P(x: 1, y: 2.0)
+    {x: 1, y: 2}
+  not on bin
+model P { x: Int ; y: Float } ;; P(x: 1, y: 2.5).y
+    2.5
+  not on bin
+model P { x: Int ; name: Option<String> } ;; P(x: 1, name: none)
+    {x: 1, name: none}
+  not on native, bin
+model P { x: Int ; tags: List<String> } ;; P(x: 1, tags: ["a"])
+    {x: 1, tags: ["a"]}
+  not on bin
+model P { x: Int } ;; P(x: 1) == P(x: 1)
+    true
+  not on bin
+model P { x: Int } ;; P(x: 1) == P(x: 2)
+    false
+  not on bin
+model P { x: Int ; y: Int } ;; P(x: 1, y: 2).with(x: 5)
+    {x: 5, y: 2}
+  not on native, bin
+model P { x: Int = 7 ; y: Int } ;; P(y: 2)
+    {x: 7, y: 2}
+  not on bin
+model P { x: Int } ;; [P(x: 1), P(x: 2)]
+    [{x: 1}, {x: 2}]
+  not on bin
+model P { x: Int } ;; [P(x: 1), P(x: 2)].map((p) => p.x)
+    [1, 2]
+  not on native, bin
+model P { x: Int } ;; [P(x: 3), P(x: 2)].sorted((a, b) => a.x - b.x)
+    [{x: 2}, {x: 3}]
+  not on native, bin
+enum S { Open ; Done } ;; S.Open
+    Open
+  not on native, bin
+enum S { Open ; Done } ;; S.Open == S.Open
+    true
+  not on native, bin
+enum S { Open ; Done } ;; S.Open == S.Done
+    false
+  not on native, bin
+enum S { Open ; Done } ;; "s {S.Done}"
+    s Done
+  not on native, bin
+enum S { Open ; Done } ;; S.values()
+    ["Open", "Done"]
+  not on native, bin
+enum S { Open ; Done } ;; S.values().len()
+    2
+  not on native, bin
+enum S { Small ; Large(Int) } ;; S.Large(3)
+    Large(3)
+  not on native, bin
+enum S { Small ; Large(Int) } ;; S.Large(3) == S.Large(3)
+    true
+  not on native, bin
+enum S { Small ; Large(Int) } ;; [S.Small, S.Large(3)]
+    ["Small", Large(3)]
+  not on native, bin
+
+## Conditions and matches
+fn f(n: Int) -> Int { if n < 2 { n } else { f(n - 1) + f(n - 2) } } ;; f(20)
+    6765
+fn f(n: Int) -> String { match n { 1 => "one" ; 2 => "two" ; _ => "many" } } ;; f(2) + f(7)
+    twomany
+  not on native, bin
+fn f(s: String) -> Int { match s { "a" => 1 ; _ => 0 } } ;; f("a")
+    1
+  not on native, bin
+fn f(x: Option<Int>) -> Int { match x { some(n) => n ; none => -1 } } ;; f(some(2)) + f(none)
+    1
+  not on native, bin
+fn f(n: Int) -> Int { let mut t = 0 ; for i in 0..n { if i == 2 { continue } ; if i == 5 { break } ; t += i } ; t } ;; f(10)
+    8
+fn f(n: Int) -> Int { let mut t = n ; while t > 3 { t -= 2 } ; t } ;; f(10)
+    2
+fn f(a: Int, b: Int = 5) -> Int { a + b } ;; f(1)
+    6
+fn f(a: Int, b: Int = 5) -> Int { a + b } ;; f(b: 1, a: 2)
+    3
+fn f<T>(xs: List<T>, d: T) -> T { xs.first().unwrap_or(d) } ;; f([], 3)
+    3
+  not on bin
+fn f<T: Number>(n: T) -> T { n + n } ;; f(2.5)
+    5
+let mut x = 5 ; x += 2 ; x *= 3 ; x -= 1 ;; x
+    20
+let mut x = 5.0 ; x /= 2 ;; x
+    2.5
+let mut x = 7 ; x %= 4 ;; x
+    3
+let mut s = "a" ; s += "b" ;; s
+    ab
+  not on bin
+let f = (n) => n * 2 ;; f(21)
+    42
+  not on c, native, bin
+let k = 3 ; let f = (n) => n * k ;; f(2)
+    6
+  not on c, native, bin
+let x = if 1 < 2 { "a" } else { "b" } ;; x
+    a
+  not on bin
+
+## Rounding and decimals
+(2.5).to_fixed(0)
+    3
+  not on bin
+(1.25).to_fixed(1)
+    1.3
+  not on bin
+(1.005).to_fixed(2)
+    1.00
+  not on bin
+(0.5).to_fixed(0)
+    1
+  not on bin
+(-2.5).to_fixed(0)
+    -3
+  not on bin
+(-1.25).to_fixed(1)
+    -1.3
+  not on bin
+(3).to_fixed(2)
+    3.00
+  not on bin
+(1234.5).to_fixed(2)
+    1234.50
+  not on bin
+(0.000001).to_fixed(7)
+    0.0000010
+  not on bin
+round(0.49999999999999994)
+    0
+  not on bin
+
+## Values inside texts
+"él".pad_start(5, "ñ")
+    ñññél
+  not on native, bin
+"é".pad_end(4, "ab")
+    éaba
+  not on native, bin
+"abc".pad_start(2, "0")
+    abc
+  not on native, bin
+"año".index_of("o")
+    2
+  not on native, bin
+"año".char_at(1)
+    ñ
+  not on native, bin
+"año".char_at(9)
+    
+  not on native, bin
+"año nuevo".contains("ño")
+    true
+  not on bin
+"ÀÉÎõü ñÑ ß Ω я Ж ő Ł ž".to_upper()
+    ÀÉÎÕÜ ÑÑ SS Ω Я Ж Ő Ł Ž
+  not on bin
+"ÀÉÎõü ñÑ Ω я Ж ő Ł ž Σ".to_lower()
+    àéîõü ññ ω я ж ő ł ž σ
+  not on bin
+["é", "b"].join("·")
+    é·b
+  not on native, bin
+"a" + [1, 2].len()
+    a2
+  not on bin
+let xs = [some(1), none] ;; "xs {xs}"
+    xs [some(1), none]
+  not on native, bin
+let m = {"a b": 1, "c": 2} ;; "m {m}"
+    m {"a b": 1, c: 2}
+  not on native, bin
+let m = {"10": 1, "9": 2, "x": 3, "1": 4} ;; m.keys().join(",")
+    1,9,10,x
+  not on native, bin
+let m = {"10": 1, "9": 2, "x": 3, "1": 4} ;; "{m}"
+    {"1": 4, "9": 2, "10": 1, x: 3}
+  not on native, bin
+let mut m = {"x": 1} ; m.set("7", 2) ; m.set("3", 2) ; m.set("a", 1) ;; m.keys().join(",")
+    3,7,x,a
+  not on native, bin
+
+## Sorting
+model P { n: String ; k: Int } ;; [P(n: "a", k: 1), P(n: "b", k: 1), P(n: "c", k: 0), P(n: "d", k: 1), P(n: "e", k: 0), P(n: "f", k: 1), P(n: "g", k: 0)].sorted((a, b) => a.k - b.k).map((p) => p.n).join("")
+    cegabdf
+  not on native, bin
+[5, 3, 9, 1, 1, 7, 2].sorted().map((n) => n).join(",")
+    1,1,2,3,5,7,9
+  not on native, bin
+[5, 3, 9, 1, 1, 7, 2].sorted((a, b) => b - a).join(",")
+    9,7,5,3,2,1,1
+  not on native, bin
+[2.5, 1.5, 9.0].sorted().join(",")
+    1.5,2.5,9
+  not on native, bin
+["b", "a", "C", "é", "z"].sorted().join(",")
+    C,a,b,z,é
+  not on native, bin
+[1, 2, 3].take(-1).len()
+    0
+  not on native, bin
+[1, 2, 3].skip(-1).len()
+    3
+  not on native, bin
+[1, 2, 3].take(9).len()
+    3
+  not on native, bin
+
+## Division and remainders
+let a = 7 ;; a / 2
+    3.5
+let a = 7 ;; "{a / 2}"
+    3.5
+  not on bin
+let a = 7 ; let b = 2 ;; floor(a / b)
+    3
+let a = -7 ; let b = 2 ;; floor(a / b)
+    -4
+let a = -7 ; let b = 2 ;; a % b
+    -1
+let a = 1 ; let b = 0 ;; a / b
+    Infinity
+let a = 1 ; let b = 0 ;; a % b
+    [exit 1] error: the remainder of a division by 0 has no value
+let a = 1.5 ; let b = 0.0 ;; a % b
+    [exit 1] error: the remainder of a division by 0 has no value
+  not on bin
+let a = 9 ; let b = 3 ;; a / b
+    3
+let a = 9 ; let b = 3 ;; a / b == 3
+    true
+fn avg(xs: List<Int>) -> Float { xs.sum() / xs.len() } ;; avg([1, 2])
+    1.5
+  not on bin
+fn half(n: Int) -> Float { n / 2 } ;; half(3)
+    1.5
+let mut t = 9.0 ; t /= 2 ;; t
+    4.5
+let a = 10 ;; a / 4 * 2
+    5
+let a = 10 ;; round(a / 4)
+    3
+  not on bin
+
+## Equal values
+model P { x: Int ; t: List<String> } ;; P(x: 1, t: ["a"]) == P(x: 1, t: ["a"])
+    true
+  not on bin
+model P { x: Int ; t: List<String> } ;; P(x: 1, t: ["a"]) != P(x: 1, t: ["b"])
+    true
+  not on bin
+model P { x: Int } ;; [P(x: 1), P(x: 2)].contains(P(x: 2))
+    true
+  not on native, bin
+model P { x: Int } ;; [P(x: 1), P(x: 1)].unique().len()
+    1
+  not on native, bin
+model P { x: Int } ;; [P(x: 1), P(x: 3)].index_of(P(x: 3))
+    1
+  not on native, bin
+model P { x: Option<Int> } ;; P(x: some(1)) == P(x: none)
+    false
+  not on native, bin
+{"a": 1, "b": 2} == {"b": 2, "a": 1}
+    true
+  not on native, bin
+{"a": 1} == {"a": 2}
+    false
+  not on native, bin
+{"a": 1} == {"b": 1}
+    false
+  not on native, bin
+some([1]) == some([1])
+    true
+  not on bin
+["a"] == ["a"]
+    true
+  not on bin
+[1.5] == [1.5]
+    true
+  not on bin
+[[1], [2]] == [[1], [2]]
+    true
+  not on bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(1) == f(1)
+    true
+  not on bin
+fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(0) == f(1)
+    false
+  not on bin
+enum S { Small ; Large(Int) } ;; S.Large(3) == S.Large(4)
+    false
+  not on native, bin
+enum S { Small ; Large(Int) } ;; S.Large(3) == S.Small
+    false
+  not on native, bin
+enum S { Small ; Large(List<Int>) } ;; S.Large([1]) == S.Large([1])
+    true
+  not on native, bin
+enum S { Small ; Large(List<Int>) } ;; "s {S.Large([1])}"
+    s Large([1])
+  not on native, bin
+enum S { Small ; Large(Int) } ;; "{S.Small}"
+    Small
+  not on native, bin
+
+## Items by position
+let xs = [1, 2, 3] ; let i = 1 ;; xs[i]
+    2
+  not on bin
+let xs = [1, 2, 3] ; let i = 3 ;; xs[i]
+    [exit 1] error: there is no item 3 in a list of 3
+  not on bin
+let xs = [1, 2, 3] ; let i = 0 ;; xs[i - 1]
+    [exit 1] error: there is no item -1 in a list of 3
+  not on bin
+let xs = [[1, 2], [3]] ;; xs[0][1]
+    2
+  not on bin
+let xs = [[1, 2], [3]] ;; xs[1][1]
+    [exit 1] error: there is no item 1 in a list of 1
+  not on bin
+let m = {"a": {"b": 2}} ;; m["a"]["b"]
+    2
+  not on native, bin
+[1, 2, 3].map((n) => n * 2)[1]
+    4
+  not on native, bin
+let xs = [1, 2] ; let i = 5 ;; i < xs.len() && xs[i] > 0
+    false
+  not on bin
+model P { t: List<Int> } ;; P(t: [4, 5]).t[1]
+    5
+  not on bin
+
+## Texts joined to other values
+"a " + [1, 2]
+    a [1, 2]
+  not on bin
+"a " + some(1)
+    a some(1)
+  not on bin
+[1] + " b"
+    [1] b
+  not on bin
+model P { x: Int } ;; "p " + P(x: 1)
+    p {x: 1}
+  not on bin
+enum S { A ; B(Int) } ;; "e " + S.B(2)
+    e B(2)
+  not on native, bin
+enum S { A ; B(Int) } ;; "e " + S.A
+    e A
+  not on native, bin
+enum S { A ; B(Int) } ;; S.B(2).to_string()
+    B
+  not on native, bin
+enum S { A ; B(Int) } ;; S.A.to_string()
+    A
+  not on native, bin
+true.to_string()
+    true
+  not on bin
+(1.0).to_string()
+    1
+  not on bin
+fn show<T>(x: T) -> String { "<" + x + ">" } ;; show([1])
+    <[1]>
+  not on c, native, bin
+fn show<T>(x: T) -> String { "<{x}>" } ;; show([1])
+    <[1]>
+  not on c, native, bin
