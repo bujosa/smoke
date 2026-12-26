@@ -437,7 +437,7 @@ pub(crate) const BUILTIN_GLOBALS: &[&str] = &[
 ];
 
 /// Built-in names that are only ever followed by a dot, as in `db.all("Task")`.
-const BUILTIN_MODULES: &[&str] = &[
+pub(crate) const BUILTIN_MODULES: &[&str] = &[
     "db",
     "ui",
     "net",
@@ -1281,6 +1281,12 @@ impl<'a> Checker<'a> {
     }
 
     fn check_not_reserved(&mut self, name: &str, span: Span) {
+        if matches!(name, "none" | "None") {
+            let message = format!("'{name}' is the missing value and cannot be used as a name");
+            let hint = format!("Rename '{name}' (for example 'nothing').");
+            self.diagnostics
+                .push(Diagnostic::error("E0036", "syntax", message, span).with_hint(hint));
+        }
         if JS_RESERVED_WORDS.contains(&name) {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -4608,7 +4614,8 @@ impl<'a> Checker<'a> {
                     );
                 }
                 // Check enum variant access: Enum.Variant
-                if let ExprKind::Ident(root) = &object.kind {
+                let locals = self.async_info.local_receivers.clone();
+                if let Some(root) = object.module_name(&locals) {
                     if let Some(ed) = self.enums.get(root).cloned() {
                         if let Some(ev) = ed.variants.iter().find(|v| v.name == *field) {
                             if let Some(payload) = &ev.payload {
@@ -5180,23 +5187,22 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                if let ExprKind::Ident(root) = &object.kind {
+                let locals = self.async_info.local_receivers.clone();
+                if let Some(root) = object.module_name(&locals) {
                     // Capability calls: db.*, ui.*, net.*, fs.*, device.*, etc.
-                    if root == "db" && !scope.contains("db") {
+                    if root == "db" {
                         self.check_db_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
-                    if root == "env" && !scope.contains("env") {
+                    if root == "env" {
                         self.check_env_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
-                    if root == "json" && !scope.contains("json") {
+                    if root == "json" {
                         self.check_json_call(field, callee, args, call_span);
                         return;
                     }
                     if matches!(root.as_str(), "auth" | "ui" | "storage" | "device")
-                        && !scope.contains(root)
-                        && !state_names.contains(root)
                         && !self.check_builtin_member(root, field, callee, Some(call_span))
                     {
                         return;
@@ -5205,7 +5211,7 @@ impl<'a> Checker<'a> {
                         effects.entry("ui".to_string()).or_insert(call_span);
                         return;
                     }
-                    if root == "clipboard" && !scope.contains(root) && !state_names.contains(root) {
+                    if root == "clipboard" {
                         let (effect, count) = match field.as_str() {
                             "read_text" | "next_text" => ("clipboard.read", 0),
                             "write_text" => ("clipboard.write", 1),
@@ -5248,23 +5254,23 @@ impl<'a> Checker<'a> {
                             .or_insert(call_span);
                         return;
                     }
-                    if root == "net" && !scope.contains("net") {
+                    if root == "net" {
                         self.check_net_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
-                    if root == "ai" && !scope.contains("ai") {
+                    if root == "ai" {
                         self.check_ai_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
-                    if root == "queue" && !scope.contains("queue") {
+                    if root == "queue" {
                         self.check_queue_call(field, callee, args, call_span, effects);
                         return;
                     }
-                    if root == "email" && !scope.contains("email") {
+                    if root == "email" {
                         self.check_email_call(field, callee, args, call_span, ctx, effects);
                         return;
                     }
-                    if root == "crypto" && !scope.contains("crypto") {
+                    if root == "crypto" {
                         self.check_crypto_call(field, callee, args, call_span, effects);
                         return;
                     }
@@ -5687,7 +5693,7 @@ impl<'a> Checker<'a> {
                     field: cap,
                 } = &object.kind
                 {
-                    if let ExprKind::Ident(root) = &inner_obj.kind {
+                    if let Some(root) = inner_obj.module_name(&locals) {
                         if root == "device" {
                             let valid_methods: Option<&[&str]> = match cap.as_str() {
                                 "haptics" => Some(&["impact"]),
@@ -6012,9 +6018,7 @@ impl<'a> Checker<'a> {
         }
         match &callee.kind {
             ExprKind::Field { object, field } => {
-                let ExprKind::Ident(root) = &object.kind else {
-                    return None;
-                };
+                let root = object.module_name(&self.async_info.local_receivers)?;
                 if root == "parallel" && self.async_info.task_calls.contains(&callee.span) {
                     return Some((format!("parallel.{field}"), false));
                 }
@@ -7467,7 +7471,7 @@ fn foreign_name_hint(name: &str) -> Option<&'static str> {
             "Use text.parse_float(), which returns Option<Float>."
         }
         "Map" | "dict" | "HashMap" | "Object" | "map" => {
-            "Write a map literal: {\"key\": value}. The empty map is {:}."
+            "Write a map literal: {\"key\": value}. The empty map is {}."
         }
         "List" | "list" | "Array" | "array" | "Vec" | "vec" => {
             "Write a list literal: [a, b]. The empty list is []."

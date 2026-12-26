@@ -100,6 +100,12 @@ function __ae_httpResponseJson(route, result) {
   return {status: 200, json: JSON.stringify(__ae_restJson(val))};
 }
 
+// An enum alone in a body may come as it is or under the name of the parameter.
+function __ae_enumBody(body, name) {
+  const own = (key) => Object.prototype.hasOwnProperty.call(body, key);
+  return body && typeof body === "object" && !Array.isArray(body) && !own("_tag") && own(name) ? body[name] : body;
+}
+
 function __ae_rpcArguments(meta, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error('body must be a JSON object like { "args": [...] }');

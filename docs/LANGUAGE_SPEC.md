@@ -117,9 +117,61 @@ test "usa el valor de respaldo para una lista vacía" {
 
 Cada llamada infiere sus propios argumentos de tipo. En `primero([1], true)` el primer argumento fija `T` a `Int` y el segundo produce `E0111`. Las funciones de nivel superior pueden declarar varios parámetros de tipo. Cada uno debe aparecer en algún parámetro de entrada. Los métodos y las declaraciones `extern` requieren tipos concretos. `outline --json` expone la lista `type_params` de las funciones genéricas.
 
-`smoke build --target native` invoca a `rustc` y el enlazador local para generar `dist/native/main` (`main.exe` en Windows). Solo acepta un subconjunto experimental de consola con funciones puras, variables locales inmutables, `print`, literales e interpolación de `String`, `Int` y `Bool`. Los programas fuera del subconjunto generan un error.
+Para obtener un ejecutable hay tres destinos compilados. La sección [El mismo resultado en cada destino](#el-mismo-resultado-en-cada-destino) dice qué acepta cada uno.
 
 `smoke build --target console` genera `dist/console/main.mjs`. Un programa sin vistas ni servicios que tiene entrada de consola elige ese destino automáticamente. Para una app sin entrada de consola, `run` inicia el servidor. Para una pantalla local en macOS, usa `--target desktop` y luego `bash dist/desktop/build.sh`.
+
+### Números, textos y listas
+
+Estas reglas valen en todos los destinos.
+
+- **División.** `/` siempre da un `Float`: `7 / 2` es `3.5` y `6 / 2` es `3`. Para un entero usa `floor(a / b)`. Dividir por cero da `Infinity`, `-Infinity` o `NaN`. El resto `a % 0` no tiene valor y detiene el programa. `%=` existe, como `+=`.
+- **Enteros.** Un `Int` es exacto hasta `9007199254740991`. Un literal mayor es un error (`E0005`). Escribe `1e21` si quieres un `Float`. En los destinos C y Rust un `Int` tiene 64 bits, y un resultado que no cabe detiene el programa.
+- **Redondeo.** `round(2.5)` es `3` y `round(-2.5)` es `-2`. `to_fixed` redondea los empates hacia fuera del cero. El cero negativo se muestra como `0`.
+- **Posiciones.** `xs[9]`, `m["x"]` y `"abc"[7]` detienen el programa cuando no existe ese elemento, y el mensaje dice cuál falta. Para preguntar antes usa `.get(k)`, `.first()`, `.has(k)` o `.len()`. `take`, `skip` y `repeat` tratan un número negativo como 0. `slice` cuenta desde el final con un número negativo.
+- **Textos.** `len()`, `slice` y las posiciones cuentan unidades UTF-16, por eso un emoji ocupa dos. `chars()` da caracteres completos. `<` y `sorted()` usan ese mismo orden. Los caracteres de un texto no cambian: `s[0] = "z"` es un error y `s.replace(...)` crea otro texto.
+- **Escapes.** Un texto admite `\n`, `\t`, `\r`, `\"`, `\\`, `\{` y un carácter por su número: `\u{1F600}`, `\u00e9` o `\x1b`. Otra letra detrás de `\` es el error `E0004`. Una expresión regular se escribe mejor sin escapes, como `r"\d+"`.
+- **Unir textos.** `"total: " + valor` muestra el valor como lo hace `print`, sea cual sea su tipo.
+- **Mapas.** `{}` es el mapa vacío. Las claves que son números enteros van primero, de menor a mayor, y las demás en el orden en que se añadieron.
+- **Nombres.** Un nombre tuyo gana a un módulo del lenguaje que se llame igual. Puedes tener una variable `log`, `time`, `queue` o `db`. En un bloque interior, `let x = x + 1` crea otra variable a partir de la de fuera. `none` está reservado.
+
+Dos nombres pueden apuntar a la misma lista, mapa o modelo. Un cambio hecho con un nombre se ve también con el otro:
+
+```smoke
+fn main() {
+  let mut colores = ["rojo", "azul"]
+  let mut otros = colores
+  otros.push("verde")
+  otros[0] = "negro"
+  print(colores)
+  let copia = colores.map((c) => c)
+  otros.push("blanco")
+  print(copia.len())
+}
+```
+
+El programa muestra `["negro", "azul", "verde"]` y `3`, porque `map` crea otra lista.
+
+### El mismo resultado en cada destino
+
+| Destino | Necesita | Acepta |
+| --- | --- | --- |
+| `console` y `server` | Node.js o Bun | Todo el lenguaje |
+| `c` | un compilador de C | Programas de consola, servicios, SQLite y PostgreSQL |
+| `native` | `rustc` | Programas de consola con números, textos, listas, modelos, `Option` y `Result` |
+| `bin` | nada | Funciones con `Int`, `Float` y `Bool`, y `print` |
+
+`console` y `server` son la referencia. **Un programa muestra lo mismo en los demás destinos, o el build se detiene.** El error dice la línea y el motivo:
+
+```text
+Build failed: app.smoke:5:3: 'a' and 'b' share a value, and this changes both. This target copies lists, maps and records
+  a.push(2)
+```
+
+- `smoke run app.smoke --target c` prueba un destino sin guardar el ejecutable. `smoke build --target c` lo deja en `dist/c/main`.
+- Los destinos compilados copian las listas, los mapas y los modelos. Por eso rechazan una función donde un cambio se vería con otro nombre, y un bucle que cambia la lista que recorre. Devuelve la lista nueva o trabaja sobre una copia.
+- Un servicio en C11 comprueba las peticiones como el servidor de Node.js y responde los mismos mensajes. Hay dos diferencias. C11 no admite el carácter `U+0000` en un texto, y la mitad de un emoji cortado con `slice` se convierte en `U+FFFD`.
+- `node --test tests/same_everywhere.mjs tests/same_services.mjs` compara los destinos con programas fijos y con programas al azar. `SAME_COUNT` y `SAME_SEED` cambian cuántos y cuáles.
 
 ### Modelos parametrizados y límites numéricos
 
@@ -777,7 +829,7 @@ Un segmento literal tiene prioridad sobre un parámetro en la primera posición 
 
 - En una ruta de lectura, los parámetros de consulta son obligatorios salvo que los declares como `Option<T>`. Para los segmentos y la consulta, `Int` exige un entero decimal representable de forma segura en JavaScript y `Bool` acepta `true`, `false`, `1` o `0`. Las entradas inválidas devuelven HTTP 400. Si la ruta existe para otro método, se devuelve 405 con `Allow`.
 - En REST, el resultado exterior `Some(valor)` u `Ok(valor)` envía el valor directamente. `None` devuelve 404. RPC conserva las variantes en `result`. Envía `Content-Type: application/json` y un objeto `{"args":[...]}` con los argumentos en orden.
-- En una ruta manual `@post`, `@put` o `@patch`, si el único parámetro fuera de la ruta es `body: String` se recibe el cuerpo crudo. Si hay más campos, `body` se lee del objeto JSON. Un `api Modelo { crud }` siempre espera campos JSON, incluso con un único campo llamado `body`.
+- En una ruta manual `@post`, `@put` o `@patch`, si el único parámetro fuera de la ruta es `body: String` se recibe el cuerpo crudo. Si es un modelo, una lista o un mapa, el cuerpo JSON es ese valor, sin otro objeto alrededor. Un `enum` solo puede venir de las dos formas. Si hay más campos, `body` se lee del objeto JSON. Un `api Modelo { crud }` siempre espera campos JSON, incluso con un único campo llamado `body`.
 - El constructor comprueba los campos obligatorios tanto por nombre como por posición. Las restricciones `where` se aplican a las copias tipadas con `.with(...)` y a las escrituras. Una restricción incumplida se comunica con HTTP 400 y un valor `@unique` duplicado con 409. Una modificación fallida conserva la fila anterior.
 
 En `--target edge` los encabezados y la identidad pertenecen a cada petición. Desde `1.5.0-dev.3` las sesiones de desarrollo usan identificadores opacos que duran como máximo 24 horas y se guardan en memoria en una sola instancia. Los tokens anteriores dejan de funcionar. Es necesario volver a iniciar sesión tras actualizar, al reiniciar o al cambiar de instancia. Los datos, la caché y los límites de frecuencia de Edge también son locales a la instancia. `auth.hmac_sha256` funciona igual que en el servidor. `auth.hash_password` y `auth.verify_password` necesitan un servidor, y el build lo indica.
@@ -813,7 +865,7 @@ Consulta las operaciones con `smoke openapi demo.smoke`. Las rutas de ejemplo so
 
 ### Operaciones frecuentes
 - **Raw strings:** `r"..."` y `r#"{"a": 1}"#` sin interpolación ni escapes.
-- **Map literals:** `{ "k": v }` y mapa vacío `{:}` con `m["k"]`, `.get(k)->Option`, `.has(k)`, `.keys()`, `.values()`.
+- **Map literals:** `{ "k": v }` y mapa vacío `{}` con `m["k"]`, `.get(k)->Option`, `.has(k)`, `.keys()`, `.values()`.
 - **Bucles & stdlib `snake_case`:** `while cond {}`, `break`, `continue` (`E0406` fuera de bucles), `.is_empty()`, `.first()`, `.last()`, `.to_lower()`, `.to_upper()`, `.starts_with()`, `.ends_with()`, `.unwrap_or(def)`.
 - **Seguridad & FS:** `auth.hash_password` / `auth.verify_password` (`crypto.scryptSync` + `timingSafeEqual`, `uses [secrets]`) y `fs.read_text` / `fs.write_text` / `fs.exists` / `fs.delete` sandboxed en `.aether-data/files/` (en memoria durante `smoke test`).
 

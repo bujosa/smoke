@@ -1,7 +1,9 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 mod support;
 
 use std::fs;
-use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
 use aether::codegen::{build_program, mobile, test_runner, web, BuildTarget};
@@ -24,11 +26,6 @@ fn pick_runtime() -> &'static str {
     } else {
         "node"
     }
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().unwrap().port()
 }
 
 #[test]
@@ -151,7 +148,7 @@ fn v130_live_queues_mailbox_and_sdk_ts_python_e2e() {
     }
 
     // 2. Boot live server and hit /_aether/queues, /_aether/mailbox, and notify worker!
-    let port = free_port();
+    let port = ports::free_port();
     let rt = pick_runtime();
     let mut child = Command::new(rt)
         .arg(out_dir.join("server/server.mjs"))

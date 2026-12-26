@@ -79,7 +79,12 @@ fn unsupported_programs_do_not_fall_back_or_replace_a_previous_binary() {
     ] {
         let error = app.build(src);
         assert!(!error.status.success());
-        assert!(String::from_utf8_lossy(&error.stdout).contains("--target console"));
+        let text = String::from_utf8_lossy(&error.stdout);
+        assert!(
+            text.contains(":1:") || text.contains(":3:"),
+            "it says where: {text}"
+        );
+        assert!(text.contains("The console and server targets"), "{text}");
         assert_eq!(fs::read(app.executable()).unwrap(), before);
     }
 }

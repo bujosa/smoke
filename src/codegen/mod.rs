@@ -30,6 +30,7 @@ pub(crate) fn api_page_js(program: &crate::ast::Program) -> String {
     format!("const __aeApiPage = `{text}`;\n")
 }
 
+mod aliases;
 mod appkit;
 pub mod c_backend;
 pub(crate) mod c_generics;
@@ -45,11 +46,13 @@ pub mod minify;
 pub mod mobile;
 pub mod native;
 pub mod optimize;
+pub mod refused;
 pub mod sourcemap;
 pub mod test_runner;
 mod themes;
 pub mod wasm;
 pub mod web;
+mod whole;
 pub mod zig_backend;
 
 const LANDSCAPE_ENGINE: &str = concat!(

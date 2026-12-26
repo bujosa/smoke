@@ -18,6 +18,8 @@ pub struct Program {
     pub indirect_callbacks: std::sync::Arc<std::collections::HashMap<Span, String>>,
     /// Calls to local bindings take precedence over same-named module functions.
     pub binding_calls: std::sync::Arc<std::collections::HashSet<Span>>,
+    /// Local bindings before a dot that are called like a service or a built-in module.
+    pub local_receivers: std::sync::Arc<LocalReceivers>,
     /// Concurrent operations resolved at each call site. User methods with
     /// the same names still follow the normal code generation path.
     pub task_ops: std::sync::Arc<std::collections::HashMap<Span, TaskOp>>,
@@ -598,6 +600,19 @@ pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
 }
+
+impl Expr {
+    /// The name before the dot in `math.sqrt(2)`, unless it is one of the local bindings.
+    pub fn module_name(&self, locals: &LocalReceivers) -> Option<&String> {
+        match &self.kind {
+            ExprKind::Ident(name) if !locals.contains(&(self.span, name.clone())) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// With the name, because all of a generated function has the place of its one word.
+pub type LocalReceivers = std::collections::HashSet<(Span, String)>;
 
 #[derive(Debug, Clone)]
 pub enum TemplatePart {

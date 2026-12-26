@@ -11,6 +11,29 @@ All notable changes to **Smoke (`.smoke`)** are documented in this file. The lan
 - `on_click: save()` says once that the event needs a function, and `smoke fix` writes `save` or `() => save(1)`.
 - A type that does not fit says how to convert it: `.to_string()`, `.parse_int()`, `.unwrap_or(…)`, `some(…)` or `ok(…)`.
 - **`<`, `<=`, `>` and `>=` check their types.** They compare two numbers or two texts. `1 < n < 5` was accepted and was always true.
+- Calling a value that is not a function says what it is, and whether a variable hides the function. Writing into a text (`s[0] = "z"`) is an error, and `none` cannot be the name of a variable.
+- **An unknown escape in a text is an error** (`E0004`). `"\d+"` lost its backslash without a word. Write `"\\d+"` or `r"\d+"`. Texts now have `\u{1F600}`, `\u00e9` and `\x1b`.
+
+### The same result on every target
+- **A program prints the same on Node.js, in C11, in Rust and as machine code, or the build stops and says why.** The message has the line and the reason. The rules are in the [language reference](docs/LANGUAGE_SPEC.md#números-textos-y-listas). CI compares the targets with more than 400 fixed programs, with random ones, and with random services that get right and wrong requests.
+- These gave another result in a compiled target before, without an error: `7 / 2` with fixed numbers, division and remainders of negative numbers, decimals (`print(0.1 + 0.2)`), `round`, `to_fixed`, whole-number keys in maps, `sorted` with equal items, `len()` and order of texts with accents or emoji, `trim`, a list with two names, and variables inside an `if` with a fixed condition.
+- **A missing item or key stops the program** with its position or key. In JavaScript `xs[9]` was `undefined` and the program went on. `a % 0` stops too. `take`, `skip` and `repeat` treat a number below zero as 0.
+- An Int above `9007199254740991` in the code is an error (`E0005`). JavaScript rounded it. `1e21` is a Float. In C and Rust, a result that does not fit in 64 bits stops the program.
+- **C11 and Rust change items and fields in place**: `p.x = 5`, `p.items[1] *= 9`, `grid[0][1] = 7`, `counts["b"] += 1`. They copy lists, so they refuse a function where the change shows under a second name.
+- C11 has `split`, `slice`, `repeat`, `chars`, `parse_int`, `parse_float`, `flat`, `flat_map`, `for_each`, `assert`, ranges as lists, functions with several lines in a list method, and named functions such as `items.map(double)`.
+- Maps in C11 have an index. Reading and writing 20,000 keys took seconds and now takes milliseconds.
+- `smoke run app.smoke --target c` runs a program with another target. `%=` works.
+
+### Names
+- **Your names win over the built-in modules.** A variable called `log`, `time`, `queue` or `db` took the place of the module in some lines and not in others, so `queue.push(1)` failed.
+- `let total = total(4)` and an inner `let x = x + 1` work. They stopped the program with a JavaScript error.
+
+### Services in C11
+- **Wrong values get the same answer as on Node.js**: a missing field, a number in a text field, broken JSON, an unknown value of an enum, `405` with the allowed methods, and `401` without a session. The C11 server accepted several of them and used 0 or an empty text.
+- One parameter that is a model, a list or a map is the whole JSON body, as on Node.js. Default values of fields apply. A fixed route wins over one with a parameter. `+` in a path stays a plus sign.
+- An RPC call needs `Content-Type: application/json`, so another website cannot send it with a form.
+- Large JSON bodies are read once. A request of 429 KB took 596 ms and takes 2.2 ms.
+- Binaries no longer use the instructions of the computer that built them. One built on a new computer could stop on an older one.
 
 ## [1.10.2] - 2026-12-25
 

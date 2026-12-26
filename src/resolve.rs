@@ -248,7 +248,7 @@ fn item_name(item: &Item) -> Option<&str> {
     }
 }
 
-fn item_span(item: &Item) -> Span {
+pub(crate) fn item_span(item: &Item) -> Span {
     match item {
         Item::Import(i) => i.span,
         Item::Model(m) => m.span,

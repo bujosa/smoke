@@ -122,6 +122,20 @@ impl Ty {
         }
     }
 
+    /// A text needs more than the plain conversion of JavaScript to show this value.
+    fn has_parts(&self) -> bool {
+        matches!(
+            self,
+            Ty::List(_)
+                | Ty::Map(_)
+                | Ty::Option(_)
+                | Ty::Result(..)
+                | Ty::Model(..)
+                | Ty::Enum(..)
+                | Ty::Param(..)
+        )
+    }
+
     fn is_numeric(&self) -> bool {
         matches!(self, Ty::Int | Ty::Float | Ty::Param(_, true))
     }
@@ -240,6 +254,7 @@ pub(crate) fn check_and_annotate(program: &mut Program) -> Vec<Diagnostic> {
     program.task_ops = checked.task_ops.into();
     program.indirect_callbacks = checked.indirect_callbacks.into();
     program.binding_calls = checked.binding_calls.into();
+    program.local_receivers = checked.local_receivers.into();
     program.callback_aliases = checked.callback_aliases.into();
     program.impl_calls = checked.impl_calls.into();
     program.trait_method_calls = checked.trait_method_calls.into();
@@ -273,6 +288,7 @@ fn infer(program: &Program) -> TypeChecker {
         lambda_returns: None,
         indirect_callbacks: HashMap::new(),
         binding_calls: Default::default(),
+        local_receivers: Default::default(),
         callback_aliases: HashMap::new(),
         texts: HashMap::new(),
         models: HashMap::new(),
@@ -314,6 +330,7 @@ struct TypeChecker {
     shown_parts: std::collections::HashSet<Span>,
     indirect_callbacks: HashMap<Span, String>,
     binding_calls: std::collections::HashSet<Span>,
+    local_receivers: LocalReceivers,
     callback_aliases: HashMap<Span, String>,
     models: HashMap<String, ModelDecl>,
     enums: HashMap<String, EnumDecl>,
@@ -410,6 +427,36 @@ const NUM_METHODS: &[&str] = &["to_fixed", "toFixed", "toString", "to_string"];
 const BOOL_METHODS: &[&str] = &["toString", "to_string"];
 const RESULT_METHODS: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or"];
 const OPTION_METHODS: &[&str] = &["is_some", "is_none", "unwrap", "unwrap_or", "ok_or"];
+
+/// Methods that a program can call with nothing between the parentheses.
+const METHODS_WITHOUT_ARGS: &[&str] = &[
+    "len",
+    "is_empty",
+    "trim",
+    "to_lower",
+    "to_upper",
+    "toLowerCase",
+    "toUpperCase",
+    "to_string",
+    "toString",
+    "chars",
+    "parse_int",
+    "parse_float",
+    "first",
+    "last",
+    "reverse",
+    "sorted",
+    "sum",
+    "unique",
+    "flat",
+    "keys",
+    "values",
+    "is_some",
+    "is_none",
+    "is_ok",
+    "is_err",
+    "unwrap",
+];
 
 impl TypeChecker {
     fn run(&mut self, program: &Program) {
@@ -1889,6 +1936,23 @@ impl TypeChecker {
                             }
                         }
                     }
+                    let object_ty = match &target.kind {
+                        ExprKind::Index { object, .. } => self.infer_expr(object, &local),
+                        _ => Ty::Unknown,
+                    };
+                    if object_ty == Ty::Str {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0112",
+                                "mutability",
+                                "The characters of a text cannot change",
+                                target.span,
+                            )
+                            .with_hint(
+                                "Build a new text, for example with .replace(\"a\", \"b\").",
+                            ),
+                        );
+                    }
                     self.expect_type(&target_ty, &val_ty, value.span, "assignment");
                     if is_last {
                         last_ty = Ty::Void;
@@ -2008,6 +2072,78 @@ impl TypeChecker {
         last_ty
     }
 
+    /// `total(5)` where `total` is a variable that holds a number.
+    fn call_of_a_value(
+        &self,
+        name: &str,
+        args: &[CallArg],
+        span: Span,
+        env: &HashMap<String, Binding>,
+    ) -> Option<Diagnostic> {
+        let binding = env.get(name)?;
+        if self.consts.contains_key(name) && self.functions.contains_key(name) {
+            // Two declarations with one name are already an error.
+            return None;
+        }
+        let is_function = binding.closure.is_some() || binding.function.is_some();
+        if is_function
+            || matches!(
+                binding.ty,
+                Ty::Unknown
+                    | Ty::Void
+                    | Ty::Param(..)
+                    | Ty::Action(_)
+                    | Ty::Channel(_)
+                    | Ty::Routine(_)
+            )
+        {
+            return None;
+        }
+        let hides = self.functions.contains_key(name)
+            || self.models.contains_key(name)
+            || self.current_view_methods.contains_key(name)
+            || matches!(
+                name,
+                "print" | "min" | "max" | "abs" | "floor" | "ceil" | "round"
+            );
+        let hint = match &binding.ty {
+            _ if hides => {
+                format!("The variable '{name}' hides the function '{name}'. Give the variable another name.")
+            }
+            Ty::List(_) | Ty::Map(_) if args.len() == 1 => {
+                format!("Write {name}[...] to read an item.")
+            }
+            _ => format!("Write '{name}' without the parentheses."),
+        };
+        let message = format!(
+            "'{name}' is a value of type '{}' here, not a function",
+            binding.ty.display()
+        );
+        Some(Diagnostic::error("E0111", "type", message, span).with_hint(hint))
+    }
+
+    /// A variable called `queue` is that variable, not the built-in module.
+    fn module_before_dot<'e>(
+        &mut self,
+        object: &'e Expr,
+        env: &HashMap<String, Binding>,
+    ) -> Option<&'e String> {
+        let ExprKind::Ident(name) = &object.kind else {
+            return None;
+        };
+        if !env.contains_key(name) {
+            return Some(name);
+        }
+        let hides = crate::checker::BUILTIN_MODULES.contains(&name.as_str())
+            || self.services.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.models.contains_key(name);
+        if hides {
+            self.local_receivers.insert((object.span, name.clone()));
+        }
+        None
+    }
+
     fn infer_expr(&mut self, expr: &Expr, env: &HashMap<String, Binding>) -> Ty {
         let ty = self.infer_expr_kind(expr, env);
         if matches!(ty, Ty::Result(_, _)) {
@@ -2030,16 +2166,7 @@ impl TypeChecker {
                     if let TemplatePart::Expr(e) = p {
                         let diag_start = self.diagnostics.len();
                         let part = self.infer_expr(e, env);
-                        if matches!(
-                            part,
-                            Ty::List(_)
-                                | Ty::Map(_)
-                                | Ty::Option(_)
-                                | Ty::Result(..)
-                                | Ty::Model(..)
-                                | Ty::Enum(_, _)
-                                | Ty::Param(..)
-                        ) {
+                        if part.has_parts() {
                             self.shown_parts.insert(e.span);
                         }
                         if e.span == expr.span {
@@ -2127,7 +2254,13 @@ impl TypeChecker {
                         self.expect_type(&Ty::Int, &lt, left.span, "start of range");
                         self.expect_type(&Ty::Int, &rt, right.span, "end of range");
                     }
-                    BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => {}
+                    BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => {
+                        for (side, ty) in [(left, &lt), (right, &rt)] {
+                            if ty.has_parts() {
+                                self.shown_parts.insert(side.span);
+                            }
+                        }
+                    }
                     BinaryOp::Add
                     | BinaryOp::Sub
                     | BinaryOp::Mul
@@ -2204,7 +2337,7 @@ impl TypeChecker {
             }
             ExprKind::Field { object, field } => {
                 // Enum unit variant: Enum.Variant
-                if let ExprKind::Ident(root) = &object.kind {
+                if let Some(root) = self.module_before_dot(object, env) {
                     if let Some(ed) = self.enums.get(root) {
                         if ed.variants.iter().any(|v| v.name == *field) {
                             return Ty::Enum(
@@ -2258,32 +2391,31 @@ impl TypeChecker {
                         ));
                         Ty::Unknown
                     }
-                    Ty::Str | Ty::List(_) => {
-                        if matches!(field.as_str(), "length" | "size" | "count") {
-                            let fspan = field_tail_span(expr.span, field);
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E0114",
-                                    "type",
-                                    format!(
-                                        "Type '{}' has no property '.{}' — use method '.len()'",
-                                        obj_ty.display(),
-                                        field
-                                    ),
-                                    fspan,
-                                )
-                                .with_hint("Use '.len()' to get the length of a String or List.")
-                                .with_fix(
-                                    "Replace with 'len()'",
-                                    fspan,
-                                    "len()",
+                    Ty::Str | Ty::List(_)
+                        if matches!(field.as_str(), "length" | "size" | "count") =>
+                    {
+                        let fspan = field_tail_span(expr.span, field);
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0114",
+                                "type",
+                                format!(
+                                    "Type '{}' has no property '.{}' — use method '.len()'",
+                                    obj_ty.display(),
+                                    field
                                 ),
-                            );
-                            return Ty::Int;
-                        }
-                        Ty::Unknown
+                                fspan,
+                            )
+                            .with_hint("Use '.len()' to get the length of a String or List.")
+                            .with_fix(
+                                "Replace with 'len()'",
+                                fspan,
+                                "len()",
+                            ),
+                        );
+                        Ty::Int
                     }
-                    _ => Ty::Unknown,
+                    _ => self.field_of_value(&obj_ty, object, field, expr.span),
                 }
             }
             ExprKind::Index { object, index } => {
@@ -2307,6 +2439,34 @@ impl TypeChecker {
                             self.expect_type(&Ty::Int, &idx_ty, index.span, "index expression");
                         }
                         Ty::Str
+                    }
+                    Ty::Int
+                    | Ty::Float
+                    | Ty::Bool
+                    | Ty::Model(..)
+                    | Ty::Enum(..)
+                    | Ty::Option(_)
+                    | Ty::Result(..) => {
+                        let hint = match (&obj_ty, self.texts.get(&index.span)) {
+                            (Ty::Model(..), Some(name)) => format!("Write the field after a dot: .{name}."),
+                            (Ty::Model(..), None) => "The fields of a model are read with a dot: value.name.".into(),
+                            (Ty::Option(_), _) => "The value may be missing. Look inside with 'if let some(value) = ... { }'.".into(),
+                            (Ty::Result(..), _) => "This can fail. Pass the error on with '?', or use 'match'.".into(),
+                            _ => "Only a List, a Map and a String have items.".into(),
+                        };
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0114",
+                                "type",
+                                format!(
+                                    "Type '{}' has no items to read with [ ]",
+                                    obj_ty.display()
+                                ),
+                                expr.span,
+                            )
+                            .with_hint(hint),
+                        );
+                        Ty::Unknown
                     }
                     _ => Ty::Unknown,
                 }
@@ -2457,6 +2617,13 @@ impl TypeChecker {
         match &callee.kind {
             ExprKind::Ident(name) => {
                 // Builtins
+                if let Some(diag) = self.call_of_a_value(name, args, callee.span, env) {
+                    self.diagnostics.push(diag);
+                    for a in args {
+                        self.infer_expr(&a.value, env);
+                    }
+                    return Ty::Unknown;
+                }
                 match name.as_str() {
                     "$spawn" => {
                         self.task_ops.insert(callee.span, TaskOp::Spawn);
@@ -2637,11 +2804,8 @@ impl TypeChecker {
                 Ty::Unknown
             }
             ExprKind::Field { object, field } => {
-                if let ExprKind::Ident(root) = &object.kind {
-                    if root == "parallel"
-                        && !env.contains_key(root)
-                        && crate::tasks::METHODS.contains(&field.as_str())
-                    {
+                if let Some(root) = self.module_before_dot(object, env) {
+                    if root == "parallel" && crate::tasks::METHODS.contains(&field.as_str()) {
                         if field == "select" {
                             self.task_ops.insert(callee.span, TaskOp::Select);
                             return self.infer_select(args, env);
@@ -2649,9 +2813,8 @@ impl TypeChecker {
                         self.task_calls.insert(callee.span);
                         return self.infer_parallel(field, args, env);
                     }
-                    // Pure numeric namespaces. A local binding of the same name wins.
+                    // Pure numeric namespaces.
                     if let Some(function) = crate::numeric::namespace(root)
-                        .filter(|_| !env.contains_key(root))
                         .and_then(|fns| fns.iter().find(|f| f.name == field))
                     {
                         for (index, arg) in args.iter().enumerate() {
@@ -2723,7 +2886,7 @@ impl TypeChecker {
                             }
                         }
                     }
-                    if root == "clipboard" && !env.contains_key(root) {
+                    if root == "clipboard" {
                         for arg in args {
                             let actual = self.infer_expr(&arg.value, env);
                             if field == "write_text" {
@@ -2937,7 +3100,7 @@ impl TypeChecker {
                         return Ty::Unknown;
                     }
                     // Static `impl` method on a Model: Model.method(...)
-                    if self.models.contains_key(root) && !env.contains_key(root) {
+                    if self.models.contains_key(root) {
                         if let Some((mangled, has_self, sig)) = self
                             .impl_methods
                             .get(&(root.clone(), field.clone()))
@@ -3099,7 +3262,7 @@ impl TypeChecker {
                     field: cap,
                 } = &object.kind
                 {
-                    if let ExprKind::Ident(root) = &inner_obj.kind {
+                    if let Some(root) = self.module_before_dot(inner_obj, env) {
                         if root == "device" {
                             for a in args {
                                 let aty = self.infer_expr(&a.value, env);
@@ -4890,6 +5053,92 @@ impl TypeChecker {
         Ty::Unknown
     }
 
+    /// `.name` on a value that has no fields: a method without its `()`, a key of a Map, or
+    /// a value that may be missing.
+    fn field_of_value(&mut self, ty: &Ty, object: &Expr, field: &str, span: Span) -> Ty {
+        let methods = match ty {
+            Ty::Str => STR_METHODS,
+            Ty::List(_) => LIST_METHODS,
+            Ty::Map(_) => MAP_METHODS,
+            Ty::Int | Ty::Float => NUM_METHODS,
+            Ty::Bool => BOOL_METHODS,
+            Ty::Option(_) => OPTION_METHODS,
+            Ty::Result(..) => RESULT_METHODS,
+            Ty::Enum(..) => &["to_string"],
+            _ => return Ty::Unknown,
+        };
+        let at = field_tail_span(span, field);
+        let error = |message: String| Diagnostic::error("E0114", "type", message, at);
+        let shown = ty.display();
+        let own = matches!(ty, Ty::Enum(name, _) if self
+            .impl_methods
+            .contains_key(&(name.clone(), field.to_string())));
+        let method = methods
+            .iter()
+            .find(|m| **m == field || **m == usual_method(field))
+            .copied()
+            .or(own.then_some(field));
+        if let Some(method) = method {
+            let mut diag = error(format!("'{method}' is a method of '{shown}': call it"));
+            if METHODS_WITHOUT_ARGS.contains(&method) || own {
+                diag = diag.with_hint(format!("Write .{method}().")).with_fix(
+                    "Add ()",
+                    at,
+                    format!("{method}()"),
+                );
+            } else {
+                diag = diag.with_hint(format!("Write .{method}(...) with its value inside."));
+            }
+            self.diagnostics.push(diag);
+            return if method == "len" {
+                Ty::Int
+            } else {
+                Ty::Unknown
+            };
+        }
+        if let Ty::Map(value) = ty {
+            let key = Span::new(object.span.end.min(at.start), span.end);
+            self.diagnostics.push(
+                error("The keys of a Map are read with [ ]".into())
+                    .with_hint(format!(
+                        "Write [\"{field}\"], or .get(\"{field}\") when the key may be missing."
+                    ))
+                    .with_fix("Read the key", key, format!("[\"{field}\"]")),
+            );
+            return value.as_ref().clone();
+        }
+        let inside = match ty {
+            Ty::Option(inner) | Ty::Result(inner, _) => match inner.as_ref() {
+                Ty::Model(name, _) => self
+                    .models
+                    .get(name)
+                    .is_some_and(|m| m.fields.iter().any(|f| f.name == field)),
+                _ => false,
+            },
+            _ => false,
+        };
+        let hint = match ty {
+            Ty::Option(_) if inside => format!(
+                "The value may be missing. Look inside with 'if let some(value) = ... {{ value.{field} }}'."
+            ),
+            Ty::Result(..) if inside => format!(
+                "This can fail. Pass the error on with ?.{field}, or use 'match'."
+            ),
+            Ty::Enum(..) => "Read what an enum holds with 'match'.".into(),
+            Ty::Option(inner) | Ty::Result(inner, _) if conversion_hint(inner, ty).is_some() => {
+                conversion_hint(inner, ty).unwrap_or_default()
+            }
+            _ => {
+                let one_spelling = |m: &&&str| !m.contains(|c: char| c.is_ascii_uppercase());
+                let names: Vec<&str> = methods.iter().filter(one_spelling).copied().collect();
+                format!("Methods of '{shown}': {}.", names.join(", "))
+            }
+        };
+        self.diagnostics
+            .push(error(format!("Type '{shown}' has no field '{field}'")).with_hint(hint));
+        Ty::Unknown
+    }
+
     fn emit_unknown_method(&mut self, obj_ty: &Ty, method: &str, valid: &[&str], span: Span) {
         let mut diag = Diagnostic::error(
             "E0114",
@@ -4897,6 +5146,13 @@ impl TypeChecker {
             format!("Type '{}' has no method '{}'", obj_ty.display(), method),
             span,
         );
+        let canonical = usual_method(method);
+        // Any value turns into text inside a text.
+        if matches!(method, "to_string" | "toString") || canonical == "to_string" {
+            self.diagnostics
+                .push(diag.with_hint("Write the value inside a text: \"{value}\"."));
+            return;
+        }
         // The value inside has the method: say how to reach it.
         if let Ty::Option(inner) | Ty::Result(inner, _) = obj_ty {
             let methods = match inner.as_ref() {
@@ -4914,30 +5170,6 @@ impl TypeChecker {
                 }
             }
         }
-        // Names from other languages, mapped to the one spelling the reference teaches.
-        let canonical = match method {
-            "length" | "size" | "count" => "len",
-            "append" | "add" | "push_back" => "push",
-            "lowercase" | "lower" | "toLower" | "downcase" => "to_lower",
-            "uppercase" | "upper" | "toUpper" | "upcase" => "to_upper",
-            "strip" => "trim",
-            "startswith" | "hasPrefix" => "starts_with",
-            "endswith" | "hasSuffix" => "ends_with",
-            "substring" | "substr" => "slice",
-            "str" | "toStr" => "to_string",
-            "sort" | "sort_by" | "sortBy" => "sorted",
-            "has" | "include" => "contains",
-            "isEmpty" | "empty" => "is_empty",
-            "size_hint" => "len",
-            "forEach" | "each" => "map",
-            "flatMap" => "flat_map",
-            "distinct" | "uniq" => "unique",
-            "head" => "first",
-            "tail" => "skip",
-            "delete" => "remove",
-            "containsKey" | "has_key" => "has",
-            _ => "",
-        };
         let alias = Some(canonical).filter(|name| valid.contains(name));
         let candidates: Vec<String> = valid.iter().map(|s| s.to_string()).collect();
         if let Some(best) = alias
@@ -5354,6 +5586,33 @@ fn missing_value_hint(body: &Block, expected: &Ty, name: &str) -> String {
             "A loop gives no value. Write one of type '{ty}' on the line after it."
         ),
         _ => format!("Return a value of type '{ty}' at the end of '{name}'."),
+    }
+}
+
+/// Names from other languages, mapped to the one spelling the reference teaches.
+fn usual_method(method: &str) -> &'static str {
+    match method {
+        "length" | "size" | "count" => "len",
+        "append" | "add" | "push_back" => "push",
+        "lowercase" | "lower" | "toLower" | "downcase" => "to_lower",
+        "uppercase" | "upper" | "toUpper" | "upcase" => "to_upper",
+        "strip" => "trim",
+        "startswith" | "hasPrefix" => "starts_with",
+        "endswith" | "hasSuffix" => "ends_with",
+        "substring" | "substr" => "slice",
+        "str" | "toStr" => "to_string",
+        "sort" | "sort_by" | "sortBy" => "sorted",
+        "has" | "include" => "contains",
+        "isEmpty" | "empty" => "is_empty",
+        "size_hint" => "len",
+        "forEach" | "each" => "map",
+        "flatMap" => "flat_map",
+        "distinct" | "uniq" => "unique",
+        "head" => "first",
+        "tail" => "skip",
+        "delete" => "remove",
+        "containsKey" | "has_key" => "has",
+        _ => "",
     }
 }
 

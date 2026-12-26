@@ -29,6 +29,7 @@ pub mod resolve;
 pub mod scaffold;
 pub mod schema;
 pub mod sdk;
+mod shadow;
 pub mod smokestack;
 pub mod span;
 pub mod spec;
@@ -116,6 +117,7 @@ fn check_program(program: &mut Program, file: &SourceFile, diagnostics: &mut Vec
         diagnostics.extend(types);
     }
     defaults::fill_call_sites(program);
+    shadow::settle(program);
     // One mistake, one message: a finding that two passes make is reported once.
     let mut seen = std::collections::HashSet::new();
     diagnostics.retain(|d| seen.insert((d.code.clone(), d.span, d.message.clone())));

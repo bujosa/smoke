@@ -426,24 +426,15 @@ fn cmd_build(args: &Args) -> i32 {
                     let target = style.faint(&format!("[{}]", a.target));
                     println!("  {target} {}", a.path.display());
                 }
+                if let Some(note) = experimental(args.target, &res.program) {
+                    println!("  {}", style.faint(note));
+                }
             }
             0
         }
         Err(e) => {
-            let place = aether::codegen::c_backend::take_unsupported()
-                .map(|span| {
-                    let (file, local) = res.files.resolve(span);
-                    let at = file.line_col(local.start);
-                    format!(
-                        "{}:{}:{} is not available in the C backend\n  {}\n",
-                        file.name,
-                        at.line,
-                        at.col,
-                        file.line_text(at.line).trim()
-                    )
-                })
-                .unwrap_or_default();
-            command_error(json_mode, format!("Build failed: {place}{e}"))
+            let why = aether::codegen::refused::explain(&res.files, &e);
+            command_error(json_mode, format!("Build failed: {why}"))
         }
     }
 }
@@ -740,6 +731,27 @@ fn cmd_repl() -> i32 {
     0
 }
 
+/// What to know about a target whose output is not compared with the other ones.
+fn experimental(
+    target: aether::codegen::BuildTarget,
+    program: &aether::ast::Program,
+) -> Option<&'static str> {
+    use aether::codegen::BuildTarget;
+    let serves = || {
+        let service = |i: &_| matches!(i, aether::ast::Item::Service(_));
+        program.items.iter().any(service)
+    };
+    match target {
+        BuildTarget::Zig => Some(
+            "Experimental: the zig target can give another result. Use --target c for a binary.",
+        ),
+        BuildTarget::Native if serves() => {
+            Some("Experimental: use --target c for a service that other people reach.")
+        }
+        _ => None,
+    }
+}
+
 fn cmd_run(args: &Args) -> i32 {
     let checked = match aether::analyze_file(&args.input) {
         Ok(v) => v,
@@ -759,7 +771,7 @@ fn cmd_run(args: &Args) -> i32 {
             return 1;
         }
         return aether::codegen::console::run_compiled(p, args.target).unwrap_or_else(|e| {
-            eprintln!("{e}");
+            eprintln!("{}", aether::codegen::refused::explain(&checked.files, &e));
             1
         });
     }

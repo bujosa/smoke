@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Zero-dependency benchmark suite for Smoke compile speed, bundle/binary sizes,
-// and live HTTP/1.1 keep-alive throughput across C11 native, Node.js, and Bun.
+// work with numbers, and live HTTP/1.1 keep-alive throughput across C11 native, Node.js, and Bun.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -124,6 +124,62 @@ async function benchServer(label, cmd, args, reqPath, opts) {
   }
 }
 
+const NUMBERS = `fn fib(n: Int) -> Int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn prime(n: Int) -> Bool {
+  if n < 2 { return false }
+  let mut d = 2
+  while d * d <= n {
+    if n % d == 0 { return false }
+    d += 1
+  }
+  true
+}
+
+print(fib(40))
+let mut count = 0
+for n in 0..500000 {
+  if prime(n) { count += 1 }
+}
+print(count)
+`;
+
+/** The best of five runs of the same program on each target that runs it. */
+function benchNumbers(dir) {
+  const file = path.join(dir, "numbers.smoke");
+  writeFileSync(file, NUMBERS);
+  const results = [];
+  const time = (label, command, args, size) => {
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      const text = execFileSync(command, args, { encoding: "utf8" });
+      best = Math.min(best, performance.now() - t0);
+      if (text !== "102334155\n41538\n") throw new Error(`${label} printed ${JSON.stringify(text)}`);
+    }
+    results.push({ label, ms: Number(best.toFixed(1)), bytes: size });
+  };
+  for (const target of ["c", "native", "bin"]) {
+    try {
+      execFileSync(bin, ["build", file, "--target", target, "--out", dir], { stdio: "pipe" });
+    } catch (_) {
+      continue;
+    }
+    const binary = path.join(dir, target, process.platform === "win32" ? "main.exe" : "main");
+    time(`--target ${target}`, binary, [], statSync(binary).size);
+  }
+  execFileSync(bin, ["build", file, "--target", "console", "--out", dir], { stdio: "pipe" });
+  const script = path.join(dir, "console", "main.mjs");
+  time(`Node.js ${process.version}`, process.execPath, [script], statSync(script).size);
+  try {
+    execFileSync("bun", ["--version"], { stdio: "ignore" });
+    time("Bun", "bun", [script], statSync(script).size);
+  } catch (_) {}
+  return results;
+}
+
 const tmp = mkdtempSync(path.join(os.tmpdir(), "smoke-bench-"));
 try {
   const projects = [
@@ -137,6 +193,7 @@ try {
   const report = {
     compiler: { path: bin, bytes: statSync(bin).size },
     projects: {},
+    numbers: benchNumbers(tmp),
     throughput: [],
   };
 
@@ -211,6 +268,9 @@ try {
       const cs = p.nativeC?.sourceBytes ? kb(p.nativeC.sourceBytes) : "—";
       console.log(`| ${name} | ${wj} | ${wc} | ${sj} | ${ej} | ${cb} | ${cs} |`);
     }
+    console.log("\n| fib(40) and the primes below 500,000 | Time | Size |");
+    console.log("|---|---:|---:|");
+    for (const n of report.numbers) console.log(`| ${n.label} | ${n.ms} ms | ${kb(n.bytes)} |`);
     if (report.throughput.length > 0) {
       console.log("\n| Runtime | Throughput | OK | Errors |");
       console.log("|---|---:|---:|---:|");

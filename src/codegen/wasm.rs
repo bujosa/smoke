@@ -880,6 +880,7 @@ impl<'a> FnEmitter<'a> {
                 | BinaryOp::GtEq
                 | BinaryOp::And
                 | BinaryOp::Or => Ok(WTy::I32),
+                BinaryOp::Div => Ok(WTy::F64),
                 _ => {
                     let lt = self.infer_expr_ty(left)?;
                     let rt = self.infer_expr_ty(right)?;
@@ -1007,7 +1008,9 @@ impl<'a> FnEmitter<'a> {
 
                 let lt_guess = self.infer_expr_ty(left)?;
                 let rt_guess = self.infer_expr_ty(right)?;
-                let op_ty = if lt_guess == WTy::F64 || rt_guess == WTy::F64 {
+                // Dividing always gives a Float: 7 / 2 is 3.5.
+                let op_ty = if lt_guess == WTy::F64 || rt_guess == WTy::F64 || *op == BinaryOp::Div
+                {
                     WTy::F64
                 } else if lt_guess == WTy::I32 && rt_guess == WTy::I32 {
                     WTy::I32
@@ -1024,7 +1027,6 @@ impl<'a> FnEmitter<'a> {
                     (WTy::I64, BinaryOp::Add) => (0x7C, WTy::I64),
                     (WTy::I64, BinaryOp::Sub) => (0x7D, WTy::I64),
                     (WTy::I64, BinaryOp::Mul) => (0x7E, WTy::I64),
-                    (WTy::I64, BinaryOp::Div) => (0x7F, WTy::I64),
                     (WTy::I64, BinaryOp::Mod) => (0x81, WTy::I64),
                     (WTy::I64, BinaryOp::Eq) => (0x51, WTy::I32),
                     (WTy::I64, BinaryOp::Neq) => (0x52, WTy::I32),

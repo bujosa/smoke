@@ -574,10 +574,19 @@ impl<'a> ZScope<'a> {
                     BinaryOp::Add => Ok((format!("(({l}) + ({r}))"), num_ty)),
                     BinaryOp::Sub => Ok((format!("(({l}) - ({r}))"), num_ty)),
                     BinaryOp::Mul => Ok((format!("(({l}) * ({r}))"), num_ty)),
-                    BinaryOp::Div if num_ty == ZTy::Int => {
-                        Ok((format!("@divTrunc({l}, {r})"), ZTy::Int))
+                    // Dividing always gives a Float: 7 / 2 is 3.5.
+                    BinaryOp::Div => {
+                        let float = |side: &str, ty: &ZTy| match ty {
+                            ZTy::Int => {
+                                format!("@as(f64, @floatFromInt(@as(i64, {side})))")
+                            }
+                            _ => format!("({side})"),
+                        };
+                        Ok((
+                            format!("({} / {})", float(&l, &lt), float(&r, &rt)),
+                            ZTy::Float,
+                        ))
                     }
-                    BinaryOp::Div => Ok((format!("(({l}) / ({r}))"), ZTy::Float)),
                     BinaryOp::Mod => Ok((format!("@rem({l}, {r})"), ZTy::Int)),
                     BinaryOp::Eq if lt == ZTy::Str && rt == ZTy::Str => {
                         Ok((format!("std.mem.eql(u8, {l}, {r})"), ZTy::Bool))

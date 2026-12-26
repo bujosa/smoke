@@ -1,5 +1,8 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -418,9 +421,7 @@ service TasksApi {
         String::from_utf8_lossy(&cc.stderr)
     );
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let port = ports::free_port();
 
     let db_file = dir.join("v190.db");
     let mut child = Command::new(&bin_path)
@@ -769,9 +770,7 @@ service ComplexApi {
         String::from_utf8_lossy(&cc.stderr)
     );
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let port = ports::free_port();
 
     let mut child = Command::new(&bin_path)
         .current_dir(&dir)
@@ -835,7 +834,7 @@ service ComplexApi {
     );
 
     // 3. Native C11 Map<Int> JSON decode -> get/set/remove/len -> JSON encode
-    let map_body = r#"{"scores":{"ada":5,"drop":99,"bob":7}}"#;
+    let map_body = r#"{"ada":5,"drop":99,"bob":7}"#;
     let r_map = http_req(&format!(
         "POST /api/complex/map HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         map_body.len(),

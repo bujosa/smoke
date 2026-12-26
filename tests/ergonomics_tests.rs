@@ -1,5 +1,8 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -8,14 +11,6 @@ use aether::codegen::{build_program, BuildTarget};
 
 fn orkalio_bin() -> &'static str {
     env!("CARGO_BIN_EXE_orkalio")
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn http_request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
@@ -135,7 +130,7 @@ test "unit enum parse and to_string work cleanly" {
         .path
         .clone();
 
-    let port = free_port();
+    let port = ports::free_port();
     let mut child = Command::new("node")
         .arg(&server_js)
         .env("PORT", port.to_string())

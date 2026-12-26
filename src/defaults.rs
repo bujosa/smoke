@@ -76,6 +76,7 @@ fn lower_calls(program: &mut Program, positional: bool) {
 
     let impl_calls = program.impl_calls.clone();
     let binding_calls = program.binding_calls.clone();
+    let local_receivers = program.local_receivers.clone();
 
     let mut filler = Filler {
         positional,
@@ -84,6 +85,7 @@ fn lower_calls(program: &mut Program, positional: bool) {
         view_sigs: HashMap::new(),
         impl_calls: &impl_calls,
         binding_calls: &binding_calls,
+        local_receivers: &local_receivers,
     };
 
     for item in &mut program.items {
@@ -98,6 +100,7 @@ struct Filler<'a> {
     view_sigs: HashMap<String, SigDefaults>,
     impl_calls: &'a HashMap<Span, (String, bool)>,
     binding_calls: &'a HashSet<Span>,
+    local_receivers: &'a LocalReceivers,
 }
 
 impl<'a> Filler<'a> {
@@ -359,14 +362,10 @@ impl<'a> Filler<'a> {
                 self.fn_sigs.get(name).cloned()
             }
             ExprKind::Field { object, field } => {
-                if let ExprKind::Ident(svc) = &object.kind {
-                    if !self.binding_calls.contains(&object.span) {
-                        if let Some(s) = self.svc_sigs.get(&(svc.clone(), field.clone())) {
-                            return Some(s.clone());
-                        }
-                    }
-                }
-                None
+                let service = object.module_name(self.local_receivers)?;
+                self.svc_sigs
+                    .get(&(service.clone(), field.clone()))
+                    .cloned()
             }
             _ => None,
         }

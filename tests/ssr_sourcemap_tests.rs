@@ -5,11 +5,14 @@
 //! counts every change it makes. Each source map is decoded here, by hand,
 //! back to the `.oki` file, line and column it names.
 
+#[path = "support/ports.rs"]
+mod ports;
+
 mod support;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -585,11 +588,7 @@ struct Server {
 
 impl Server {
     fn start(project: &Project, out: &Path, env: &[(&str, &str)]) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("find a free port")
-            .local_addr()
-            .expect("read the port")
-            .port();
+        let port = ports::free_port();
         let mut child = Command::new("node")
             .arg(out.join("server/server.mjs"))
             .env("PORT", port.to_string())
@@ -1787,7 +1786,7 @@ fn browser_map_points_at_exact_oki_lines() {
                 "let mark",
             ),
             point(
-                "return mark.repeat(n);",
+                "return (mark).repeat(Math.max(0, n));",
                 "lib/format.oki",
                 "mark.repeat(n)",
                 "mark.repeat(n)",
@@ -2040,7 +2039,7 @@ fn minified_builds_keep_exact_maps() {
             ),
             // This one follows the star on its line: columns count UTF-16 units.
             point(
-                "return mark.repeat(n);",
+                "return(mark).repeat(Math.max(0,n));",
                 "lib/format.oki",
                 "mark.repeat(n)",
                 "mark.repeat(n)",
@@ -2091,9 +2090,11 @@ fn minified_builds_keep_exact_maps() {
             point("function mount_Kit(root,", "app.oki", "view Kit", "Kit {"),
         ],
     );
-    let (line, column, _) = map.origin_of(&js, "return mark.repeat(n);");
+    let (line, column, _) = map.origin_of(&js, "return(mark).repeat(Math.max(0,n));");
     let text = js.split('\n').nth(line).expect("the line exists");
-    let bytes = text.find("return mark.repeat(n);").expect("found above");
+    let bytes = text
+        .find("return(mark).repeat(Math.max(0,n));")
+        .expect("found above");
     assert_eq!(
         column,
         text[..bytes].chars().count() + 1,

@@ -7,9 +7,11 @@
 //!    into standalone `#![forbid(unsafe_code)]` multi-threaded HTTP/1.1 keep-alive executables
 //!    with compiled JSON serialization (~2 MB RAM, <2 ms startup, LLVM `-O` codegen).
 
+use super::aliases::Owners;
 use super::console;
+use super::refused;
 use crate::ast::{
-    BinaryOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Item, ModelDecl, Param, Program,
+    BinaryOp, Block, CallArg, ConstDecl, Expr, ExprKind, FnDecl, Item, ModelDecl, Param, Program,
     ServiceDecl, Stmt, TemplatePart, TypeExpr, UnaryOp,
 };
 use crate::checker::route_param_names;
@@ -96,6 +98,10 @@ impl Ty {
 }
 
 fn map_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<Ty, &'static str> {
+    refused::watch(t.span, known_ty(t, models))
+}
+
+fn known_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<Ty, &'static str> {
     match t.name.as_str() {
         "Int" => Ok(Ty::Int),
         "Float" => Ok(Ty::Float),
@@ -119,7 +125,27 @@ fn map_ty(t: &TypeExpr, models: &HashMap<&str, &ModelDecl>) -> Result<Ty, &'stat
     }
 }
 
+/// What a function needs besides its body.
+fn plain(f: &FnDecl) -> Result<(), &'static str> {
+    let why = if let Some(u) = f.uses.first() {
+        format!("this target does not have '{}'", u.name)
+    } else if f.extern_from.is_some() {
+        "this target cannot call a function from another language".to_string()
+    } else if !f.requires.is_empty() || !f.ensures.is_empty() {
+        "this target does not have 'requires' and 'ensures'".to_string()
+    } else if !f.type_params.is_empty() && f.type_params.iter().all(|p| p.bounds.is_empty()) {
+        "this target cannot compile this generic function yet".to_string()
+    } else if f.schedule.is_some() || f.worker_topic.is_some() {
+        "this target does not run work on its own".to_string()
+    } else {
+        return Ok(());
+    };
+    refused::because(f.name_span, why);
+    Err(LIMIT)
+}
+
 pub fn emit(program: &Program) -> Result<String, &'static str> {
+    refused::take();
     let specialized = crate::traits::native_console(program)?;
     let program = specialized.as_ref();
     let mut models: HashMap<&str, &ModelDecl> = HashMap::new();
@@ -134,44 +160,36 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
                 model_order.push(m);
             }
             Item::Service(s) => {
-                if s.methods.iter().any(|m| {
-                    !m.uses.is_empty()
-                        || !m.requires.is_empty()
-                        || !m.ensures.is_empty()
-                        || !m.type_params.is_empty()
-                        || m.schedule.is_some()
-                        || m.worker_topic.is_some()
-                }) {
-                    return Err(LIMIT);
-                }
+                s.methods.iter().try_for_each(plain)?;
                 if s.methods.iter().any(|m| m.http_route.is_some()) {
                     has_http = true;
                 }
                 services.push(s);
             }
-            Item::Fn(f)
-                if f.extern_from.is_none()
-                    && f.uses.is_empty()
-                    && f.requires.is_empty()
-                    && f.ensures.is_empty()
-                    && (f.type_params.is_empty()
-                        || f.type_params.iter().any(|tp| !tp.bounds.is_empty())) => {}
+            Item::Fn(f) => plain(f)?,
             Item::Test(_)
             | Item::Import(_)
             | Item::Const(_)
             | Item::TypeAlias(_)
             | Item::Trait(_)
             | Item::TraitImpl(_) => {}
-            _ => return Err(LIMIT),
+            _ => return Err(refused::item(item, LIMIT)),
         }
     }
 
     let is_console_mode = console::entry(program).is_some() && !has_http;
     if !is_console_mode && !has_http {
-        return Err(LIMIT);
+        return Err(console::NO_MAIN);
     }
 
     let mut functions: HashMap<String, (String, Ty)> = HashMap::new();
+    let mut params: HashMap<String, Vec<Ty>> = HashMap::new();
+    let param_types = |f: &FnDecl| {
+        f.params
+            .iter()
+            .map(|p| map_ty(&p.ty, &models))
+            .collect::<Result<Vec<_>, _>>()
+    };
     let mut fn_list: Vec<(String, &FnDecl)> = Vec::new();
     let mut fn_counter = 0usize;
 
@@ -187,6 +205,7 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
             let rs_name = format!("f{fn_counter}");
             fn_counter += 1;
             functions.insert(f.name.clone(), (rs_name.clone(), ret));
+            params.insert(f.name.clone(), param_types(f)?);
             fn_list.push((rs_name, f));
         }
     }
@@ -201,6 +220,7 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
             let rs_name = format!("s{fn_counter}");
             fn_counter += 1;
             let key = format!("{}.{}", s.name, m.name);
+            params.insert(key.clone(), param_types(m)?);
             functions.insert(key, (rs_name.clone(), ret.clone()));
             svc_methods.push((s, m, rs_name, ret));
         }
@@ -219,6 +239,8 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
         "#![forbid(unsafe_code)]\n#![allow(unused_variables, unused_mut, unused_parens, dead_code, non_camel_case_types)]\n",
     );
     code.push_str(NATIVE_JSON_TRAIT_RS);
+
+    code.push_str(NATIVE_VALUES_RS);
 
     // Emit model structs + compiled AeJson serializers
     for m in &model_order {
@@ -246,16 +268,35 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
             ));
         }
         code.push_str("    out.push('}');\n  }\n}\n");
+        code.push_str(&format!(
+            "impl AeShow for M_{} {{\n  fn ae_show(&self, out: &mut String, _inside: bool) {{\n    out.push('{{');\n",
+            m.name
+        ));
+        for (i, f) in m.fields.iter().enumerate() {
+            let comma = if i > 0 { ", " } else { "" };
+            code.push_str(&format!(
+                "    out.push_str({:?});\n    self.r#{}.ae_show(out, true);\n",
+                format!("{comma}{}: ", f.name),
+                f.name
+            ));
+        }
+        code.push_str("    out.push('}');\n  }\n}\n");
     }
+
+    let owners = Owners::new(program);
 
     // Emit top-level functions
     for (rs_name, f) in &fn_list {
         let mut scope = Scope {
             functions: &functions,
+            params: &params,
+            ret: Ty::Unit,
+            tail: Ty::Unit,
             models: &models,
             impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
+            owners: &owners,
         };
         code.push_str(&scope.function(f, rs_name, &consts)?);
     }
@@ -264,16 +305,20 @@ pub fn emit(program: &Program) -> Result<String, &'static str> {
     for (_, m, rs_name, _) in &svc_methods {
         let mut scope = Scope {
             functions: &functions,
+            params: &params,
+            ret: Ty::Unit,
+            tail: Ty::Unit,
             models: &models,
             impl_calls: &program.impl_calls,
             locals: HashMap::new(),
             next_id: 0,
+            owners: &owners,
         };
         code.push_str(&scope.function(m, rs_name, &consts)?);
     }
 
     if is_console_mode {
-        let main = console::entry(program).ok_or(LIMIT)?;
+        let main = console::entry(program).ok_or(console::NO_MAIN)?;
         if !main.params.is_empty() || main.return_type.is_some() {
             return Err(LIMIT);
         }
@@ -483,13 +528,44 @@ fn emit_parse_body_param_rs(
 
 struct Scope<'a> {
     functions: &'a HashMap<String, (String, Ty)>,
+    params: &'a HashMap<String, Vec<Ty>>,
+    /// What the function returns.
+    ret: Ty,
+    /// The type of the value the last block left.
+    tail: Ty,
     models: &'a HashMap<&'a str, &'a ModelDecl>,
     impl_calls: &'a HashMap<crate::span::Span, (String, bool)>,
     locals: HashMap<String, (usize, Ty)>,
     next_id: usize,
+    owners: &'a Owners<'a>,
 }
 
 impl<'a> Scope<'a> {
+    /// The value of `e` where the program asks for a `to`: an Int also serves as a Float.
+    fn give(&mut self, e: &Expr, to: &Ty) -> Result<String, &'static str> {
+        let (value, ty) = self.expr(e)?;
+        Ok(if ty == Ty::Int && *to == Ty::Float {
+            format!("(({value}) as f64)")
+        } else {
+            value
+        })
+    }
+
+    /// The arguments of a call to one of the program's functions.
+    fn arguments(&mut self, name: &str, args: &[CallArg]) -> Result<Vec<String>, &'static str> {
+        let params = self.params;
+        let params = params.get(name).ok_or(LIMIT)?;
+        if args.iter().any(|a| a.name.is_some()) {
+            return Err(LIMIT);
+        }
+        // The first parameter of a method is the value before the dot.
+        let skip = params.len().checked_sub(args.len()).ok_or(LIMIT)?;
+        args.iter()
+            .zip(&params[skip..])
+            .map(|(a, to)| self.give(&a.value, to))
+            .collect()
+    }
+
     fn alloc_local(&mut self, name: &str, ty: Ty) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -522,12 +598,18 @@ impl<'a> Scope<'a> {
             if rty != Ty::Unit {
                 code.push_str(&format!(" -> {}", rty.rust_type()));
             }
+            self.ret = rty;
         }
+        self.owners.one_name_each(f).map_err(|()| LIMIT)?;
         code.push_str("{\n");
         code.push_str(&shared);
         let tail = f.return_type.as_ref().is_some_and(|t| t.name != "Void");
         let body = self.block(&f.body, tail)?;
-        code.push_str(&body);
+        if tail && self.tail == Ty::Int && self.ret == Ty::Float {
+            code.push_str(&format!("({{\n{body}}}) as f64\n"));
+        } else {
+            code.push_str(&body);
+        }
         code.push_str("}\n");
         Ok(code)
     }
@@ -535,92 +617,197 @@ impl<'a> Scope<'a> {
     fn block(&mut self, block: &Block, tail_expr: bool) -> Result<String, &'static str> {
         let saved = self.locals.clone();
         let mut out = String::new();
+        let mut left = Ty::Unit;
         for (pos, stmt) in block.stmts.iter().enumerate() {
             let is_tail = tail_expr && pos + 1 == block.stmts.len();
-            match stmt {
-                Stmt::Let {
-                    mutable,
-                    name,
-                    ty: ann,
-                    value,
-                    ..
-                } => {
-                    let (val, mut ty) = self.expr(value)?;
-                    if let Some(t) = ann {
-                        ty = map_ty(t, self.models)?;
-                    }
-                    let n = self.alloc_local(name, ty.clone());
-                    let kw = if *mutable { "let mut" } else { "let" };
-                    if matches!(value.kind, ExprKind::List(ref xs) if xs.is_empty()) {
-                        out.push_str(&format!("{kw} v{n}: {} = Vec::new();\n", ty.rust_type()));
-                    } else {
-                        out.push_str(&format!("{kw} v{n} = {val};\n"));
-                    }
-                }
-                Stmt::Assign { target, value, .. } => {
-                    let ExprKind::Ident(name) = &target.kind else {
-                        return Err(LIMIT);
-                    };
-                    let (id, _) = self.locals.get(name.as_str()).ok_or(LIMIT)?.clone();
-                    let (val, _) = self.expr(value)?;
-                    out.push_str(&format!("v{id} = {val};\n"));
-                }
-                Stmt::While { cond, body, .. } => {
-                    let (c, _) = self.expr(cond)?;
-                    let b = self.block(body, false)?;
-                    out.push_str(&format!("while ({c}) {{\n{b}}}\n"));
-                }
-                Stmt::For {
-                    var, iter, body, ..
-                } => {
-                    let saved_for = self.locals.clone();
-                    if let ExprKind::Binary { left, op, right } = &iter.kind {
-                        let sep = match op {
-                            BinaryOp::Range => "..",
-                            BinaryOp::RangeInclusive => "..=",
-                            _ => return Err(LIMIT),
-                        };
-                        let (l, _) = self.expr(left)?;
-                        let (r, _) = self.expr(right)?;
-                        let v = self.alloc_local(var, Ty::Int);
-                        let b = self.block(body, false)?;
-                        self.locals = saved_for;
-                        out.push_str(&format!("for v{v} in ({l}){sep}({r}) {{\n{b}}}\n"));
-                    } else {
-                        let (it_code, it_ty) = self.expr(iter)?;
-                        let elem_ty = match it_ty {
-                            Ty::List(inner) => *inner,
-                            _ => return Err(LIMIT),
-                        };
-                        let v = self.alloc_local(var, elem_ty);
-                        let b = self.block(body, false)?;
-                        self.locals = saved_for;
-                        out.push_str(&format!("for v{v} in ({it_code}).into_iter() {{\n{b}}}\n"));
-                    }
-                }
-                Stmt::Break(_) => out.push_str("break;\n"),
-                Stmt::Continue(_) => out.push_str("continue;\n"),
-                Stmt::Expr(expr) => {
-                    let (val, _) = self.expr(expr)?;
-                    out.push_str(&val);
-                    if !is_tail {
-                        out.push(';');
-                    }
-                    out.push('\n');
-                }
-                Stmt::Return { value: Some(v), .. } => {
-                    let (val, _) = self.expr(v)?;
-                    out.push_str(&format!("return {val};\n"));
-                }
-                Stmt::Return { value: None, .. } => out.push_str("return;\n"),
-                _ => return Err(LIMIT),
-            }
+            let done = self.statement(stmt, is_tail, &mut out, &mut left);
+            refused::watch(crate::constants::stmt_span(stmt), done)?;
         }
         self.locals = saved;
+        self.tail = left;
         Ok(out)
     }
 
+    /// `left` is the type of the last value of the block.
+    fn statement(
+        &mut self,
+        stmt: &Stmt,
+        is_tail: bool,
+        out: &mut String,
+        left: &mut Ty,
+    ) -> Result<(), &'static str> {
+        match stmt {
+            Stmt::Let {
+                mutable,
+                name,
+                ty: ann,
+                value,
+                ..
+            } => {
+                let (mut val, mut ty) = self.expr(value)?;
+                if let Some(t) = ann {
+                    let wanted = map_ty(t, self.models)?;
+                    if ty == Ty::Int && wanted == Ty::Float {
+                        val = format!("(({val}) as f64)");
+                    }
+                    ty = wanted;
+                }
+                let n = self.alloc_local(name, ty.clone());
+                let kw = if *mutable { "let mut" } else { "let" };
+                if matches!(value.kind, ExprKind::List(ref xs) if xs.is_empty()) {
+                    out.push_str(&format!("{kw} v{n}: {} = Vec::new();\n", ty.rust_type()));
+                } else {
+                    out.push_str(&format!("{kw} v{n} = {val};\n"));
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                out.push_str(&self.assign(target, value)?);
+            }
+            Stmt::While { cond, body, .. } => {
+                let (c, _) = self.expr(cond)?;
+                let b = self.block(body, false)?;
+                out.push_str(&format!("while ({c}) {{\n{b}}}\n"));
+            }
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                let saved_for = self.locals.clone();
+                if let ExprKind::Binary { left, op, right } = &iter.kind {
+                    let sep = match op {
+                        BinaryOp::Range => "..",
+                        BinaryOp::RangeInclusive => "..=",
+                        _ => return Err(LIMIT),
+                    };
+                    let (l, _) = self.expr(left)?;
+                    let (r, _) = self.expr(right)?;
+                    let v = self.alloc_local(var, Ty::Int);
+                    let b = self.block(body, false)?;
+                    self.locals = saved_for;
+                    out.push_str(&format!("for v{v} in ({l}){sep}({r}) {{\n{b}}}\n"));
+                } else {
+                    let (it_code, it_ty) = self.expr(iter)?;
+                    let elem_ty = match it_ty {
+                        Ty::List(inner) => *inner,
+                        _ => return Err(LIMIT),
+                    };
+                    let v = self.alloc_local(var, elem_ty);
+                    let b = self.block(body, false)?;
+                    self.locals = saved_for;
+                    out.push_str(&format!("for v{v} in ({it_code}).into_iter() {{\n{b}}}\n"));
+                }
+            }
+            Stmt::Break(_) => out.push_str("break;\n"),
+            Stmt::Continue(_) => out.push_str("continue;\n"),
+            Stmt::Expr(expr) => {
+                let (val, ty) = self.expr(expr)?;
+                out.push_str(&val);
+                if is_tail {
+                    *left = ty;
+                } else {
+                    out.push(';');
+                }
+                out.push('\n');
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                let ret = self.ret.clone();
+                let val = self.give(v, &ret)?;
+                out.push_str(&format!("return {val};\n"));
+            }
+            Stmt::Return { value: None, .. } => out.push_str("return;\n"),
+            _ => return Err(LIMIT),
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, target: &Expr, value: &Expr) -> Result<String, &'static str> {
+        let mut out = String::new();
+        let ExprKind::Index { object, index } = &target.kind else {
+            let (place, ty) = self.place(target, &mut out)?;
+            let value = self.give(value, &ty)?;
+            return Ok(format!(
+                "{{ {out}let value = {value}; {place} = value; }}\n"
+            ));
+        };
+        let (list, ty) = self.place(object, &mut out)?;
+        let Ty::List(item) = ty else {
+            return Err(LIMIT);
+        };
+        let (index, _) = self.expr(index)?;
+        let value = self.give(value, &item)?;
+        // The value comes first, also when there is no such item.
+        Ok(format!(
+            "{{ {out}let at = {index}; let value = {value}; let at = ae_at(at, {list}.len()); {list}[at] = value; }}\n"
+        ))
+    }
+
+    /// A place that a statement can write: `order.items[0]`. What it takes to find each
+    /// item goes to `before`, because Rust lends a list to one reader at a time.
+    fn place(&mut self, e: &Expr, before: &mut String) -> Result<(String, Ty), &'static str> {
+        match &e.kind {
+            ExprKind::Ident(name) => {
+                let (id, ty) = self.locals.get(name.as_str()).ok_or(LIMIT)?;
+                Ok((format!("v{id}"), ty.clone()))
+            }
+            ExprKind::Field { object, field } => {
+                let (object, ty) = self.place(object, before)?;
+                Ok((format!("{object}.r#{field}"), self.field_type(&ty, field)?))
+            }
+            ExprKind::Index { object, index } => {
+                let (list, ty) = self.place(object, before)?;
+                let Ty::List(item) = ty else {
+                    return Err(LIMIT);
+                };
+                let (index, _) = self.expr(index)?;
+                self.next_id += 1;
+                let at = format!("at{}", self.next_id);
+                before.push_str(&format!("let {at} = ae_at({index}, {list}.len()); "));
+                Ok((format!("{list}[{at}]"), *item))
+            }
+            _ => Err(LIMIT),
+        }
+    }
+
+    /// A value that is only read, without a copy of the list that holds it.
+    fn lent(&mut self, e: &Expr) -> Result<(String, Ty), &'static str> {
+        match &e.kind {
+            ExprKind::Ident(name) if self.locals.contains_key(name.as_str()) => {
+                let (id, ty) = &self.locals[name.as_str()];
+                Ok((format!("v{id}"), ty.clone()))
+            }
+            ExprKind::Field { object, field } => {
+                let (object, ty) = self.lent(object)?;
+                Ok((
+                    format!("({object}).r#{field}"),
+                    self.field_type(&ty, field)?,
+                ))
+            }
+            ExprKind::Index { object, index } => {
+                let (list, ty) = self.lent(object)?;
+                let Ty::List(item) = ty else {
+                    return Err(LIMIT);
+                };
+                let (index, _) = self.expr(index)?;
+                Ok((format!("(*ae_item(&{list}, {index}))"), *item))
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    fn field_type(&self, ty: &Ty, field: &str) -> Result<Ty, &'static str> {
+        let Ty::Model(name) = ty else {
+            return Err(LIMIT);
+        };
+        let model = self.models.get(name.as_str()).ok_or(LIMIT)?;
+        let field = model.fields.iter().find(|f| f.name == field);
+        map_ty(&field.ok_or(LIMIT)?.ty, self.models)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<(String, Ty), &'static str> {
+        let result = self.lower_expr(expr);
+        refused::watch(expr.span, result)
+    }
+
+    fn lower_expr(&mut self, expr: &Expr) -> Result<(String, Ty), &'static str> {
         match &expr.kind {
             ExprKind::Str(s) => Ok((format!("String::from({s:?})"), Ty::Str)),
             ExprKind::Bool(b) => Ok((b.to_string(), Ty::Bool)),
@@ -663,34 +850,10 @@ impl<'a> Scope<'a> {
                     Ty::List(Box::new(elem_ty)),
                 ))
             }
-            ExprKind::Field { object, field } => {
-                let (obj, ty) = self.expr(object)?;
-                match ty {
-                    Ty::Model(mname) => {
-                        let m = self.models.get(mname.as_str()).ok_or(LIMIT)?;
-                        let f = m.fields.iter().find(|f| f.name == *field).ok_or(LIMIT)?;
-                        let fty = map_ty(&f.ty, self.models)?;
-                        if fty.is_copy() {
-                            Ok((format!("({obj}).r#{field}"), fty))
-                        } else {
-                            Ok((format!("({obj}).r#{field}.clone()"), fty))
-                        }
-                    }
-                    _ => Err(LIMIT),
-                }
-            }
-            ExprKind::Index { object, index } => {
-                let (obj, ty) = self.expr(object)?;
-                let (idx, _) = self.expr(index)?;
-                let elem_ty = match ty {
-                    Ty::List(inner) => *inner,
-                    _ => return Err(LIMIT),
-                };
-                if elem_ty.is_copy() {
-                    Ok((format!("({obj})[({idx}) as usize]"), elem_ty))
-                } else {
-                    Ok((format!("({obj})[({idx}) as usize].clone()"), elem_ty))
-                }
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                let (place, ty) = self.lent(expr)?;
+                let copy = if ty.is_copy() { "" } else { ".clone()" };
+                Ok((format!("{place}{copy}"), ty))
             }
             ExprKind::Unary { op, expr } => {
                 let (v, ty) = self.expr(expr)?;
@@ -701,6 +864,23 @@ impl<'a> Scope<'a> {
                     UnaryOp::Not if ty == Ty::Bool => Ok((format!("(!({v}))"), Ty::Bool)),
                     _ => Err(LIMIT),
                 }
+            }
+            // `Vec::new()` takes its type from the other side, which goes first in Rust.
+            ExprKind::Binary {
+                left,
+                op: op @ (BinaryOp::Eq | BinaryOp::Neq),
+                right,
+            } if matches!(&left.kind, ExprKind::List(xs) if xs.is_empty())
+                && !matches!(&right.kind, ExprKind::List(xs) if xs.is_empty()) =>
+            {
+                self.expr(&Expr {
+                    kind: ExprKind::Binary {
+                        left: right.clone(),
+                        op: *op,
+                        right: left.clone(),
+                    },
+                    span: expr.span,
+                })
             }
             ExprKind::Binary { left, op, right } => {
                 let (l, lt) = self.expr(left)?;
@@ -714,16 +894,48 @@ impl<'a> Scope<'a> {
                 };
                 match op {
                     BinaryOp::Add if lt == Ty::Str || rt == Ty::Str => Ok((
-                        format!("format!(\"{{}}{{}}\", {l_coerced}, {r_coerced})"),
+                        format!("(ae_text(&{l_coerced}) + &ae_text(&{r_coerced}))"),
                         Ty::Str,
                     )),
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul
+                        if num_ty == Ty::Int && super::whole::may_overflow(left, *op, right) =>
+                    {
+                        let call = match op {
+                            BinaryOp::Add => "add",
+                            BinaryOp::Sub => "sub",
+                            _ => "mul",
+                        };
+                        Ok((
+                            format!("ae_fits(({l_coerced}).checked_{call}({r_coerced}))"),
+                            Ty::Int,
+                        ))
+                    }
                     BinaryOp::Add => Ok((format!("(({l_coerced}) + ({r_coerced}))"), num_ty)),
                     BinaryOp::Sub => Ok((format!("(({l_coerced}) - ({r_coerced}))"), num_ty)),
                     BinaryOp::Mul => Ok((format!("(({l_coerced}) * ({r_coerced}))"), num_ty)),
-                    BinaryOp::Div => Ok((format!("(({l_coerced}) / ({r_coerced}))"), num_ty)),
-                    BinaryOp::Mod => Ok((format!("(({l_coerced}) % ({r_coerced}))"), num_ty)),
+                    BinaryOp::Div => Ok((
+                        // `+ 0.0` turns -0 into 0, see `js_expr`.
+                        format!("((({l_coerced}) as f64) / (({r_coerced}) as f64 + 0.0))"),
+                        Ty::Float,
+                    )),
+                    BinaryOp::Mod if num_ty == Ty::Float => {
+                        Ok((format!("ae_mod_f64({l_coerced}, {r_coerced})"), num_ty))
+                    }
+                    BinaryOp::Mod => Ok((format!("ae_mod_i64({l_coerced}, {r_coerced})"), num_ty)),
                     BinaryOp::Eq => Ok((format!("(({l_coerced}) == ({r_coerced}))"), Ty::Bool)),
                     BinaryOp::Neq => Ok((format!("(({l_coerced}) != ({r_coerced}))"), Ty::Bool)),
+                    BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
+                        if lt == Ty::Str && rt == Ty::Str =>
+                    {
+                        let order = format!("ae_text_order(&{l_coerced}, &{r_coerced})");
+                        let test = match op {
+                            BinaryOp::Lt => "is_lt",
+                            BinaryOp::LtEq => "is_le",
+                            BinaryOp::Gt => "is_gt",
+                            _ => "is_ge",
+                        };
+                        Ok((format!("{order}.{test}()"), Ty::Bool))
+                    }
                     BinaryOp::Lt => Ok((format!("(({l_coerced}) < ({r_coerced}))"), Ty::Bool)),
                     BinaryOp::LtEq => Ok((format!("(({l_coerced}) <= ({r_coerced}))"), Ty::Bool)),
                     BinaryOp::Gt => Ok((format!("(({l_coerced}) > ({r_coerced}))"), Ty::Bool)),
@@ -742,15 +954,14 @@ impl<'a> Scope<'a> {
                 let has_else = else_block.is_some();
                 let t = self.block(then_block, has_else)?;
                 if let Some(eb) = else_block {
+                    let ty = self.tail.clone();
                     let e = self.block(eb, true)?;
-                    let ty = then_block
-                        .stmts
-                        .last()
-                        .and_then(|s| match s {
-                            Stmt::Expr(ex) => self.expr(ex).ok().map(|(_, ty)| ty),
-                            _ => None,
-                        })
-                        .unwrap_or(Ty::Unit);
+                    if matches!(
+                        (&ty, &self.tail),
+                        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)
+                    ) {
+                        return Err(LIMIT);
+                    }
                     Ok((format!("if ({c}) {{\n{t}}} else {{\n{e}}}"), ty))
                 } else {
                     Ok((format!("if ({c}) {{\n{t}}}"), Ty::Unit))
@@ -761,7 +972,7 @@ impl<'a> Scope<'a> {
                 for part in parts {
                     let value = match part {
                         TemplatePart::Literal(s) => format!("{s:?}"),
-                        TemplatePart::Expr(e) => self.expr(e)?.0,
+                        TemplatePart::Expr(e) => format!("ae_text(&{})", self.expr(e)?.0),
                     };
                     args.push_str(&format!(",{value}"));
                 }
@@ -779,16 +990,18 @@ impl<'a> Scope<'a> {
                                 vals.push(self.expr(object)?.0);
                             }
                         }
-                        for a in args {
-                            vals.push(self.expr(&a.value)?.0);
-                        }
+                        vals.extend(self.arguments(&mangled, args)?);
                         return Ok((format!("{rs_name}({})", vals.join(", ")), ret));
                     }
                     return Err(LIMIT);
                 }
                 // Method calls & module calls (`obj.push(x)`, `obj.len()`, `math.sqrt(x)`, `Service.method(...)`)
                 if let ExprKind::Field { object, field } = &callee.kind {
-                    if let ExprKind::Ident(mod_name) = &object.kind {
+                    let module = match &object.kind {
+                        ExprKind::Ident(name) if !self.locals.contains_key(name) => Some(name),
+                        _ => None,
+                    };
+                    if let Some(mod_name) = module {
                         if mod_name == "math" {
                             let mut vals = Vec::new();
                             for a in args {
@@ -801,7 +1014,10 @@ impl<'a> Scope<'a> {
                                 "abs" if vals.len() == 1 => {
                                     Ok((format!("({}).abs()", vals[0].0), vals[0].1.clone()))
                                 }
-                                "sin" | "cos" | "floor" | "ceil" | "round" if vals.len() == 1 => {
+                                "round" if vals.len() == 1 => {
+                                    Ok((format!("ae_round(({}) as f64)", vals[0].0), Ty::Float))
+                                }
+                                "sin" | "cos" | "floor" | "ceil" if vals.len() == 1 => {
                                     Ok((format!("(({}) as f64).{field}()", vals[0].0), Ty::Float))
                                 }
                                 _ => Err(LIMIT),
@@ -809,23 +1025,26 @@ impl<'a> Scope<'a> {
                         }
                         let svc_key = format!("{mod_name}.{field}");
                         if let Some((rs_name, ret)) = self.functions.get(&svc_key) {
-                            let mut vals = Vec::new();
-                            for a in args {
-                                vals.push(self.expr(&a.value)?.0);
-                            }
+                            let vals = self.arguments(&svc_key, args)?;
                             return Ok((format!("{rs_name}({})", vals.join(", ")), ret.clone()));
                         }
                     }
 
                     // Receiver method calls on locals
                     if field == "push" && args.len() == 1 {
-                        if let ExprKind::Ident(var_name) = &object.kind {
-                            let (id, _) = self.locals.get(var_name.as_str()).ok_or(LIMIT)?.clone();
-                            let (v, _) = self.expr(&args[0].value)?;
-                            return Ok((format!("v{id}.push({v})"), Ty::Unit));
-                        }
+                        let mut before = String::new();
+                        let (list, ty) = self.place(object, &mut before)?;
+                        let Ty::List(item) = ty else {
+                            return Err(LIMIT);
+                        };
+                        let value = self.give(&args[0].value, &item)?;
+                        let push = format!("{{ {before}let item = {value}; {list}.push(item); }}");
+                        return Ok((push, Ty::Unit));
                     }
-                    let (obj, obj_ty) = self.expr(object)?;
+                    let (obj, obj_ty) = match self.lent(object)? {
+                        (obj, ty @ (Ty::List(_) | Ty::Str)) => (obj, ty),
+                        _ => self.expr(object)?,
+                    };
                     return match (obj_ty, field.as_str()) {
                         (Ty::List(inner), "first" | "last") if args.is_empty() => {
                             Ok((format!("({obj}).{field}().cloned()"), Ty::Option(inner)))
@@ -853,10 +1072,10 @@ impl<'a> Scope<'a> {
                             _ => Err(LIMIT),
                         },
                         (Ty::Str, "len") if args.is_empty() => {
-                            Ok((format!("(({obj}).chars().count() as i64)"), Ty::Int))
+                            Ok((format!("(({obj}).encode_utf16().count() as i64)"), Ty::Int))
                         }
                         (Ty::Str, "trim") if args.is_empty() => {
-                            Ok((format!("({obj}).trim().to_string()"), Ty::Str))
+                            Ok((format!("ae_trim(&{obj})"), Ty::Str))
                         }
                         (Ty::Str, "to_uppercase" | "to_upper" | "toUpperCase")
                             if args.is_empty() =>
@@ -887,14 +1106,11 @@ impl<'a> Scope<'a> {
                         }
                         (Ty::Int | Ty::Float, "to_fixed" | "toFixed") if args.len() <= 1 => {
                             let digits = if let Some(a) = args.first() {
-                                format!("(({}) as usize)", self.expr(&a.value)?.0)
+                                self.expr(&a.value)?.0
                             } else {
-                                "0usize".to_string()
+                                "0".to_string()
                             };
-                            Ok((
-                                format!("format!(\"{{:.*}}\", {digits}, ({obj}) as f64)"),
-                                Ty::Str,
-                            ))
+                            Ok((format!("ae_to_fixed(({obj}) as f64, {digits})"), Ty::Str))
                         }
                         (Ty::List(elem), "appended") if args.len() == 1 => {
                             let (v, _) = self.expr(&args[0].value)?;
@@ -904,7 +1120,7 @@ impl<'a> Scope<'a> {
                             ))
                         }
                         (_, "to_string" | "toString") if args.is_empty() => {
-                            Ok((format!("format!(\"{{}}\", {obj})"), Ty::Str))
+                            Ok((format!("ae_text(&{obj})"), Ty::Str))
                         }
                         _ => Err(LIMIT),
                     };
@@ -916,25 +1132,23 @@ impl<'a> Scope<'a> {
 
                 // Model constructor: ModelName(field: expr, ...)
                 if let Some(m) = self.models.get(n.as_str()) {
-                    let mut by_name: HashMap<String, String> = HashMap::new();
+                    // Rust makes the values in the order they are written, as they are here.
+                    let mut fields_rs = Vec::with_capacity(m.fields.len());
+                    let mut given = HashSet::new();
                     for (pos, a) in args.iter().enumerate() {
                         let fname = a
                             .name
                             .clone()
                             .or_else(|| m.fields.get(pos).map(|f| f.name.clone()))
                             .ok_or(LIMIT)?;
-                        let (v, _) = self.expr(&a.value)?;
-                        by_name.insert(fname, v);
+                        let field = m.fields.iter().find(|f| f.name == fname).ok_or(LIMIT)?;
+                        let v = self.give(&a.value, &map_ty(&field.ty, self.models)?)?;
+                        fields_rs.push(format!("r#{fname}: {v}"));
+                        given.insert(fname);
                     }
-                    let mut fields_rs = Vec::with_capacity(m.fields.len());
-                    for f in &m.fields {
-                        let v = if let Some(given) = by_name.remove(&f.name) {
-                            given
-                        } else if let Some(def) = &f.default {
-                            self.expr(def)?.0
-                        } else {
-                            return Err(LIMIT);
-                        };
+                    for f in m.fields.iter().filter(|f| !given.contains(&f.name)) {
+                        let default = f.default.as_ref().ok_or(LIMIT)?;
+                        let v = self.give(default, &map_ty(&f.ty, self.models)?)?;
                         fields_rs.push(format!("r#{}: {v}", f.name));
                     }
                     return Ok((
@@ -946,6 +1160,10 @@ impl<'a> Scope<'a> {
                 if self.locals.contains_key(n.as_str()) || args.iter().any(|a| a.name.is_some()) {
                     return Err(LIMIT);
                 }
+                if let Some((rs_name, ret)) = self.functions.get(n.as_str()) {
+                    let vals = self.arguments(n, args)?;
+                    return Ok((format!("{rs_name}({})", vals.join(", ")), ret.clone()));
+                }
 
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
@@ -954,17 +1172,19 @@ impl<'a> Scope<'a> {
 
                 match n.as_str() {
                     "print" if vals.len() == 1 => {
-                        return if matches!(
-                            vals[0].1,
-                            Ty::List(_) | Ty::Model(_) | Ty::Option(_) | Ty::Result(_)
-                        ) {
-                            Ok((format!("println!(\"{{:?}}\", {})", vals[0].0), Ty::Unit))
-                        } else {
-                            Ok((format!("println!(\"{{}}\", {})", vals[0].0), Ty::Unit))
+                        let shown = match &args[0].value.kind {
+                            ExprKind::List(items) if items.is_empty() => "\"[]\"".to_string(),
+                            _ => format!("ae_text(&{})", vals[0].0),
                         };
+                        return Ok((format!("println!(\"{{}}\", {shown})"), Ty::Unit));
                     }
                     "len" if vals.len() == 1 => {
-                        return Ok((format!("(({}).len() as i64)", vals[0].0), Ty::Int));
+                        let units = if vals[0].1 == Ty::Str {
+                            "encode_utf16().count()"
+                        } else {
+                            "len()"
+                        };
+                        return Ok((format!("(({}).{units} as i64)", vals[0].0), Ty::Int));
                     }
                     "ok" | "Ok" if vals.len() == 1 => {
                         return Ok((
@@ -987,12 +1207,35 @@ impl<'a> Scope<'a> {
                     "abs" if vals.len() == 1 => {
                         return Ok((format!("({}).abs()", vals[0].0), vals[0].1.clone()));
                     }
+                    "floor" | "ceil" | "round" if vals.len() == 1 => {
+                        let v = format!("(({}) as f64)", vals[0].0);
+                        let whole = match n.as_str() {
+                            "round" => format!("ae_round({v})"),
+                            _ => format!("{v}.{n}()"),
+                        };
+                        return Ok((format!("ae_whole({whole})"), Ty::Int));
+                    }
+                    "min" | "max" if !vals.is_empty() => {
+                        let float = vals.iter().any(|(_, ty)| *ty == Ty::Float);
+                        let mut all = vals.into_iter().map(|(v, ty)| {
+                            if float && ty == Ty::Int {
+                                format!("(({v}) as f64)")
+                            } else {
+                                format!("({v})")
+                            }
+                        });
+                        let first = all.next().ok_or(LIMIT)?;
+                        let call = if float {
+                            format!("ae_{n}")
+                        } else {
+                            format!("Ord::{n}")
+                        };
+                        let best = all.fold(first, |a, b| format!("{call}({a}, {b})"));
+                        return Ok((best, if float { Ty::Float } else { Ty::Int }));
+                    }
                     _ => {}
                 }
-
-                let (rs_name, ret) = self.functions.get(n.as_str()).ok_or(LIMIT)?;
-                let joined: Vec<String> = vals.into_iter().map(|(v, _)| v).collect();
-                Ok((format!("{rs_name}({})", joined.join(", ")), ret.clone()))
+                Err(LIMIT)
             }
             _ => Err(LIMIT),
         }
@@ -1012,7 +1255,7 @@ impl AeJson for i64 {
 impl AeJson for f64 {
   fn ae_json(&self, out: &mut String) {
     use std::fmt::Write;
-    if self.is_finite() { let _ = write!(out, "{}", self); } else { out.push_str("null"); }
+    if self.is_finite() { out.push_str(&ae_num(*self)); } else { out.push_str("null"); }
   }
 }
 impl AeJson for bool {
@@ -1235,6 +1478,130 @@ fn main() {
         }
       }
     });
+  }
+}
+"#;
+
+/// Values as text, and the numbers and places every target treats alike.
+const NATIVE_VALUES_RS: &str = r#"
+trait AeShow {
+  fn ae_show(&self, out: &mut String, inside: bool);
+}
+fn ae_text<T: AeShow>(value: &T) -> String {
+  let mut out = String::new();
+  value.ae_show(&mut out, false);
+  out
+}
+fn ae_stop(why: String) -> ! {
+  eprintln!("error: {why}");
+  std::process::exit(1)
+}
+fn ae_num(v: f64) -> String {
+  if v.is_nan() { return "NaN".into(); }
+  if v.is_infinite() { return if v < 0.0 { "-Infinity".into() } else { "Infinity".into() }; }
+  if v == 0.0 { return "0".into(); }
+  // The fewest digits, and between two equally close numbers the even one.
+  let mut text = format!("{v:e}");
+  let places = text.trim_start_matches('-').find('e').unwrap_or(1).saturating_sub(2);
+  let even = format!("{v:.places$e}");
+  if even.parse() == Ok(v) { text = even; }
+  let Some((digits, exp)) = text.split_once('e') else { return text };
+  let exp: i32 = exp.parse().unwrap_or(0);
+  if exp > 20 { return format!("{digits}e+{exp}"); }
+  if exp < -6 { return text; }
+  let sign = if v < 0.0 { "-" } else { "" };
+  let digits: String = digits.chars().filter(|c| c.is_ascii_digit()).collect();
+  if exp < 0 { return format!("{sign}0.{}{digits}", "0".repeat(-exp as usize - 1)); }
+  let whole = exp as usize + 1;
+  if digits.len() <= whole { return format!("{sign}{digits}{}", "0".repeat(whole - digits.len())); }
+  format!("{sign}{}.{}", &digits[..whole], &digits[whole..])
+}
+fn ae_round(v: f64) -> f64 {
+  let down = v.floor();
+  if v - down >= 0.5 { down + 1.0 } else { down }
+}
+#[cold]
+fn ae_too_large() -> ! { ae_stop("this number does not fit in an Int".into()) }
+fn ae_fits(v: Option<i64>) -> i64 {
+  match v { Some(v) => v, None => ae_too_large() }
+}
+fn ae_whole(v: f64) -> i64 {
+  if !(v > -9.3e18 && v < 9.2e18) { ae_too_large() }
+  v as i64
+}
+fn ae_min(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) } }
+fn ae_max(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) } }
+fn ae_to_fixed(v: f64, digits: i64) -> String {
+  let digits = digits.clamp(0, 100) as usize;
+  if !v.is_finite() || v.abs() >= 1e21 { return ae_num(v); }
+  let scaled = v * 2f64.powi(digits as i32 + 1);
+  let tie = scaled == scaled.floor() && format!("{:.*}", digits + 1, v).ends_with('5');
+  // A tie goes away from zero: 2.5 is "3".
+  let v = if tie { f64::from_bits(v.to_bits() + 1) } else { v };
+  format!("{v:.digits$}")
+}
+/// White space as JavaScript has it.
+fn ae_trim(s: &str) -> String {
+  s.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())).to_string()
+}
+/// The order of JavaScript: by UTF-16 units, where an emoji comes before U+E000.
+fn ae_text_order(a: &str, b: &str) -> std::cmp::Ordering { a.encode_utf16().cmp(b.encode_utf16()) }
+fn ae_mod_i64(a: i64, b: i64) -> i64 {
+  if b == 0 { ae_stop("the remainder of a division by 0 has no value".into()) }
+  a.wrapping_rem(b)
+}
+fn ae_mod_f64(a: f64, b: f64) -> f64 {
+  if b == 0.0 { ae_stop("the remainder of a division by 0 has no value".into()) }
+  a % b
+}
+fn ae_at(index: i64, len: usize) -> usize {
+  match usize::try_from(index) {
+    Ok(i) if i < len => i,
+    _ => ae_stop(format!("there is no item {index} in a list of {len}")),
+  }
+}
+fn ae_item<T>(items: &[T], index: i64) -> &T {
+  &items[ae_at(index, items.len())]
+}
+impl AeShow for i64 {
+  fn ae_show(&self, out: &mut String, _inside: bool) { out.push_str(&self.to_string()); }
+}
+impl AeShow for f64 {
+  fn ae_show(&self, out: &mut String, _inside: bool) { out.push_str(&ae_num(*self)); }
+}
+impl AeShow for bool {
+  fn ae_show(&self, out: &mut String, _inside: bool) { out.push_str(if *self { "true" } else { "false" }); }
+}
+impl AeShow for String {
+  fn ae_show(&self, out: &mut String, inside: bool) {
+    if inside { self.ae_json(out) } else { out.push_str(self) }
+  }
+}
+impl<T: AeShow> AeShow for Vec<T> {
+  fn ae_show(&self, out: &mut String, _inside: bool) {
+    out.push('[');
+    for (i, item) in self.iter().enumerate() {
+      if i > 0 { out.push_str(", "); }
+      item.ae_show(out, true);
+    }
+    out.push(']');
+  }
+}
+impl<T: AeShow> AeShow for Option<T> {
+  fn ae_show(&self, out: &mut String, _inside: bool) {
+    match self {
+      Some(v) => { out.push_str("some("); v.ae_show(out, true); out.push(')'); }
+      None => out.push_str("none"),
+    }
+  }
+}
+impl<T: AeShow> AeShow for Result<T, String> {
+  fn ae_show(&self, out: &mut String, _inside: bool) {
+    match self {
+      Ok(v) => { out.push_str("ok("); v.ae_show(out, true); }
+      Err(e) => { out.push_str("err("); e.ae_show(out, true); }
+    }
+    out.push(')');
   }
 }
 "#;

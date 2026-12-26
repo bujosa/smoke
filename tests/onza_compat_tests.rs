@@ -7,7 +7,7 @@ mod servers;
 use aether::brand::Brand;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -89,10 +89,7 @@ impl Drop for Running {
 
 impl Running {
     fn start(command: &[&str], dir: &Path, settings: &[(&str, &str)]) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
+        let port = servers::ports::free_port();
         let mut child = Command::new(command[0])
             .args(&command[1..])
             .current_dir(dir)

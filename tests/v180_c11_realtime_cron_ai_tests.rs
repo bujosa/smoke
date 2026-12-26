@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/ports.rs"]
+mod ports;
+
 use aether::analyze;
 use aether::codegen::c_backend::emit_c;
 use std::io::{Read, Write};
@@ -7,11 +10,6 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-
-fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind 0");
-    l.local_addr().unwrap().port()
-}
 
 fn wait_ready(port: u16) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -265,7 +263,7 @@ route "/" -> ChatRoom
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let port = free_port();
+    let port = ports::free_port();
     let child = Command::new(&bin_path)
         .current_dir(&dir)
         .env("PORT", port.to_string())

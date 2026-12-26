@@ -1,5 +1,7 @@
+#[path = "support/ports.rs"]
+mod ports;
+
 use std::fs;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,14 +20,6 @@ fn temp_dir(prefix: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn wait_for_port(port: u16) {
@@ -467,7 +461,7 @@ console.log("HTTP_HOOKS_OK");
     .unwrap();
 
     // A) Test Node Server live
-    let node_port = free_port();
+    let node_port = ports::free_port();
     let mut node_srv = Command::new("node")
         .arg(dir.join("server/server.mjs"))
         .env("PORT", node_port.to_string())
@@ -564,7 +558,7 @@ console.log("EDGE_HOOKS_OK");
     // C) Test Native C11 Binary live (if compiler produced binary)
     let c_bin = dir.join(format!("c/main{}", std::env::consts::EXE_SUFFIX));
     if c_bin.is_file() {
-        let c_port = free_port();
+        let c_port = ports::free_port();
         let mut c_srv = Command::new(&c_bin)
             .env("PORT", c_port.to_string())
             .env("ORKALIO_HOST", "127.0.0.1")
@@ -690,7 +684,7 @@ service Catalog {
     )
     .unwrap();
 
-    let port = free_port();
+    let port = ports::free_port();
     let mut srv = Command::new("node")
         .arg(dir.join("server/server.mjs"))
         .env("PORT", port.to_string())
