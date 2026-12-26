@@ -205,11 +205,11 @@ fn messages_name_the_orkalio_way() {
 
 #[test]
 fn fix_never_swaps_a_name_for_a_different_function() {
-    // `range` is not a misspelling of `rand`. Leave the code alone.
+    // `range` is not a misspelling of `rand`: it is the range of another language.
     let source = "fn main() {\n  for i in range(3) { print(i) }\n}\n";
     let report = apply_fixes("app.oki", source);
-    assert_eq!(report.source, source);
-    assert_eq!(report.remaining_errors, 1);
+    assert_eq!(report.source, source.replace("range(3)", "0..3"));
+    assert_eq!(report.remaining_errors, 0);
     for source in [
         "fn main() { print(suma(1), Map()) }",
         "fn main() { let xs = [1] print(xs.mop((x) => x)) }",

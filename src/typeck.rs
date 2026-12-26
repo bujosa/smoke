@@ -274,6 +274,7 @@ fn infer(program: &Program) -> TypeChecker {
         indirect_callbacks: HashMap::new(),
         binding_calls: Default::default(),
         callback_aliases: HashMap::new(),
+        texts: HashMap::new(),
         models: HashMap::new(),
         enums: HashMap::new(),
         services: HashMap::new(),
@@ -323,6 +324,8 @@ struct TypeChecker {
     results: std::collections::HashSet<Span>,
     /// Top-level `let` constants: the starting environment of every function, view and test.
     consts: HashMap<String, Binding>,
+    /// Texts written in the program, to tell "2" from a text that comes from elsewhere.
+    texts: HashMap<Span, String>,
     current_view_methods: HashMap<String, FnSig>,
     current_fn_ret: Option<Ty>,
     type_params: Vec<TypeParam>,
@@ -1172,10 +1175,10 @@ impl TypeChecker {
                                 continue;
                             }
                             if let Some(expected) = param_ty {
-                                self.expect_type(
+                                self.expect_handler(
                                     &expected,
                                     &actual,
-                                    prop.value.span,
+                                    &prop.value,
                                     &format!("prop '{}' of component '{}'", pname, tag),
                                 );
                             }
@@ -1211,10 +1214,10 @@ impl TypeChecker {
                         // Direct UI handlers have a separate async invocation contract.
                         self.indirect_callbacks.remove(&prop.value.span);
                         if let Some(expected) = action {
-                            self.expect_type(
+                            self.expect_handler(
                                 &expected,
                                 &actual,
-                                prop.value.span,
+                                &prop.value,
                                 &format!(
                                     "prop '{}' of '{}'",
                                     prop.name.as_deref().unwrap_or_default(),
@@ -1366,11 +1369,7 @@ impl TypeChecker {
                             ),
                             f.name_span,
                         )
-                        .with_hint(format!(
-                            "Return a value of type '{}' at the end of '{}'.",
-                            expected.display(),
-                            f.name
-                        )),
+                        .with_hint(missing_value_hint(&f.body, expected, &f.name)),
                     );
                 } else if let Some(Stmt::Expr(last_expr)) = f.body.stmts.last() {
                     self.expect_type(
@@ -1595,7 +1594,7 @@ impl TypeChecker {
             | ("Input" | "Textarea", "on_submit" | "on_cancel")
             | ("Select", "on_cancel")
             | ("Button", "on_cancel") => {
-                self.expect_type(&Ty::Action(vec![]), actual, prop.value.span, &ctx_label);
+                self.expect_handler(&Ty::Action(vec![]), actual, &prop.value, &ctx_label);
             }
             ("Tabs", "items") | ("Table", "columns") | ("Chart" | "Select", "labels") => {
                 self.expect_type(
@@ -2022,7 +2021,10 @@ impl TypeChecker {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Str(_) => Ty::Str,
+            ExprKind::Str(text) => {
+                self.texts.insert(expr.span, text.clone());
+                Ty::Str
+            }
             ExprKind::Template(parts) => {
                 for p in parts {
                     if let TemplatePart::Expr(e) = p {
@@ -2155,7 +2157,10 @@ impl TypeChecker {
                         }
                         Ty::Bool
                     }
-                    BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => Ty::Bool,
+                    BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                        self.check_order(expr.span, (left, &lt), (right, &rt));
+                        Ty::Bool
+                    }
                     BinaryOp::And | BinaryOp::Or => {
                         self.check_bool_cond(&lt, left.span);
                         self.check_bool_cond(&rt, right.span);
@@ -4188,6 +4193,26 @@ impl TypeChecker {
                         Ty::Option(elem.clone())
                     }
                     "reduce" => {
+                        // reduce((a, b) => a + b, 0), as in JavaScript
+                        if let [step, start] = args {
+                            if matches!(step.value.kind, ExprKind::Lambda { .. })
+                                && !matches!(start.value.kind, ExprKind::Lambda { .. })
+                            {
+                                let start_ty = self.infer_expr(&start.value, env);
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0111",
+                                        "type",
+                                        "The starting value of 'reduce' goes first",
+                                        step.span.merge(start.span),
+                                    )
+                                    .with_hint(
+                                        "Write items.reduce(0, (total, item) => total + item).",
+                                    ),
+                                );
+                                return start_ty;
+                            }
+                        }
                         let init_ty = args
                             .first()
                             .map(|a| self.infer_expr(&a.value, env))
@@ -4872,6 +4897,23 @@ impl TypeChecker {
             format!("Type '{}' has no method '{}'", obj_ty.display(), method),
             span,
         );
+        // The value inside has the method: say how to reach it.
+        if let Ty::Option(inner) | Ty::Result(inner, _) = obj_ty {
+            let methods = match inner.as_ref() {
+                Ty::Str => STR_METHODS,
+                Ty::List(_) => LIST_METHODS,
+                Ty::Map(_) => MAP_METHODS,
+                Ty::Int | Ty::Float => NUM_METHODS,
+                Ty::Bool => BOOL_METHODS,
+                _ => &[],
+            };
+            if methods.contains(&method) && !valid.contains(&method) {
+                if let Some(hint) = conversion_hint(inner, obj_ty) {
+                    self.diagnostics.push(diag.with_hint(hint));
+                    return;
+                }
+            }
+        }
         // Names from other languages, mapped to the one spelling the reference teaches.
         let canonical = match method {
             "length" | "size" | "count" => "len",
@@ -4933,34 +4975,90 @@ impl TypeChecker {
         join_types(first, next)
     }
 
-    fn expect_type(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
-        if !is_compatible(expected, actual, true) {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "E0111",
-                    "type",
-                    format!(
-                        "Type mismatch in {}: expected '{}', found '{}'",
-                        context,
-                        expected.display(),
-                        actual.display()
-                    ),
-                    span,
-                )
-                .with_hint(
-                    if float_for_int(expected, actual) {
-                        "This value is a Float, and '/' always gives a Float. Use floor(), ceil() or round() to get an Int, or declare Float."
-                            .to_string()
-                    } else {
-                        format!(
-                            "Provide a value of type '{}' instead of '{}'.",
-                            expected.display(),
-                            actual.display()
-                        )
-                    },
-                ),
-            );
+    /// An event needs a function to call later. `on_click: save()` calls it now.
+    fn expect_handler(&mut self, expected: &Ty, actual: &Ty, value: &Expr, context: &str) {
+        let (Ty::Action(sent), ExprKind::Call { callee, args }) = (expected, &value.kind) else {
+            return self.expect_type(expected, actual, value.span, context);
+        };
+        let own =
+            matches!(&callee.kind, ExprKind::Ident(n) if self.current_view_methods.contains_key(n));
+        if matches!(actual, Ty::Action(_) | Ty::Unknown) && !own {
+            return self.expect_type(expected, actual, value.span, context);
         }
+        let start = Span::new(value.span.start, value.span.start);
+        let mut diag = Diagnostic::error(
+            "E0304",
+            "boundary",
+            format!("The {context} needs a function, and this calls it while the view draws"),
+            value.span,
+        );
+        diag = match &callee.kind {
+            ExprKind::Ident(name) if args.is_empty() && sent.is_empty() => diag
+                .with_hint(format!("Give the name without parentheses: {name}."))
+                .with_fix(
+                    format!("Write '{name}'"),
+                    Span::new(callee.span.end, value.span.end),
+                    "",
+                ),
+            _ => {
+                let head = if sent.is_empty() {
+                    "() => "
+                } else {
+                    "(value) => "
+                };
+                diag.with_hint(format!("Put '{head}' before the call, so it runs later."))
+                    .with_fix(format!("Add '{head}'"), start, head)
+            }
+        };
+        self.diagnostics.push(diag);
+    }
+
+    fn expect_type(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
+        if is_compatible(expected, actual, true) {
+            return;
+        }
+        let mut diagnostic = Diagnostic::error(
+            "E0111",
+            "type",
+            format!(
+                "Type mismatch in {}: expected '{}', found '{}'",
+                context,
+                expected.display(),
+                actual.display()
+            ),
+            span,
+        );
+        let quoted = self.texts.get(&span).filter(|_| expected.is_numeric());
+        diagnostic = if let Some(text) = quoted {
+            let number = text.trim();
+            let fits = match expected {
+                Ty::Int => number.parse::<i64>().is_ok(),
+                _ => number.parse::<f64>().is_ok_and(f64::is_finite),
+            };
+            if fits {
+                diagnostic
+                    .with_hint(format!("A number goes without quotes: {number}."))
+                    .with_fix("Remove the quotes", span, number)
+            } else {
+                diagnostic.with_hint(format!(
+                    "Write a number, without quotes: {}.",
+                    if *expected == Ty::Int { "2" } else { "2.5" }
+                ))
+            }
+        } else if float_for_int(expected, actual) {
+            diagnostic.with_hint(
+                "This value is a Float, and '/' always gives a Float. Use floor(), ceil() or round() to get an Int, or declare Float.",
+            )
+        } else if let Some(hint) = conversion_hint(expected, actual) {
+            diagnostic.with_hint(hint)
+        } else {
+            diagnostic.with_hint(format!(
+                "Provide a value of type '{}' instead of '{}'.",
+                expected.display(),
+                actual.display()
+            ))
+        };
+        self.diagnostics.push(diagnostic);
     }
 
     fn check_and_bind_pattern(
@@ -5113,6 +5211,56 @@ impl TypeChecker {
         }
     }
 
+    /// `<`, `<=`, `>` and `>=` compare two numbers or two texts. Anything else has no
+    /// order that every target agrees on.
+    fn check_order(&mut self, span: Span, left: (&Expr, &Ty), right: (&Expr, &Ty)) {
+        let ((left, lt), (right, rt)) = (left, right);
+        let has_order =
+            |ty: &Ty| ty.is_numeric() || matches!(ty, Ty::Str | Ty::Unknown | Ty::Param(..));
+        let same = lt.is_numeric() && rt.is_numeric() || is_compatible(lt, rt, false);
+        if has_order(lt) && has_order(rt) && same {
+            return;
+        }
+        let mut diagnostic = Diagnostic::error(
+            "E0111",
+            "type",
+            format!(
+                "Only two numbers or two texts have an order, found '{}' and '{}'",
+                lt.display(),
+                rt.display()
+            ),
+            span,
+        );
+        // 1 < n < 5
+        if let ExprKind::Binary {
+            op: BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq,
+            right: middle,
+            ..
+        } = &left.kind
+        {
+            diagnostic =
+                diagnostic.with_hint("Compare one pair at a time: low < value && value < high.");
+            if let ExprKind::Ident(name) = &middle.kind {
+                diagnostic = diagnostic.with_fix(
+                    format!("Repeat '{name}' for the second comparison"),
+                    middle.span,
+                    format!("{name} && {name}"),
+                );
+            }
+        } else if let Some(hint) = conversion_hint(rt, lt).or_else(|| conversion_hint(lt, rt)) {
+            diagnostic = diagnostic.with_hint(hint);
+        } else {
+            let unordered = if has_order(lt) { right } else { left };
+            diagnostic = diagnostic.with_hint(match &unordered.kind {
+                ExprKind::Ident(name) => {
+                    format!("Compare a number or a text of it, such as {name}.len() or a field.")
+                }
+                _ => "Compare a number or a text of each value.".to_owned(),
+            });
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     fn check_bool_cond(&mut self, ty: &Ty, span: Span) {
         if *ty != Ty::Unknown && *ty != Ty::Bool {
             self.diagnostics.push(
@@ -5187,6 +5335,71 @@ fn root_ident_of_target(expr: &Expr) -> Option<(&str, bool)> {
         }
         _ => None,
     }
+}
+
+/// Why the last line of a function gives nothing back, and what to write.
+fn missing_value_hint(body: &Block, expected: &Ty, name: &str) -> String {
+    let ty = expected.display();
+    match body.stmts.last() {
+        Some(Stmt::Let { name: last, .. }) if last != "_" => {
+            format!("The last line is the value of the function. Add '{last}' after the 'let'.")
+        }
+        Some(Stmt::Expr(Expr {
+            kind: ExprKind::If { else_block: None, .. },
+            ..
+        })) => format!(
+            "This 'if' gives nothing when its condition is false. Add 'else {{ ... }}' with a value of type '{ty}', or one on the last line."
+        ),
+        Some(Stmt::For { .. } | Stmt::While { .. }) => format!(
+            "A loop gives no value. Write one of type '{ty}' on the line after it."
+        ),
+        _ => format!("Return a value of type '{ty}' at the end of '{name}'."),
+    }
+}
+
+/// How to get from the type a value has to the one it needs, when there is a usual way.
+fn conversion_hint(expected: &Ty, actual: &Ty) -> Option<String> {
+    let fits = |inner: &Ty| {
+        is_compatible(expected, inner, true) || *expected == Ty::Float && *inner == Ty::Int
+    };
+    let sample = |ty: &Ty| match ty {
+        Ty::Int => "0",
+        Ty::Float => "0.0",
+        Ty::Str => "\"\"",
+        Ty::Bool => "false",
+        Ty::List(_) => "[]",
+        _ => "other",
+    };
+    Some(match (expected, actual) {
+        (Ty::Option(e), a) if is_compatible(e, a, true) => {
+            "The value may be missing here, so wrap it: some(value).".into()
+        }
+        (Ty::Result(e, _), a) if is_compatible(e, a, true) => {
+            "The function can fail, so say that it went well: ok(value).".into()
+        }
+        (_, Ty::Option(inner)) if fits(inner) && matches!(**inner, Ty::Model(..)) => format!(
+            "The value may be missing. Look inside with 'if let some(value) = ... {{ }}', or say it in the type: {}.",
+            actual.display()
+        ),
+        (_, Ty::Option(inner)) if fits(inner) => format!(
+            "The value may be missing. Give a default with .unwrap_or({}), or look inside with 'if let some(value) = ... {{ }}'.",
+            sample(inner)
+        ),
+        (_, Ty::Result(inner, _)) if fits(inner) => format!(
+            "This can fail. Pass the error on with '?', give a default with .unwrap_or({}), or use 'match'.",
+            sample(inner)
+        ),
+        (Ty::Str, Ty::Int | Ty::Float | Ty::Bool) => {
+            "Turn it into text with .to_string(), or write it inside a text: \"{value}\".".into()
+        }
+        (Ty::Int, Ty::Str) => {
+            "Read the number with text.parse_int(), which returns Option<Int>: text.parse_int().unwrap_or(0).".into()
+        }
+        (Ty::Float, Ty::Str) => {
+            "Read the number with text.parse_float(), which returns Option<Float>: text.parse_float().unwrap_or(0.0).".into()
+        }
+        _ => return None,
+    })
 }
 
 fn block_always_returns(block: &Block) -> bool {

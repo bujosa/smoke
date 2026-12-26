@@ -84,6 +84,7 @@ pub enum TokenKind {
     GtEq,
     AndAnd,
     OrOr,
+    Pipe, // | (only in forms from other languages)
 
     Eof,
 }
@@ -167,6 +168,7 @@ impl TokenKind {
             GtEq => ">=",
             AndAnd => "&&",
             OrOr => "||",
+            Pipe => "|",
         };
         format!("'{text}'")
     }
@@ -188,6 +190,8 @@ pub struct Lexer<'a> {
     pub diagnostics: Vec<Diagnostic>,
     /// The token just read was 'var', which stands for 'let mut'.
     var_keyword: bool,
+    /// Where the first text that goes over several lines starts.
+    first_long_text: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -203,6 +207,7 @@ impl<'a> Lexer<'a> {
             base_offset,
             diagnostics: Vec::new(),
             var_keyword: false,
+            first_long_text: None,
         }
     }
 
@@ -468,6 +473,7 @@ impl<'a> Lexer<'a> {
             b'!' => Some(TokenKind::Bang),
             b'<' => Some(TokenKind::Lt),
             b'>' => Some(TokenKind::Gt),
+            b'|' => Some(TokenKind::Pipe),
             _ => None,
         };
 
@@ -481,17 +487,140 @@ impl<'a> Lexer<'a> {
             });
         }
 
+        if matches!(
+            self.src[self.pos..].chars().next(),
+            Some('\'' | '`' | '\u{201C}' | '\u{2018}' | '\u{00AB}')
+        ) {
+            if let Some(token) = self.lex_foreign_string() {
+                return Some(token);
+            }
+        }
+
         // Unknown character
         let ch = self.src[self.pos..].chars().next().unwrap();
         self.pos += ch.len_utf8();
         let span = self.mk_span(start, self.pos);
-        self.diagnostics.push(Diagnostic::error(
+        let mut diag = Diagnostic::error(
             "E0002",
             "syntax",
             format!("Unexpected character '{}'", ch),
             span,
-        ));
+        );
+        match ch {
+            '#' => {
+                diag = diag
+                    .with_hint("A comment starts with //. A color goes in quotes: \"#ff8800\".");
+                // The rest of the line is the comment.
+                let line = self.src[self.pos..]
+                    .find('\n')
+                    .unwrap_or(self.src.len() - self.pos);
+                let at_start = self.src[..start]
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|before| before.trim().is_empty());
+                if at_start || self.src[self.pos..].starts_with(' ') {
+                    diag = diag.with_fix("Replace '#' with '//'", span, "//");
+                    self.pos += line;
+                }
+            }
+            '&' => {
+                let mut end = self.pos;
+                if self.src[end..].starts_with("mut ") {
+                    end += 4;
+                    self.pos = end;
+                }
+                diag = diag
+                    .with_hint("There are no references. Write the value or its type directly.")
+                    .with_fix("Remove '&'", self.mk_span(start, end), "");
+            }
+            '\'' | '`' | '\u{201C}' | '\u{201D}' | '\u{2018}' | '\u{2019}' => {
+                diag = diag.with_hint("A text goes between double quotes: \"hello\".");
+            }
+            '$' => {
+                diag = diag
+                    .with_hint("A name has no '$'. Inside a text write {name}.")
+                    .with_fix("Remove '$'", span, "");
+            }
+            '^' | '~' => {
+                diag = diag.with_hint("There are no operators on bits.");
+            }
+            '\\' => diag = diag.with_hint("A statement can go on to the next line without '\\'."),
+            _ => {}
+        }
+        self.diagnostics.push(diag);
         None
+    }
+
+    /// `'text'`, `` `text ${value}` `` and text between the quotes of a word processor,
+    /// read as the text between double quotes.
+    fn lex_foreign_string(&mut self) -> Option<Token> {
+        let start = self.pos;
+        let open = self.src[start..].chars().next()?;
+        let close = match open {
+            '\u{201C}' => '\u{201D}',
+            '\u{2018}' => '\u{2019}',
+            '\u{00AB}' => '\u{00BB}',
+            same => same,
+        };
+        let rest = &self.src[start + open.len_utf8()..];
+        let mut end = None;
+        let mut escaped = false;
+        for (at, ch) in rest.char_indices() {
+            if ch == '\n' && open != '`' {
+                break;
+            }
+            if ch == close && !escaped {
+                end = Some(at);
+                break;
+            }
+            escaped = ch == '\\' && !escaped;
+        }
+        let body = &rest[..end?];
+        let mut text = body.replace(&format!("\\{close}"), &close.to_string());
+        if open == '`' {
+            text = text.replace("${", "{");
+        }
+        // A quote that already has its backslash stays as it is.
+        let mut fixed = String::from("\"");
+        let mut before = ' ';
+        for ch in text.chars() {
+            if ch == '"' && before != '\\' {
+                fixed.push('\\');
+            }
+            fixed.push(ch);
+            before = ch;
+        }
+        fixed.push('"');
+        self.pos = start + open.len_utf8() + body.len() + close.len_utf8();
+        let span = self.mk_span(start, self.pos);
+        let hint = if open == '`' {
+            "A text goes between double quotes, and {name} puts a value in it: \"Hello, {name}\"."
+        } else {
+            "A text goes between double quotes: \"hello\"."
+        };
+        let title = "Use double quotes";
+        self.diagnostics.push(
+            Diagnostic::error("E0002", "ai-habit", "A text needs double quotes", span)
+                .with_hint(hint)
+                .with_fix(title, span, fixed),
+        );
+        Some(Token {
+            kind: TokenKind::RawStringLit(text),
+            span,
+            newline_before: false,
+            has_escapes: true,
+        })
+    }
+
+    /// 'func add(' or 'fun add(', as Go, Swift and Kotlin write 'fn add('.
+    fn declares_function(&self) -> bool {
+        let rest = self.src[self.pos..].trim_start_matches([' ', '\t']);
+        let name = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        name > 0
+            && self.peek() == Some(b' ')
+            && (rest[name..].starts_with('(') || rest[name..].starts_with('<'))
     }
 
     fn lex_string(&mut self) -> Token {
@@ -527,13 +656,22 @@ impl<'a> Lexer<'a> {
         }
 
         if !closed {
-            let span = self.mk_span(start, self.pos);
-            self.diagnostics.push(Diagnostic::error(
-                "E0003",
-                "syntax",
-                "Unterminated string literal",
-                span,
-            ));
+            // A missing quote turns every later text inside out, so the last one to stay
+            // open is rarely the one at fault: blame the first that went over its line.
+            let at = self.first_long_text.unwrap_or(start);
+            let line = self.src[at..].find('\n').map_or(self.src.len(), |n| at + n);
+            let line = at + self.src[at..line].trim_end().len();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0003",
+                    "syntax",
+                    "This text has no closing quote",
+                    self.mk_span(at, line),
+                )
+                .with_hint("Add \" at the end of the text. Write \\\" for a quote inside it."),
+            );
+        } else if self.src[start..self.pos].contains('\n') {
+            self.first_long_text.get_or_insert(start);
         }
 
         Token {
@@ -697,7 +835,12 @@ impl<'a> Lexer<'a> {
                 self.var_keyword = true;
                 TokenKind::Let
             }
-            "function" | "def" => {
+            // function(x) { ... }: the parser gives the '=>' form.
+            "function" | "func" if self.src[self.pos..].trim_start().starts_with('(') => {
+                TokenKind::Fn
+            }
+            "func" | "fun" if !self.declares_function() => TokenKind::Ident(text.to_string()),
+            "function" | "def" | "func" | "fun" => {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0031",

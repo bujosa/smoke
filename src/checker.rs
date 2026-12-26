@@ -1392,6 +1392,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The only enum with a variant of this name.
+    fn enum_with_variant(&self, name: &str) -> Option<String> {
+        let mut owners = self
+            .enums
+            .values()
+            .filter(|e| e.variants.iter().any(|v| v.name == name));
+        let first = owners.next()?.name.clone();
+        owners.next().is_none().then_some(first)
+    }
+
     fn all_type_names(&self) -> Vec<String> {
         let mut names: Vec<String> = BUILTIN_TYPES.iter().map(|s| s.to_string()).collect();
         names.extend(self.models.keys().cloned());
@@ -1460,16 +1470,25 @@ impl<'a> Checker<'a> {
             || self.enums.contains_key(&ty.name);
         if !valid {
             let candidates = self.all_type_names();
-            let mut diag = Diagnostic::error(
-                "E0101",
-                "type",
-                format!("Unknown type '{}'", ty.name),
-                ty.span,
-            );
-            if let Some(best) = closest_match(&ty.name, &candidates) {
+            // The name alone: 'Array<Int>' keeps its '<Int>'.
+            let name = Span::new(ty.span.start, ty.span.start + ty.name.len());
+            let mut diag =
+                Diagnostic::error("E0101", "type", format!("Unknown type '{}'", ty.name), name);
+            if let Some(known) = crate::parser::foreign_type(&ty.name) {
+                diag = diag
+                    .with_hint(format!("The type is called '{known}' here."))
+                    .with_fix(format!("Replace with '{known}'"), name, known);
+            } else if let Some(hint) = crate::parser::foreign_type_hint(&ty.name) {
+                diag = diag.with_hint(hint);
+            } else if let Some(best) = closest_match(&ty.name, &candidates) {
                 diag = diag
                     .with_hint(format!("Did you mean '{}'?", best))
-                    .with_fix(format!("Replace with '{}'", best), ty.span, best);
+                    .with_fix(format!("Replace with '{}'", best), name, best);
+            } else {
+                diag = diag.with_hint(format!(
+                    "Declare it with 'model {0} {{ ... }}' or 'enum {0} {{ ... }}', or import the file that does.",
+                    ty.name
+                ));
             }
             self.diagnostics.push(diag);
         }
@@ -3055,7 +3074,17 @@ impl<'a> Checker<'a> {
                         format!("Unknown UI component '{}'", tag),
                         *tag_span,
                     );
-                    if let Some(best) = closest_match(tag, &candidates) {
+                    if let Some((known, hint)) = crate::parser::foreign_component(tag) {
+                        diag = diag.with_hint(hint).with_fix(
+                            format!("Replace with '{known}'"),
+                            *tag_span,
+                            known,
+                        );
+                    } else if let Some(list) = tag.strip_suffix(".map") {
+                        diag = diag.with_hint(format!(
+                            "Draw one element for each value with a loop: 'for item in {list} {{ Text(item) }}'."
+                        ));
+                    } else if let Some(best) = closest_match(tag, &candidates) {
                         diag = diag
                             .with_hint(format!("Did you mean '{}'?", best))
                             .with_fix(format!("Replace with '{}'", best), *tag_span, best);
@@ -3070,6 +3099,13 @@ impl<'a> Checker<'a> {
                 for prop in props {
                     if matches!(prop.value.kind, ExprKind::Lambda { .. }) {
                         self.pending_lambda_kind = Some(LambdaKind::Handler);
+                    }
+                    // 'on_click: save()' calls it while drawing. typeck says so once.
+                    let render = self.sync_only_context;
+                    if prop.name.as_deref().is_some_and(|n| n.starts_with("on_"))
+                        && matches!(prop.value.kind, ExprKind::Call { .. })
+                    {
+                        self.sync_only_context = None;
                     }
                     if tag == "Shader" && prop.name.as_deref() == Some("field") {
                         if props.iter().any(|p| {
@@ -3104,6 +3140,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                     self.pending_lambda_kind = None;
+                    self.sync_only_context = render;
                 }
                 if tag == "Canvas" {
                     let mut frame = scope.clone();
@@ -3678,7 +3715,24 @@ impl<'a> Checker<'a> {
                     local.insert(name.clone());
                 }
                 Stmt::Assign { target, value, .. } => {
+                    let before = self.diagnostics.len();
                     self.check_expr(target, &local, ctx, state_names, effects);
+                    // 'total = 1' for a name that nothing declares: it is a new variable,
+                    // unless it looks like a known one.
+                    if let (ExprKind::Ident(name), Some(diag)) =
+                        (&target.kind, self.diagnostics.get_mut(before))
+                    {
+                        if diag.code == "E0105" && diag.suggested_fixes.is_empty() {
+                            let at = Span::new(target.span.start, target.span.start);
+                            diag.hint = Some(format!(
+                                "A new variable starts with 'let': 'let {name} = ...'. Write 'let mut {name}' for one that changes later."
+                            ));
+                            *diag =
+                                diag.clone()
+                                    .with_fix(format!("Write 'let {name}'"), at, "let ");
+                            local.insert(name.clone());
+                        }
+                    }
                     self.check_expr_lowered(value, &local, ctx, state_names, effects);
                 }
                 Stmt::Return { value, span } => {
@@ -4458,8 +4512,35 @@ impl<'a> Checker<'a> {
                         diag = diag.with_hint(format!(
                             "'{name}' changes or is computed at the top level, so only the top-level statements can see it. Add a parameter to the function and pass '{name}' in the call. A top-level 'let' with a fixed value, such as 'let rate = 0.21', is visible everywhere."
                         ));
+                    } else if let Some(owner) = self.enum_with_variant(name) {
+                        let full = format!("{owner}.{name}");
+                        diag = diag
+                            .with_hint(format!(
+                                "'{name}' is an option of '{owner}'. Write it as '{full}'."
+                            ))
+                            .with_fix(format!("Replace with '{full}'"), expr.span, full);
+                    } else if let Some(state) = name.strip_prefix("set").and_then(|rest| {
+                        let rest = rest.trim_start_matches('_');
+                        state_names
+                            .iter()
+                            .find(|s| s.replace('_', "").eq_ignore_ascii_case(rest))
+                    }) {
+                        diag = diag.with_hint(format!(
+                            "Change the state by writing to it, between braces: () => {{ {state} = ... }}."
+                        ));
                     } else if let Some(hint) = foreign_name_hint(name) {
                         diag = diag.with_hint(hint);
+                        let same = match name.as_str() {
+                            "True" => Some("true"),
+                            "False" => Some("false"),
+                            "println" | "puts" | "echo" => Some("print"),
+                            "this" if scope.contains("self") => Some("self"),
+                            _ => None,
+                        };
+                        if let Some(known) = same {
+                            diag =
+                                diag.with_fix(format!("Replace with '{known}'"), expr.span, known);
+                        }
                     } else if let Some(owner) = self.service_with_method(name) {
                         let call = format!("{owner}.{name}");
                         diag = diag
@@ -4632,7 +4713,7 @@ impl<'a> Checker<'a> {
                             "Cannot use '?' operator in a function that does not return Result or Option",
                             expr.span,
                         )
-                        .with_hint("Declare a 'Result<T, String>' or 'Option<T>' return type on the enclosing function, or handle the value with 'match'."),
+                        .with_hint("'?' passes the error on, so the function has to return Result<T, String> or Option<T>. To stay here, give a default with value.unwrap_or(other), or use 'match'."),
                     );
                 }
                 self.check_expr(inner, scope, ctx, state_names, effects);
@@ -5698,33 +5779,52 @@ impl<'a> Checker<'a> {
         let named_ok = self.check_named_args(label, params, args);
         let min_arity = params.iter().filter(|p| p.default.is_none()).count();
         let max_arity = params.len();
+        let signature = if params.is_empty() {
+            "It takes no values: call it with ().".to_owned()
+        } else {
+            let list: Vec<String> = params
+                .iter()
+                .map(|p| {
+                    let optional = if p.default.is_some() {
+                        " (optional)"
+                    } else {
+                        ""
+                    };
+                    format!("{}: {}{optional}", p.name, p.ty.display())
+                })
+                .collect();
+            format!("It takes {}.", list.join(", "))
+        };
         let has_named = args.iter().any(|a| a.name.is_some());
         if has_named {
             if !named_ok {
                 return;
             }
             if args.len() > max_arity {
-                self.diagnostics.push(Diagnostic::error(
-                    "E0102",
-                    "type",
-                    if min_arity == max_arity {
-                        format!(
-                            "{} expects {} argument(s), got {}",
-                            label,
-                            max_arity,
-                            args.len()
-                        )
-                    } else {
-                        format!(
-                            "{} expects {}..={} argument(s), got {}",
-                            label,
-                            min_arity,
-                            max_arity,
-                            args.len()
-                        )
-                    },
-                    call_span,
-                ));
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0102",
+                        "type",
+                        if min_arity == max_arity {
+                            format!(
+                                "{} expects {} argument(s), got {}",
+                                label,
+                                max_arity,
+                                args.len()
+                            )
+                        } else {
+                            format!(
+                                "{} expects {}..={} argument(s), got {}",
+                                label,
+                                min_arity,
+                                max_arity,
+                                args.len()
+                            )
+                        },
+                        call_span,
+                    )
+                    .with_hint(signature.clone()),
+                );
                 return;
             }
             let mut provided = HashSet::new();
@@ -5756,27 +5856,30 @@ impl<'a> Checker<'a> {
                 );
             }
         } else if args.len() < min_arity || args.len() > max_arity {
-            self.diagnostics.push(Diagnostic::error(
-                "E0102",
-                "type",
-                if min_arity == max_arity {
-                    format!(
-                        "{} expects {} argument(s), got {}",
-                        label,
-                        max_arity,
-                        args.len()
-                    )
-                } else {
-                    format!(
-                        "{} expects {}..={} argument(s), got {}",
-                        label,
-                        min_arity,
-                        max_arity,
-                        args.len()
-                    )
-                },
-                call_span,
-            ));
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "type",
+                    if min_arity == max_arity {
+                        format!(
+                            "{} expects {} argument(s), got {}",
+                            label,
+                            max_arity,
+                            args.len()
+                        )
+                    } else {
+                        format!(
+                            "{} expects {}..={} argument(s), got {}",
+                            label,
+                            min_arity,
+                            max_arity,
+                            args.len()
+                        )
+                    },
+                    call_span,
+                )
+                .with_hint(signature),
+            );
         }
     }
 
@@ -6108,15 +6211,21 @@ impl<'a> Checker<'a> {
     fn check_db_sql_model(&mut self, api: &str, args: &[CallArg]) -> Option<ModelDecl> {
         let arg0 = args.first()?;
         let ExprKind::Str(table) = &arg0.value.kind else {
-            self.diagnostics.push(
-                Diagnostic::error(
+            let mut diag = Diagnostic::error(
                     "E0119",
                     "type",
                     format!("'{}' requires a string literal model name as its first argument", api),
                     arg0.value.span,
                 )
-                .with_hint("Write the model name inline, e.g. db.sql(\"Summary\", \"SELECT ...\"); projections are checked at compile time."),
-            );
+                .with_hint("Write the model name inline, e.g. db.sql(\"Summary\", \"SELECT ...\"); projections are checked at compile time.");
+            // db.all(Task): the name of a model, without its quotes.
+            if let ExprKind::Ident(name) = &arg0.value.kind {
+                if self.models.contains_key(name) {
+                    let quoted = format!("\"{name}\"");
+                    diag = diag.with_fix(format!("Write {quoted}"), arg0.value.span, quoted);
+                }
+            }
+            self.diagnostics.push(diag);
             return None;
         };
         if let Some(model) = self.models.get(table).cloned() {
@@ -6151,15 +6260,21 @@ impl<'a> Checker<'a> {
     fn check_db_table(&mut self, api: &str, args: &[CallArg]) -> Option<ModelDecl> {
         let arg0 = args.first()?;
         let ExprKind::Str(table) = &arg0.value.kind else {
-            self.diagnostics.push(
-                Diagnostic::error(
+            let mut diag = Diagnostic::error(
                     "E0119",
                     "type",
                     format!("'{}' requires a string literal model name as its first argument", api),
                     arg0.value.span,
                 )
-                .with_hint("Write the model name inline, e.g. db.all(\"Task\"); tables are resolved at compile time."),
-            );
+                .with_hint("Write the model name inline, e.g. db.all(\"Task\"); tables are resolved at compile time.");
+            // db.all(Task): the name of a model, without its quotes.
+            if let ExprKind::Ident(name) = &arg0.value.kind {
+                if self.models.contains_key(name) {
+                    let quoted = format!("\"{name}\"");
+                    diag = diag.with_fix(format!("Write {quoted}"), arg0.value.span, quoted);
+                }
+            }
+            self.diagnostics.push(diag);
             return None;
         };
         let model = self.models.get(table).cloned()?;
@@ -7358,8 +7473,11 @@ fn foreign_name_hint(name: &str) -> Option<&'static str> {
             "Write a list literal: [a, b]. The empty list is []."
         }
         "True" | "False" => "Booleans are lowercase: true and false.",
-        "this" | "self" => {
-            "There is no this or self. A function receives the values it needs as parameters."
+        "self" => {
+            "Only a method of an 'impl' has it, when 'self' is its first parameter: 'fn total(self) -> Int { self.price }'."
+        }
+        "this" => {
+            "Inside an 'impl' write 'self', with 'self' as the first parameter. In a view use the name of the state directly."
         }
         "sleep" | "setTimeout" | "delay" => "Use time.wait(milliseconds).",
         "fetch" | "requests" | "axios" => {
@@ -7376,7 +7494,26 @@ fn foreign_name_hint(name: &str) -> Option<&'static str> {
             "Create a channel with 'let c = channel<Int>()', then c.send(value) and c.receive()."
         }
         "elif" | "elsif" | "elseif" => "Write 'else if'.",
-        "and" | "or" | "not" => "Use &&, || and ! for boolean logic.",
+ "and" | "or" | "not" => "Use &&, || and ! for boolean logic.",
+        "expect" | "assert_eq" | "assertEquals" | "assertEqual" => {
+            "Write 'assert add(1, 2) == 3'."
+        }
+        "describe" | "it" | "beforeEach" => {
+            "Write each case as 'test \"adds two numbers\" { assert add(1, 2) == 3 }'."
+        }
+        "useState" | "ref" | "signal" => {
+            "Declare the state of a view with 'state count: Int = 0' and change it with 'count = 1'."
+        }
+        "useEffect" => "Run code when the view opens with 'on_mount { ... }'.",
+        "document" | "window" | "localStorage" => {
+            "A view has no direct access to the page. Keep values in 'state' and use the 'ui' and 'storage' modules."
+        }
+        "process" | "os" => "Read a setting with env.get(\"NAME\"), which returns Option<String>.",
+        "input" | "readline" | "readLine" | "scanf" => {
+            "A program does not read from the keyboard. Pass it a value with env.get(\"NAME\"), or ask for it in a view with Input."
+        }
+        "alert" | "confirm" => "Show a short message with ui.toast(\"Saved\").",
+        "require" => "Bring in another file with 'import \"./prices\"'.",
         "nil" | "null" | "undefined" => "Use none for a missing value.",
         _ => return None,
     })

@@ -250,6 +250,8 @@ fn lower(
         }
     }
     let mut parser = Parser {
+        superseded: Vec::new(),
+        derived: Vec::new(),
         tokens,
         pos: 0,
         diagnostics: Vec::new(),
