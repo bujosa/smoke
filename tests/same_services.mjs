@@ -4,15 +4,11 @@
 //   node --test tests/same_services.mjs                              what CI runs
 //   SAME_COUNT=500 SAME_SEED=100 node --test tests/same_services.mjs  a long search
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { Expressions } from "./same/expressions.mjs";
 import { Random, times } from "./same/random.mjs";
-import { compiler, each } from "./same/targets.mjs";
+import { compare } from "./same/servers.mjs";
+import { each } from "./same/targets.mjs";
 
 const count = Number(process.env.SAME_COUNT ?? 12), seed = Number(process.env.SAME_SEED ?? 1);
 const PLAIN = ["Int", "Float", "Bool", "String"];
@@ -90,46 +86,13 @@ function* requests(routes, r) {
   yield send("/_smoke/rpc/A/b", "GET");
 }
 
-async function start(command, args, cwd) {
-  const probe = createServer().listen(0, "127.0.0.1");
-  await new Promise(done => probe.once("listening", done));
-  const { port } = probe.address();
-  await new Promise(done => probe.close(done));
-  const child = spawn(command, args, { cwd, stdio: "ignore", env: { PATH: process.env.PATH, PORT: String(port), SMOKE_AUTH_SECRET: "a".repeat(32) } });
-  for (let turn = 0; turn < 400; turn++) {
-    if (await fetch(`http://127.0.0.1:${port}/_smoke/health`).then(reply => reply.ok, () => false)) break;
-    assert.equal(child.exitCode, null, `${command} stopped before it answered`);
-    await new Promise(done => setTimeout(done, 25));
-  }
-  return {
-    ask: async ({ path, ...init }) => {
-      const reply = await fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(10000) });
-      return `${reply.status} ${await reply.text()}`;
-    },
-    stop: () => new Promise(done => { child.once("exit", done); child.kill("SIGKILL"); }),
-  };
-}
-
 test("random services answer the same on Node.js and in C11", async t => {
   let compared = 0;
   await each(times(count, index => seed + index), async id => {
     const { source, routes } = services(id);
     if (!routes.length) return;
-    const cwd = mkdtempSync(join(tmpdir(), "smoke-same-")), running = [];
-    try {
-      writeFileSync(join(cwd, "p.smoke"), source);
-      for (const target of ["server", "c"]) execFileSync(compiler, ["build", "p.smoke", "--target", target, "--out", "."], { cwd, stdio: "pipe" });
-      running.push(await start(process.execPath, ["server/server.mjs"], cwd), await start("./c/main", [], cwd));
-      const [node, c] = running;
-      for (const request of requests(routes, new Random(id))) {
-        const [wanted, got] = await Promise.all([node.ask(request), c.ask(request)]);
-        assert.equal(got, wanted, `seed ${id}: ${request.method} ${request.path} ${request.body ?? ""}\n${source}`);
-        compared++;
-      }
-    } finally {
-      await Promise.all(running.map(server => server.stop()));
-      rmSync(cwd, { recursive: true, force: true });
-    }
+    const asked = await compare(source, requests(routes, new Random(id)), ["node", "c"], `seed ${id}`);
+    compared += asked;
   });
   t.diagnostic(`${compared} requests compared`);
   assert.ok(compared > count * 20, "too few requests");
