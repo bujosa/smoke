@@ -3931,6 +3931,14 @@ pub fn emit_expr(expr: &Expr, ctx: &EmitCtx) -> String {
                         "chars" if args.is_empty() => {
                             return format!("Array.from(String({}))", obj_js);
                         }
+                        // A count below zero is 0, as in `take`.
+                        "repeat"
+                            if args.len() == 1
+                                && !matches!(args[0].value.kind, ExprKind::Int(0..)) =>
+                        {
+                            let count = emit_expr(&args[0].value, ctx);
+                            return format!("({obj_js}).repeat(Math.max(0, {count}))");
+                        }
                         "sorted" if args.is_empty() => {
                             return format!(
                                 "[...({obj_js})].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)"

@@ -105,34 +105,6 @@ static const char *ae_param_I64(AeArena *a, const char *s, const char *name, int
   *out = *s == '-' ? -n : n;
   return NULL;
 }
-/* Number() of JavaScript, for a text that is not empty. */
-static bool ae_number(const char *s, size_t len, double *out) {
-  static const char bases[] = "xXoObB";
-  const char *base = len > 2 && *s == '0' ? strchr(bases, s[1]) : NULL;
-  if (base && *base) {
-    int each = base < bases + 2 ? 16 : base < bases + 4 ? 8 : 2;
-    *out = 0;
-    for (size_t i = 2; i < len; ++i) {
-      int digit = ae_hex_val(s[i]);
-      if (digit < 0 || digit >= each) return false;
-      *out = *out * each + digit;
-    }
-    return true;
-  }
-  size_t i = *s == '-' || *s == '+', digits = 0;
-  for (; i < len && isdigit((unsigned char)s[i]); ++i) ++digits;
-  if (i < len && s[i] == '.') for (++i; i < len && isdigit((unsigned char)s[i]); ++i) ++digits;
-  if (!digits) return false;
-  if (i < len && (s[i] == 'e' || s[i] == 'E')) {
-    ++i;
-    if (i < len && (s[i] == '-' || s[i] == '+')) ++i;
-    if (i == len) return false;
-    while (i < len && isdigit((unsigned char)s[i])) ++i;
-  }
-  if (i < len) return false;
-  *out = strtod(s, NULL);
-  return true;
-}
 static const char *ae_param_F64(AeArena *a, const char *s, const char *name, double *out) {
   if (!s) return ae_param_missing(a, name);
   const char *text = ae_str_trim(a, s);

@@ -1786,7 +1786,7 @@ fn browser_map_points_at_exact_oki_lines() {
                 "let mark",
             ),
             point(
-                "return mark.repeat(n);",
+                "return (mark).repeat(Math.max(0, n));",
                 "lib/format.oki",
                 "mark.repeat(n)",
                 "mark.repeat(n)",
@@ -2039,7 +2039,7 @@ fn minified_builds_keep_exact_maps() {
             ),
             // This one follows the star on its line: columns count UTF-16 units.
             point(
-                "return mark.repeat(n);",
+                "return(mark).repeat(Math.max(0,n));",
                 "lib/format.oki",
                 "mark.repeat(n)",
                 "mark.repeat(n)",
@@ -2090,9 +2090,11 @@ fn minified_builds_keep_exact_maps() {
             point("function mount_Kit(root,", "app.oki", "view Kit", "Kit {"),
         ],
     );
-    let (line, column, _) = map.origin_of(&js, "return mark.repeat(n);");
+    let (line, column, _) = map.origin_of(&js, "return(mark).repeat(Math.max(0,n));");
     let text = js.split('\n').nth(line).expect("the line exists");
-    let bytes = text.find("return mark.repeat(n);").expect("found above");
+    let bytes = text
+        .find("return(mark).repeat(Math.max(0,n));")
+        .expect("found above");
     assert_eq!(
         column,
         text[..bytes].chars().count() + 1,

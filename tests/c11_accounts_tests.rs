@@ -184,12 +184,12 @@ fn parallel_transactions_do_not_mix() {
 
 #[test]
 fn a_build_names_the_expression_c_cannot_compile() {
-    let source = "service Api {\n  @get \"/a\" fn a(x: String) -> List<String> {\n    [x].flat_map((n) => [n])\n  }\n}\n";
+    let source = "service Api {\n  @get \"/a\" fn a(x: Float) -> List<Float> {\n    [x].map((n) => math.sin(n))\n  }\n}\n";
     let analysis = analyze("gap.smoke", source);
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     assert!(emit_c(&analysis.program).is_err());
     let span = refused::take().expect("the place where C stopped").span;
-    assert!(source[span.start..span.end].contains("flat_map"));
+    assert!(source[span.start..span.end].contains("math.sin"));
 
     let dir = temp_dir("gap");
     let file: &Path = &dir.join("gap.smoke");
@@ -203,7 +203,7 @@ fn a_build_names_the_expression_c_cannot_compile() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!build.status.success());
     assert!(
-        message.contains("gap.smoke:3:") && message.contains("flat_map"),
+        message.contains("gap.smoke:3:") && message.contains("math.sin"),
         "{message}"
     );
 }

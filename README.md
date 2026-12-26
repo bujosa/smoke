@@ -5,7 +5,7 @@
 
 **See it before it burns.** One language for the server, the page and the phone, checked before it runs.
 
-Write models, services, reactive UI views, animations, and tests in clean **`.smoke`** files. **Smoke** is a **zero-dependency Rust compiler** (one `5.4 MB` file) that verifies types, effects, and client/server boundaries at compile time and emits:
+Write models, services, reactive UI views, animations, and tests in clean **`.smoke`** files. **Smoke** is a **zero-dependency Rust compiler** (one file of about 6 MB) that verifies types, effects, and client/server boundaries at compile time and emits:
 
 - **Polyglot Multi-Database Backends (`--target server`, `postgres`, `mysql`/`mariadb`, `mongo`)** — Built-in zero-setup **SQLite WAL** (plus isolated per-model `@db("store")` polyglot routing), dedicated pooled **PostgreSQL** (`pg`), **MariaDB / MySQL 8+** (`mysql2/promise`), and **MongoDB 6/7/8** (`mongodb`) server targets with ACID transactions, durable queues, full DDL/`$jsonSchema` + incremental delta migrations (`smoke migrate --dialect sqlite|postgres|mysql|mariadb|mongo`), and strong model contracts (`@db`, `@table`/`@collection`, `@timestamps`, `@soft_delete`, `@secret`, `@immutable`, `@check`).
 - **Modular Folder Barrels & Declarative HTTP Middleware** — Split large apps cleanly into `models/`, `middleware/`, `services/`, and `views/` folders (`import "./models"`, `import "./middleware" as mw`, `import "pkg/sub"` auto-resolve `index.smoke` / `mod.smoke` / `lib.smoke`) and compose zero-`next()`-bug filters (`@before "/api/*"`, `@after "/api/*"`, `@middleware` + `@use(...)`, `@on_error`, `http.ctx`/`set_ctx`/`set_response_header`/`set_cookie`) across **Node/Bun Server, Edge Workers, and Native C11** with zero bytes emitted when unused (see [`examples/middleware/`](examples/middleware/app.smoke)).
@@ -14,9 +14,9 @@ Write models, services, reactive UI views, animations, and tests in clean **`.sm
 - **First-Class `trait`, `impl` Methods, Interactive REPL & Pro LSP** — Declare reusable traits with optional default method bodies (`trait Printable { fn label(self) -> String  fn badge(self) -> String { "[{self.label()}]" } }`), implement them (`impl Printable for User`), constrain generics (`fn render<T: Printable + Billable>(item: T)`) with zero-overhead compile-time monomorphization across every backend including C11, attach inherent methods (`impl Rect`), explore interactively with `smoke repl`, iterate rapidly with `smoke test --filter <pattern> --watch`, and refactor across files with built-in LSP **Find All References**, **Workspace Rename**, **Inlay Type Hints**, and receiver dot-completion in VS Code & Cursor.
 - **Capability-Audited Package Registry & Official Ecosystem Packages** — Search and inspect local or HTTP/HTTPS registries (`smoke pkg search`, `smoke pkg info`), install SHA-256 verified packages with zero postinstall scripts (`smoke add smoke-money --registry https://... --version 1.0.0`), audit lockfiles (`smoke pkg audit --locked`), use 6 official pure/UI packages in [`packages/`](packages/README.md) (`smoke-validate`, `smoke-money`, `smoke-datetime`, `smoke-http`, `smoke-auth`, `smoke-ui`), or host your own registry, which is a folder with [Smokehouse](apps/smokehouse/README.md) as its page.
 - **Typed Raw SQL & First-Class `node:*` / `npm:*` Interop** — Escape to parameterized SQL whenever you need CTEs or custom joins via `db.sql("Model", query, [params]) -> List<Model>` (`db.read`, statically blocks mutating SQL with `E0305`) and `db.exec(query, [params]) -> Int` (`db.write`, auto `? -> $N` on PostgreSQL), and import Node built-ins or npm packages directly without wrapper files (`extern fn randomUUID() -> String from "node:crypto"`, `from "npm:stripe"`, `from "@scope/pkg"`).
-- **Zero-Toolchain Direct Native Binary (`--target bin`)** — Pure-Rust machine-code compiler emitting signed **macOS ARM64 Mach-O**, static **Linux x86_64/ARM64 ELF64**, and **Windows x86_64 PE32+** executables with zero-frame leaf functions, shrink-wrapped recursion, callee-saved call temps, magic-number strength reduction, and fused bit-test/compare branches. Compiles in **~5–7 ms** into a **`~16 KB` standalone executable** with **zero `clang`, zero `rustc`, zero linker, and zero `codesign`**—outperforming Go 1.26 on CPU compute (`252.5 ms` vs `261.9 ms`).
+- **Zero-Toolchain Direct Native Binary (`--target bin`)** — Pure-Rust machine-code compiler emitting signed **macOS ARM64 Mach-O**, static **Linux x86_64/ARM64 ELF64**, and **Windows x86_64 PE32+** executables with zero-frame leaf functions, shrink-wrapped recursion, callee-saved call temps, magic-number strength reduction, and fused bit-test/compare branches. Compiles in **~5–7 ms** into a **`~16 KB` standalone executable** with **zero `clang`, zero `rustc`, zero linker, and zero `codesign`**. It takes programs of numbers and refuses the rest, with the line and the reason.
 - **Smart Auto-Native (`--target auto`)** — Automatically picks `--target bin` (pure compute), `--target c` (REST, RPC, SQLite WAL / pooled `libpq` Postgres, native SSE `on_live`, and full-stack Web SPA + API single binary), or falls back seamlessly to `--target server` / `--target all` for WebSockets/AI apps.
-- **Full-Stack Native C11 + LLVM (`--target c`)** — Compiles APIs **and full multi-module Web + RPC + Middleware + DB apps** (including an 11-file Netflix clone into **one `246 KB` binary running in `3.2 MB` RSS**, a 16-vehicle cross-faceted automotive catalog into **`181 KB`**, full-stack todo into **`116 KB`**, and `hello` into **`68 KB`** serving **308k+ req/s** at **`2.17 MB` RSS**) with a multi-core 256-batch `kqueue`/`epoll` + Linux `SO_REUSEPORT` reactor, lock-free per-thread `SQLITE_OPEN_NOMUTEX` WAL readers, O(1) `PRAGMA user_version` warm boot (`6.9 ms` to HTTP 200), 64-shard zero-churn `@cache` (`X-Smoke-Cache`), native `db.sql`/`db.exec`, native `@worker` + `@every` + 5-field `@cron` + `queue.*` + `/_smoke/queues` background thread, **native RFC 6455 bidirectional WebSockets** (`on_channel` / `realtime.publish` / `realtime.presence` / `/_smoke/ws`), native `net.get`/`net.post` (`dlopen` `libcurl`), **native `ai.complete`/`ai.extract`/`ai.stream`/`ai.cosine`**, native binary & multipart file uploads (`/_smoke/upload` + `/_smoke/files/:key`, `SMOKE_UPLOAD_ACCESS=private`), native `List.sorted`/`take`/`skip`/`reverse`, RFC-compliant `HEAD` responses, native `on_live` SSE streaming (`/_smoke/events`), enums, `trait` & `impl` methods, `@before`/`@after`/`@middleware`/`@use`/`@on_error`, zero-header `dlopen` **SQLite WAL** (`.smoke-data`) + pooled **`libpq` PostgreSQL** (`SMOKE_PG_POOL`), pre-gzipped embedded static SPA & OpenAPI assets, HMAC-SHA256 `@auth`, `@rate_limit`, and `smoke deploy --native` (~10 MB Alpine container).
+- **Full-Stack Native C11 + LLVM (`--target c`)** — Compiles APIs **and full multi-module Web + RPC + Middleware + DB apps** (the [streaming app](https://github.com/bujosa/smoke-flix) is one file of about 300 KB) with a multi-core 256-batch `kqueue`/`epoll` + Linux `SO_REUSEPORT` reactor, lock-free per-thread `SQLITE_OPEN_NOMUTEX` WAL readers, O(1) `PRAGMA user_version` warm boot (`6.9 ms` to HTTP 200), 64-shard zero-churn `@cache` (`X-Smoke-Cache`), native `db.sql`/`db.exec`, native `@worker` + `@every` + 5-field `@cron` + `queue.*` + `/_smoke/queues` background thread, **native RFC 6455 bidirectional WebSockets** (`on_channel` / `realtime.publish` / `realtime.presence` / `/_smoke/ws`), native `net.get`/`net.post` (`dlopen` `libcurl`), **native `ai.complete`/`ai.extract`/`ai.stream`/`ai.cosine`**, native binary & multipart file uploads (`/_smoke/upload` + `/_smoke/files/:key`, `SMOKE_UPLOAD_ACCESS=private`), native `List.sorted`/`take`/`skip`/`reverse`, RFC-compliant `HEAD` responses, native `on_live` SSE streaming (`/_smoke/events`), enums, `trait` & `impl` methods, `@before`/`@after`/`@middleware`/`@use`/`@on_error`, zero-header `dlopen` **SQLite WAL** (`.smoke-data`) + pooled **`libpq` PostgreSQL** (`SMOKE_PG_POOL`), pre-gzipped embedded static SPA & OpenAPI assets, HMAC-SHA256 `@auth`, `@rate_limit`, and `smoke deploy --native` (~10 MB Alpine container).
 - **Memory-Safe Native Rust (`--target native`)** — `#![forbid(unsafe_code)]` Rust/LLVM standalone binaries for compute CLIs and multi-threaded typed JSON HTTP services.
 - **Zero-Dependency WebAssembly (`--target wasm`)** — Direct WASM 1.0 binary emission (`module.wasm` + ESM loader + `.d.ts`) with zero-copy linear-memory vector kernels (`sumF64`, `dotF64`, `sumI64`).
 - **Native Zig (`--target zig`)** — Zig 0.13+ `main.zig` + `build.zig` with `ArenaAllocator`, `@Vector(4, f64)`/`@Vector(4, i64)` SIMD, and multi-threaded HTTP.
@@ -126,36 +126,62 @@ It writes ordinary Smoke source before the program is checked, so the same app r
 
 ---
 
-## Choose a Backend Target
+## Choose a Target
 
-Write one `.smoke` service and target the runtime that fits your workload:
+One `.smoke` program builds for all of these. Node.js is the reference, and **a target gives the same result or stops the build with the line and the reason**. CI compares them with [fixed and random programs](tests/same_everywhere.mjs) and with [random services](tests/same_services.mjs).
+
+| `--target` | What it makes | Status |
+| --- | --- | --- |
+| `server` | Web, API and jobs for Node.js or Bun, with SQLite | Stable |
+| `web`, `html` | The pages alone, as files or as one file | Stable |
+| `postgres` | The same server with PostgreSQL | Stable |
+| `console` | A program for the terminal | Stable |
+| `c` | One binary with the pages, the API and SQLite or PostgreSQL. Needs a C compiler | Beta. It refuses some code |
+| `bin` | A program of numbers as machine code, with no other tool | Beta. It refuses most code |
+| `edge` | A worker for Cloudflare or Deno | Beta |
+| `mobile`, `desktop`, `appkit` | An Expo project, or a macOS app | Beta |
+| `mysql`, `mongo` | The server with MariaDB, MySQL or MongoDB | Beta |
+| `native` | A console program in Rust. Needs `rustc` | Beta. Its HTTP server is experimental |
+| `wasm`, `zig` | Functions for WebAssembly, and Zig source | Experimental. They are not compared yet |
 
 ```sh
-smoke build app.smoke --target auto --minify     # Auto-picks direct bin, full-stack C11 binary, or JS server
-smoke build math.smoke --target bin --minify     # Direct Mach-O / ELF64 / PE32+ (~5ms, zero external tools!)
-smoke build app.smoke --target c --minify        # Single-binary C11 kqueue/epoll + Web SPA + RPC + mmap SQLite
-smoke deploy app.smoke --native --out deploy     # ~10 MB multi-stage Alpine native C11 container
-smoke build api.smoke --target native --minify   # Native Rust/LLVM (#![forbid(unsafe_code)])
-smoke build math.smoke --target wasm --minify    # Zero-dep binary .wasm + ESM loader + .d.ts
-smoke build api.smoke --target zig --minify      # Native Zig 0.13+ (ArenaAllocator + @Vector SIMD)
-smoke build api.smoke --target server --minify   # Full-stack Node.js / Bun server (SQLite WAL + polyglot @db)
-smoke build api.smoke --target postgres --minify # Dedicated pooled PostgreSQL server + schema.sql
-smoke build api.smoke --target mariadb --minify  # Dedicated pooled MariaDB/MySQL server + schema.sql
-smoke build api.smoke --target mongo --minify    # Dedicated MongoDB server + $jsonSchema mongosh script
-smoke build api.smoke --target edge --minify     # Cloudflare Workers / Deno / Web-Standard Fetch
+smoke build app.smoke --minify                   # the server and the pages
+smoke run math.smoke --target c                  # try a program with another target
+smoke build app.smoke --target c --minify        # one binary
+smoke deploy app.smoke --native --out deploy     # a small container with that binary
+smoke build app.smoke --target auto --minify     # the smallest one that accepts the program
 ```
 
 ---
 
-## Measured Benchmarks (Apple M5 Max)
+## Benchmarks
 
-| Workload / Metric | Smoke | Mainstream Baseline |
-| --- | --- | --- |
-| **CPU Compute** (`fib(40) + primes(500k)`) | **161.8 ms** (`--target wasm`, `0.5 KB`) · **181.8 ms** (`--target c`, `33 KB`) · **252.5 ms** (`--target bin`, `16.2 KB`, zero toolchain) | Rust `-O3` `176.4 ms` · Clang `-O3` `177.2 ms` · Go 1.26 `261.9 ms` (`2.4 MB`) · Bun JS `394.3 ms` · Node 24 JS `638.9 ms` |
-| **Real-World Catalog API** (`11.2 KB` cached / `4.5 KB` live SQLite WAL cross-faceted query, `181 KB` C11 binary) | **37,708 req/s** cached (`1.33 ms` p99) · **35,718 req/s** uncached live SQLite (`1.45 ms` p99) · **6.91 ms** warm boot (`3.14 MB` idle / `10.1 MB` peak RSS) | Go 1.26 + 16-conn WAL SQLite (`5.47 MB` binary): `18,439 req/s` cached · `24,234 req/s` uncached (`3.04 ms` p99) · `15.52 ms` warm boot (`36.4 MB` peak RSS) · Go pure RAM (no DB): `8.50 ms` warm boot |
-| **HTTP JSON API** (pipelined 16×8) | **308,695 req/s**, **p50 50 µs**, **2.17 MB RSS** (`67.5 KB` C11 binary) | Go 1.26 `net/http` `69,177 req/s`, p50 `228 µs`, `21.8 MB` RSS (`8.0 MB` binary) |
-| **Full-Stack Streaming App** (`bujosa/smoke-flix`) | **246 KB** C11 binary, **3.20 MB** idle / **3.75 MB** load RSS · **52.2 KB gz** client (`33 MB` browser heap, `436` DOM nodes) | Node 24 full-stack: `57.5 MB` idle / `83.5 MB` load RSS (**18× heavier**) |
-| **Edge Worker & Live True SSR** (`--target edge` / Bun 1.3) | **106,292 req/s** cached API (`7 µs` p50) · **6,320 req/s** live `39.6 KB` SSR HTML (`0.147 ms` p50, `38.1 KB gz` zero-Node worker) · **3,091 req/s** HTTP live SSR on Bun | Web-standard Fetch API (Cloudflare Workers / Deno / Bun) |
+`node scripts/bench-runtime.mjs` measures the Smoke rows again on your machine.
+
+Recursive `fib(40)` and the primes below 500,000, on an Apple M5 Max. The best of 20 runs, with the time to start:
+
+| Program | Time | Size |
+| --- | ---: | ---: |
+| Smoke, `--target native` | 432 ms | 323 KB |
+| Smoke, `--target c` | 435 ms | 33 KB |
+| Smoke, `--target bin` | 496 ms | 16 KB |
+| Smoke, `--target console` on Bun 1.3 | 638 ms | 15 KB |
+| Smoke, `--target console` on Node.js 24 | 1,012 ms | 15 KB |
+| Rust 1.80 with overflow checks | 428 ms | |
+| Go 1.26 | 405 ms | 2.4 MB |
+| Clang 21 `-O3` and Rust without checks | 280 ms | |
+
+A whole number that does not fit stops a compiled Smoke program, as in Rust with overflow checks. Go, Clang and Rust without checks would give a wrong number.
+
+`GET /hello`, which answers JSON, from a client on the same machine:
+
+| Server | 32 connections | 16 connections, 8 requests in line |
+| --- | ---: | ---: |
+| Smoke, `--target c` | 43,187 req/s | 218,973 req/s |
+| Smoke, `--target server` on Bun 1.3 | 28,582 req/s | |
+| Smoke, `--target server` on Node.js 24 | 20,997 req/s | 24,811 req/s |
+
+The client is one Node.js process, so the first column measures the client too.
 
 ---
 

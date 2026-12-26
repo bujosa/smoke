@@ -426,6 +426,9 @@ fn cmd_build(args: &Args) -> i32 {
                     let target = style.faint(&format!("[{}]", a.target));
                     println!("  {target} {}", a.path.display());
                 }
+                if let Some(note) = experimental(args.target, &res.program) {
+                    println!("  {}", style.faint(note));
+                }
             }
             0
         }
@@ -726,6 +729,27 @@ fn cmd_repl() -> i32 {
         }
     }
     0
+}
+
+/// What to know about a target whose output is not compared with the other ones.
+fn experimental(
+    target: aether::codegen::BuildTarget,
+    program: &aether::ast::Program,
+) -> Option<&'static str> {
+    use aether::codegen::BuildTarget;
+    let serves = || {
+        let service = |i: &_| matches!(i, aether::ast::Item::Service(_));
+        program.items.iter().any(service)
+    };
+    match target {
+        BuildTarget::Zig => Some(
+            "Experimental: the zig target can give another result. Use --target c for a binary.",
+        ),
+        BuildTarget::Native if serves() => {
+            Some("Experimental: use --target c for a service that other people reach.")
+        }
+        _ => None,
+    }
 }
 
 fn cmd_run(args: &Args) -> i32 {

@@ -173,7 +173,7 @@ true == true
   not on bin
 "😀a".slice(0, 1)
     �
-  not on c, native, bin
+  not on native, bin
 "hello".to_upper()
     HELLO
   not on bin
@@ -197,19 +197,19 @@ true == true
   not on bin
 "hello".slice(1, 3)
     el
-  not on c, native, bin
+  not on native, bin
 "hello".slice(1)
     ello
-  not on c, native, bin
+  not on native, bin
 "hello".slice(-2)
     lo
-  not on c, native, bin
+  not on native, bin
 "hello".slice(3, 1)
     
-  not on c, native, bin
+  not on native, bin
 "hello".slice(1, 99)
     ello
-  not on c, native, bin
+  not on native, bin
 "hello".index_of("l")
     2
   not on native, bin
@@ -218,16 +218,16 @@ true == true
   not on native, bin
 "a,b,c".split(",")
     ["a", "b", "c"]
-  not on c, native, bin
+  not on native, bin
 "a,b,c".split(",").len()
     3
-  not on c, native, bin
+  not on native, bin
 "".split(",").len()
     1
-  not on c, native, bin
+  not on native, bin
 "abc".split("")
     ["a", "b", "c"]
-  not on c, native, bin
+  not on native, bin
 "a-b-a".replace("a", "x")
     x-b-x
   not on bin
@@ -236,16 +236,16 @@ true == true
   not on bin
 "hello"[0]
     h
-  not on c, native, bin
+  not on native, bin
 "hello"[-1]
     [exit 1] error: there is no character -1 in a text of 5
-  not on c, native, bin
+  not on native, bin
 "ab".repeat(3)
     ababab
-  not on c, native, bin
+  not on native, bin
 "ab".repeat(0)
     
-  not on c, native, bin
+  not on native, bin
 "7".pad_start(3, "0")
     007
   not on native, bin
@@ -254,55 +254,55 @@ true == true
   not on native, bin
 "42".parse_int().unwrap_or(0)
     42
-  not on c, native, bin
+  not on native, bin
 "4x".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 " 42 ".parse_int().unwrap_or(-1)
     42
-  not on c, native, bin
+  not on native, bin
 "4.5".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "-7".parse_int().unwrap_or(0)
     -7
-  not on c, native, bin
+  not on native, bin
 "+7".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "0x10".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "1e3".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "99999999999999999999".parse_int().unwrap_or(-1)
     -1
-  not on c, native, bin
+  not on native, bin
 "4.5".parse_float().unwrap_or(0.0)
     4.5
-  not on c, native, bin
+  not on native, bin
 "4".parse_float().unwrap_or(0.0)
     4
-  not on c, native, bin
+  not on native, bin
 ".5".parse_float().unwrap_or(-1.0)
     0.5
-  not on c, native, bin
+  not on native, bin
 "1e3".parse_float().unwrap_or(-1.0)
     1000
-  not on c, native, bin
+  not on native, bin
 "abc".parse_float().unwrap_or(-1.0)
     -1
-  not on c, native, bin
+  not on native, bin
 "NaN".parse_float().unwrap_or(-1.0)
     -1
-  not on c, native, bin
+  not on native, bin
 "inf".parse_float().unwrap_or(-1.0)
     -1
-  not on c, native, bin
+  not on native, bin
 "".is_empty()
     true
   not on native, bin
@@ -337,10 +337,10 @@ let x = 123456789012.5 ;; "{x}"
   not on bin
 "a b".split(" ").join("-")
     a-b
-  not on c, native, bin
+  not on native, bin
 "hello world".split(" ").map((w) => w.to_upper()).join(" ")
     HELLO WORLD
-  not on c, native, bin
+  not on native, bin
 
 "😀" < "！"
     true
@@ -354,6 +354,90 @@ let x = 123456789012.5 ;; "{x}"
 "a b" == "a b"
     true
   not on bin
+"ab".repeat(-1) + "|"
+    |
+  not on native, bin
+let n = 2 ;; "é".repeat(n - 5) + "ñ😀".repeat(n)
+    ñ😀ñ😀
+  not on native, bin
+"héllo 😀".chars()
+    ["h", "é", "l", "l", "o", " ", "😀"]
+  not on native, bin
+"".chars()
+    []
+  not on native, bin
+"añb".split("")
+    ["a", "ñ", "b"]
+  not on native, bin
+"\u{1F600} \u00e9 \ud83d\ude00 \x41 \u{7B}n}"
+    😀 é 😀 A {n}
+"a, b,, c".split(", ")
+    ["a", "b,", "c"]
+  not on native, bin
+"aXbXc".split("X").reverse().join("X")
+    cXbXa
+  not on native, bin
+"añb😀c".slice(1, 5)
+    ñb😀
+  not on native, bin
+"añb😀c".slice(-3)
+    😀c
+  not on native, bin
+"añb😀c".slice(4)
+    �c
+  not on native, bin
+"abc".slice(-99, 2)
+    ab
+  not on native, bin
+"abc".slice(1, -1)
+    b
+  not on native, bin
+"añ😀"[1]
+    ñ
+  not on native, bin
+let s = "abc" ;; s[s.len() - 1] + s[0]
+    ca
+  not on native, bin
+let s = "abc" ;; s[s.len()]
+    [exit 1] error: there is no character 3 in a text of 3
+  not on native, bin
+"\u{a0}\u{3000} x \u{feff}".trim().len()
+    1
+  not on bin
+" -007 ".parse_int()
+    some(-7)
+  not on native, bin
+"9007199254740991".parse_int()
+    some(9007199254740991)
+  not on native, bin
+"9007199254740992".parse_int()
+    none
+  not on native, bin
+"0x1F".parse_float()
+    some(31)
+  not on native, bin
+"0b101".parse_float()
+    some(5)
+  not on native, bin
+"-0x1".parse_float()
+    none
+  not on native, bin
+" 5. ".parse_float()
+    some(5)
+  not on native, bin
+"+.5e1".parse_float()
+    some(5)
+  not on native, bin
+"1e400".parse_float()
+    none
+  not on native, bin
+"5e".parse_float()
+    none
+  not on native, bin
+"-0".parse_float()
+    some(0)
+  not on native, bin
+
 ## Lists
 [3, 1, 2]
     [3, 1, 2]
@@ -459,13 +543,13 @@ let x = 123456789012.5 ;; "{x}"
   not on native, bin
 [1, 2, 3].slice(1)
     [2, 3]
-  not on c, native, bin
+  not on native, bin
 [1, 2, 3].slice(0, 2)
     [1, 2]
-  not on c, native, bin
+  not on native, bin
 [1, 2, 3].slice(-2)
     [2, 3]
-  not on c, native, bin
+  not on native, bin
 [1, 2, 3].reverse()
     [3, 2, 1]
   not on native, bin
@@ -498,10 +582,10 @@ let x = 123456789012.5 ;; "{x}"
   not on native, bin
 [[1], [2, 3]].flat()
     [1, 2, 3]
-  not on c, native, bin
+  not on native, bin
 [1, 2].flat_map((n) => [n, n])
     [1, 1, 2, 2]
-  not on c, native, bin
+  not on native, bin
 [1, 2, 3][0]
     1
   not on bin
@@ -516,16 +600,25 @@ let x = 123456789012.5 ;; "{x}"
   not on bin
 (0..3).len()
     3
-  not on c, native, bin
+  not on native, bin
 0..3
     [0, 1, 2]
-  not on c, native, bin
+  not on native, bin
 0..=3
     [0, 1, 2, 3]
-  not on c, native, bin
+  not on native, bin
+5..2
+    []
+  not on native, bin
+-2..=1
+    [-2, -1, 0, 1]
+  not on native, bin
+(1..=4).filter((n) => n % 2 == 0).sum()
+    6
+  not on native, bin
 (0..3).map((n) => n * n)
     [0, 1, 4]
-  not on c, native, bin
+  not on native, bin
 let xs = [1, 2] ;; "xs {xs}"
     xs [1, 2]
   not on bin
@@ -552,6 +645,52 @@ let mut xs = [1, 2] ; xs[0] = 9 ;; xs
   not on bin
 let mut xs = [1, 2] ; xs[5] = 9 ;; xs.len()
     [exit 1] error: there is no item 5 in a list of 2
+  not on bin
+
+[1, 2, 3, 4].slice(-3, -1)
+    [2, 3]
+  not on native, bin
+[1, 2, 3, 4].slice(2, 1)
+    []
+  not on native, bin
+let n = 9 ;; [1, 2].slice(n)
+    []
+  not on native, bin
+[[1], [], [2, 3]].flat().len()
+    3
+  not on native, bin
+[[[1]], [[2]]].flat()
+    [[1], [2]]
+  not on native, bin
+["a b", "c"].flat_map((t) => t.split(" "))
+    ["a", "b", "c"]
+  not on native, bin
+fn double(n: Int) -> Int { n * 2 } ;; [1, 2].map(double)
+    [2, 4]
+  not on native, bin
+fn even(n: Int) -> Bool { n % 2 == 0 } ;; [1, 2, 4].filter(even)
+    [2, 4]
+  not on native, bin
+fn add(a: Int, b: Int) -> Int { a + b } ;; [1, 2, 4].reduce(10, add)
+    17
+  not on native, bin
+let k = 3 ;; [1, 2].map((n) => { let m = n * k ; m + 1 })
+    [4, 7]
+  not on native, bin
+[1, 2, 3].map((n) => { if n > 1 { return n * 10 } ; n })
+    [1, 20, 30]
+  not on native, bin
+[3, 1, 2].sorted((a, b) => { let d = b - a ; d })
+    [3, 2, 1]
+  not on native, bin
+let x: Option<Int> = none ;; none == x
+    true
+  not on native, bin
+let xs: List<Int> = [] ;; [] == xs
+    true
+  not on bin
+let xs = [1] ;; xs != []
+    true
   not on bin
 
 ## Maps
@@ -652,7 +791,7 @@ some(3) == some(3)
   not on bin
 let x: Option<Int> = none ;; x == none
     true
-  not on c, native, bin
+  not on native, bin
 fn f(n: Int) -> Result<Int, String> { if n > 0 { ok(n) } else { err("low") } } ;; f(1)
     ok(1)
   not on bin

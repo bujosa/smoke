@@ -343,9 +343,59 @@ fn main() {
 }
 --- prints
 [exit 1] error: n is too small
---- not on c, line 3: this target cannot compile this part yet
 --- not on native, line 3: this target cannot compile this part yet
 --- not on bin, line 3: this target cannot compile this part yet
+
+=== A failed comparison shows both values
+fn main() {
+  let names = ["Ana", "Luis"]
+  assert names[0] == "Ana"
+  assert names.len() == 2
+  assert names == ["Ana"]
+}
+--- prints
+[exit 1] error: Assertion failed: names == ["Ana"]
+  left:  ["Ana", "Luis"]
+  right: ["Ana"]
+--- not on native, line 3: this target cannot compile this part yet
+--- not on bin, line 2: this target cannot compile this part yet
+
+=== A failed comparison of enums
+enum Size { Small, Large(Int) }
+fn main() {
+  assert Size.Large(2) != Size.Small
+  assert Size.Small == Size.Large(3)
+}
+--- prints
+[exit 1] error: Assertion failed: Size.Small == Size.Large(3)
+  left:  "Small"
+  right: Large(3)
+--- not on native, line 1: this target cannot compile this part yet
+--- not on bin, line 1: this target cannot compile this part yet
+
+=== Every item runs a function
+fn show(n: Int) { print("item {n}") }
+fn main() {
+  let mut total = 0
+  [3, 4].for_each((n) => print(n * 2))
+  [5].for_each(show)
+  for part in "a=1;b=22;c".split(";") {
+    let sides = part.split("=")
+    if sides.len() < 2 { continue }
+    total += sides[1].parse_int().unwrap_or(0)
+    print("{sides[0]}: {sides[1].repeat(2)}")
+  }
+  print(total)
+}
+--- prints
+6
+8
+item 5
+a: 11
+b: 2222
+23
+--- not on native, line 4: this target cannot compile this part yet
+--- not on bin, line 1: this target cannot compile this part yet
 
 === Whole-number keys come first in a map
 fn main() {

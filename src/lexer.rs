@@ -645,6 +645,7 @@ impl<'a> Lexer<'a> {
             }
             if ch == '\\' && self.pos < self.bytes.len() {
                 has_escapes = true;
+                let at = self.pos - 1;
                 let esc = self.src[self.pos..].chars().next().unwrap();
                 self.pos += esc.len_utf8();
                 match esc {
@@ -654,6 +655,12 @@ impl<'a> Lexer<'a> {
                     '"' => value.push('"'),
                     '\\' => value.push('\\'),
                     '{' => value.push('\u{E000}'), // unambiguous sentinel for escaped brace
+                    'u' | 'x' => match self.lex_code_point(esc) {
+                        Some('{') => value.push('\u{E000}'),
+                        Some(ch) => value.push(ch),
+                        None => self.wrong_escape(at, esc),
+                    },
+                    'a'..='z' | 'A'..='Z' | '0'..='9' => self.wrong_escape(at, esc),
                     other => value.push(other),
                 }
             } else {
@@ -686,6 +693,59 @@ impl<'a> Lexer<'a> {
             newline_before: false,
             has_escapes,
         }
+    }
+
+    /// The character of `\u{1F600}`, `\u00e9` or `\x1b`, after its letter. An emoji can
+    /// come in the two halves that JSON writes, `\ud83d\ude00`.
+    fn lex_code_point(&mut self, letter: char) -> Option<char> {
+        let start = self.pos;
+        let rest = &self.src[start..];
+        let hex = |text: &str| {
+            let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+            digits.then(|| u32::from_str_radix(text, 16).ok()).flatten()
+        };
+        let (code, len) = if letter == 'x' {
+            (hex(rest.get(..2)?)?, 2)
+        } else if let Some(inside) = rest.strip_prefix('{') {
+            let end = inside.find('}').filter(|end| *end <= 6)?;
+            (hex(&inside[..end])?, end + 2)
+        } else {
+            let first = hex(rest.get(..4)?)?;
+            let second = rest.get(4..10).and_then(|t| hex(t.strip_prefix("\\u")?));
+            match second {
+                Some(low @ 0xDC00..=0xDFFF) if (0xD800..0xDC00).contains(&first) => {
+                    (0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00), 10)
+                }
+                _ => (first, 4),
+            }
+        };
+        let ch = char::from_u32(code)?;
+        self.pos = start + len;
+        Some(ch)
+    }
+
+    fn wrong_escape(&mut self, at: usize, letter: char) {
+        let rest = self.src[self.pos..].split(['"', '\n']).next().unwrap_or("");
+        if let (true, Some(end)) = (rest.starts_with('{') && letter == 'u', rest.find('}')) {
+            self.pos += end + 1;
+        }
+        let span = self.mk_span(at, self.pos);
+        let (message, hint) = if matches!(letter, 'u' | 'x') {
+            (
+                format!("'\\{letter}' needs the number of a character"),
+                "Write it as in \\u{1F600} or \\u00e9.",
+            )
+        } else {
+            (
+                format!("There is no '\\{letter}' in a text"),
+                "Write \\\\ for a backslash. A text also has \\n, \\t, \\r, \\\", \\{ and \\u{1F600}.",
+            )
+        };
+        let mut wrong = Diagnostic::error("E0004", "syntax", message, span).with_hint(hint);
+        if !matches!(letter, 'u' | 'x') {
+            wrong = wrong.with_fix("Write the backslash", span, format!("\\\\{letter}"));
+        }
+        self.diagnostics.push(wrong);
     }
 
     fn lex_raw_string(&mut self) -> Token {

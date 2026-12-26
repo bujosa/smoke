@@ -3,12 +3,6 @@
    JavaScript server. A request body goes through ae_json_ok once. The decoders
    then walk it without checking the grammar again. */
 
-static int ae_hex_val(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 static inline const char *ae_json_ws(const char *p) {
   while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
   return p;

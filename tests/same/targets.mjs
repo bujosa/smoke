@@ -18,8 +18,9 @@ const run = (command, args, options = {}) => new Promise(done => {
 /** What the program printed, how it ended, and its message when it stopped. */
 async function finish(command, args) {
   const { code, stdout, stderr } = await run(command, args, { timeout: 20000 });
-  const why = stderr.split("\n").find(line => line.trim()) ?? "";
-  return code === 0 ? stdout : `${stdout}[exit ${code}] ${why}\n`;
+  // Only JavaScript can hold half of an emoji. Inside a list it shows its number.
+  const shown = stdout.replace(/\\ud[89a-f][0-9a-f]{2}/g, "\ufffd");
+  return code === 0 ? shown : `${shown}[exit ${code}] ${stderr.trim()}\n`;
 }
 
 /**

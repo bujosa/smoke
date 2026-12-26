@@ -23,6 +23,19 @@ impl CScope<'_> {
         })
     }
 
+    /// A C text with the value as it is shown inside another one.
+    pub(super) fn quoted(&mut self, value: &str, ty: &CTy) -> Result<String, &'static str> {
+        let text = self.text(value, ty)?;
+        Ok(match ty {
+            CTy::Str => format!("ae_quoted(__a, {text})"),
+            CTy::Enum(n) if has_payload(self.models.enums[n.as_str()]) => {
+                format!("({value}.payload ? {text} : ae_quoted(__a, {text}))")
+            }
+            CTy::Enum(_) => format!("ae_quoted(__a, {text})"),
+            _ => text,
+        })
+    }
+
     /// A statement that writes a value inside another one.
     fn nested(&mut self, of: &str, ty: &CTy) -> Result<String, &'static str> {
         Ok(match ty {

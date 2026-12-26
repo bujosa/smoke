@@ -72,12 +72,13 @@ export class Places {
           () => `same(${of(LIST)})`,
           () => `pick(${this.number()} > 3, ${of(LIST)}, ${of(LIST)})`,
           () => `grow(${of(LIST)}, ${this.number()})`,
-          ...(this.lists ? [] : [() => `${of(LIST)}.concat(${of(LIST)})`, () => `${of(LIST)}.map((q) => q + 1)`, () => `${of(LIST)}.take(2)`]));
+          ...(this.lists ? [] : [() => `${of(LIST)}.concat(${of(LIST)})`, () => `${of(LIST)}.map((q) => q + 1)`, () => `${of(LIST)}.take(2)`, () => `${of(ROWS)}.flat()`]));
       }
       case ROWS: {
         const plain = () => `[${times(r.int(1, 2), () => of(LIST)).join(", ")}]`;
         return r.one(plain, plain, () => `twice(${of(LIST)})`, () => `rows(${this.number()})`,
-          ...(this.lists ? [] : [() => `${of(ROWS)}.reverse()`, () => `${of(ROWS)}.filter((q) => q.len() > 1)`]));
+          ...(this.lists ? [] : [() => `${of(ROWS)}.reverse()`, () => `${of(ROWS)}.filter((q) => q.len() > 1)`, () => `${of(ROWS)}.slice(1)`,
+            () => `${of(ROWS)}.flat_map((q) => [q, q])`, () => `${of(ROWS)}.map((q) => { let w = q\n w })`]));
       }
       case MAP: return box && r.chance(0.2) ? `${box}.m` : entries(["a", "b", "2", "10"], () => this.number());
       case LISTS: return entries(["a", "b", "2"], () => of(LIST));

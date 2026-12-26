@@ -3281,3 +3281,96 @@ fn f() -> Int {
 >>>>>>>> says
 2: E0111 Type mismatch in variable 'n': expected 'Int', found 'String'
    Write a number, without quotes: 2.
+
+######## escape_regex
+fn digits(text: String) -> Bool {
+  text.matches("\d+")
+}
+>>>>>>>> says
+2: E0004 There is no '\d' in a text
+   Write \\ for a backslash. A text also has \n, \t, \r, \", \{ and \u{1F600}.
+2: E0114 Type 'String' has no method 'matches'
+   Available methods on 'String': len, is_empty, trim, to_lower, to_upper, toLowerCase, toUpperCase, to_string, contains, includes, starts_with, ends_with, startsWith, endsWith, slice, split, replace, replace_all, replaceAll, pad_start, pad_end, padStart, padEnd, index_of, indexOf, char_at, charAt, chars, repeat, parse_int, parse_float.
+>>>>>>>> smoke fix
+fn digits(text: String) -> Bool {
+  text.matches("\\d+")
+}
+(another error is left)
+
+######## escape_known
+fn line() -> String {
+  "caf\u00e9 \u{1F600} \x1b[0m\t\"ok\"\\"
+}
+>>>>>>>> says
+it is right
+
+######## call_a_value
+fn f(total: Int) -> Int {
+  total(2)
+}
+>>>>>>>> says
+2: E0111 'total' is a value of type 'Int' here, not a function
+   Write 'total' without the parentheses.
+
+######## none_is_a_name
+fn f() -> Int {
+  let none = 1
+  none
+}
+>>>>>>>> says
+2: E0036 'none' is the missing value and cannot be used as a name
+   Rename 'none' (for example 'nothing').
+
+######## write_in_text
+fn f() -> String {
+  let mut word = "hola"
+  word[0] = "H"
+  word
+}
+>>>>>>>> says
+3: E0112 The characters of a text cannot change
+   Build a new text, for example with .replace("a", "b").
+
+######## int_with_exponent
+fn f() -> Int {
+  1e21
+}
+>>>>>>>> says
+2: E0111 Type mismatch in return value of function 'f': expected 'Int', found 'Float'
+   This value is a Float, and '/' always gives a Float. Use floor(), ceil() or round() to get an Int, or declare Float.
+
+######## int_too_large
+fn f() -> Int {
+  123456789012345678901
+}
+>>>>>>>> says
+2: E0005 123456789012345678901 does not fit in an Int
+   The largest Int is 9007199254740991. Write a Float, 123456789012345678901.0, for an approximate number, or quotes for a code that is not used to calculate.
+>>>>>>>> smoke fix
+fn f() -> Int {
+  123456789012345678901.0
+}
+(another error is left)
+
+######## missing_fields
+model Task {
+  id: String
+  title: String
+  done: Bool
+}
+fn f() -> Task {
+  Task(id: "1")
+}
+>>>>>>>> says
+7: E0106 Missing required field 'title' when constructing model 'Task'
+   Pass 'title: <String>' to Task().
+7: E0106 Missing required field 'done' when constructing model 'Task'
+   Pass 'done: <Bool>' to Task().
+
+######## list_to_string
+fn f(xs: List<Int>) -> String {
+  xs.to_string()
+}
+>>>>>>>> says
+2: E0114 Type 'List<Int>' has no method 'to_string'
+   Write the value inside a text: "{value}".

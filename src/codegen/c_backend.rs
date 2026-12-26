@@ -17,6 +17,7 @@
 
 mod decode;
 mod routes;
+mod texts;
 mod values;
 
 use super::console;
@@ -857,6 +858,7 @@ pub fn emit_c(orig_program: &Program) -> Result<String, &'static str> {
 
     let mut out = String::new();
     out.push_str(C_PRELUDE);
+    out.push_str(C_TEXT);
     out.push_str(C_MAP);
     out.push_str(C_JSON);
 
@@ -3069,7 +3071,12 @@ impl<'a> CScope<'a> {
             }
             Stmt::Return { value: None, .. } => self.pending.push_str("  return;\n"),
             Stmt::Expr(e) => self.statement_expr(e, is_tail)?,
-            _ => return Err(C_LIMIT),
+            Stmt::Assert {
+                cond,
+                message,
+                text,
+                ..
+            } => self.assertion(cond, message.as_ref(), text)?,
         }
         Ok(())
     }
@@ -3196,17 +3203,12 @@ impl<'a> CScope<'a> {
                 };
                 (pa, pb, String::new(), cond)
             } else if args.len() == 1 {
-                let ExprKind::Lambda { params, body } = &args[0].value.kind else {
-                    return Err(C_LIMIT);
-                };
-                if params.len() != 2 {
-                    return Err(C_LIMIT);
-                }
+                let (params, body) = self.callback(&args[0].value, 2)?;
                 let saved = self.locals.clone();
                 let pa = self.alloc(&params[0], elem.clone());
                 let pb = self.alloc(&params[1], elem.clone());
                 let start = self.pending.len();
-                let (val, vt) = self.expr(body)?;
+                let (val, vt) = self.callback_value(&body)?;
                 let setup = self.pending.split_off(start);
                 self.locals = saved;
                 if !matches!(vt, CTy::Int | CTy::Float) {
@@ -3285,10 +3287,8 @@ impl<'a> CScope<'a> {
             ));
         }
         if field == "reduce" && args.len() == 2 {
-            let ExprKind::Lambda { params, body } = &args[1].value.kind else {
-                return Err(C_LIMIT);
-            };
-            let [total, item] = params.as_slice() else {
+            let (params, body) = self.callback(&args[1].value, 2)?;
+            let [total, item] = &*params else {
                 return Err(C_LIMIT);
             };
             let (first, acc) = self.expr(&args[0].value)?;
@@ -3297,7 +3297,10 @@ impl<'a> CScope<'a> {
             let name = self.alloc(total, acc.clone());
             let el = self.alloc(item, elem.clone());
             let start = self.pending.len();
-            let value = self.typed_expr(body, acc.clone())?;
+            let prev = self.expected_ret.replace(acc.clone());
+            let value = self.callback_value(&body);
+            self.expected_ret = prev;
+            let (value, _) = value?;
             let setup = self.pending.split_off(start);
             self.locals = saved;
             self.pending.push_str(&format!(
@@ -3307,21 +3310,54 @@ impl<'a> CScope<'a> {
             ));
             return Ok((name, acc));
         }
-        let ExprKind::Lambda { params, body } = &args.first().ok_or(C_LIMIT)?.value.kind else {
-            return Err(C_LIMIT);
-        };
-        if params.len() != 1 {
-            return Err(C_LIMIT);
+        if field == "slice" && (1..=2).contains(&args.len()) {
+            let from = self.typed_expr(&args[0].value, CTy::Int)?;
+            let to = match args.get(1) {
+                Some(arg) => self.typed_expr(&arg.value, CTy::Int)?,
+                None => format!("(int64_t){xs}.len"),
+            };
+            let (dest, from_at, to_at) = (self.fresh("part"), self.fresh("from"), self.fresh("to"));
+            self.pending.push_str(&format!(
+                "  size_t {from_at} = ae_edge({from}, {xs}.len), {to_at} = ae_edge({to}, {xs}.len);\n  {} {dest} = {{0}};\n  if ({to_at} > {from_at}) {{ {dest}.len = {dest}.cap = {to_at} - {from_at}; {dest}.data = ae_arena_copy(__a, {xs}.data + {from_at}, {dest}.len * sizeof(*{xs}.data)); }}\n",
+                ty.c_type()
+            ));
+            return Ok((dest, ty));
         }
+        if field == "flat" && args.is_empty() {
+            let inner = match elem.element() {
+                Ok(inner) => inner,
+                Err(_) => return Ok((xs, ty)),
+            };
+            return Ok(self.joined(&xs, &elem, &inner));
+        }
+        let (params, body) = self.callback(&args.first().ok_or(C_LIMIT)?.value, 1)?;
         let i = self.fresh("i");
         let dest = self.fresh("items");
         let saved = self.locals.clone();
         let el = self.alloc(&params[0], elem.clone());
         let start = self.pending.len();
-        let (val, vt) = self.expr(body)?;
+        let (val, vt) = self.callback_value(&body)?;
         let setup = self.pending.split_off(start);
         self.locals = saved;
+        if field == "for_each" {
+            self.pending.push_str(&format!(
+                "  for (size_t {i}=0; {i}<{xs}.len; ++{i}) {{\n    {} {el} = {xs}.data[{i}];\n    (void){el};\n{setup}    (void)({val});\n  }}\n",
+                elem.c_type()
+            ));
+            return Ok(("0".into(), CTy::Void));
+        }
         let (ret, init, step) = match field {
+            "flat_map" => {
+                let inner = vt.element()?;
+                let list = CTy::list_of(inner.clone());
+                self.reg.register(&list);
+                let part = self.fresh("part");
+                (
+                    list,
+                    "{0}".into(),
+                    format!("{} {part} = {val};\n    for (size_t j=0; j<{part}.len; ++j) AE_PUSH(__a, {dest}, {part}.data[j]);", vt.c_type()),
+                )
+            }
             "map" | "filter" => {
                 let (list, item) = if field == "filter" {
                     (ty, format!("if ({val}) {dest}.data[{dest}.len++] = {el};"))
@@ -3571,6 +3607,9 @@ impl<'a> CScope<'a> {
             ExprKind::Index { object, index } => {
                 let (mut obj, ty) = self.expr(object)?;
                 let (idx, _) = self.expr(index)?;
+                if ty == CTy::Str {
+                    return Ok((format!("ae_str_at(__a, {obj}, {idx})"), CTy::Str));
+                }
                 if let CTy::Map(val) = ty {
                     let sfx = val.tag_suffix()?;
                     return Ok((format!("(*ae_map_{sfx}_at({obj}, {idx}))"), *val));
@@ -3588,6 +3627,16 @@ impl<'a> CScope<'a> {
                     UnaryOp::Not => Ok((format!("(!({v}))"), CTy::Bool)),
                 }
             }
+            ExprKind::Binary {
+                left,
+                op: op @ (BinaryOp::Eq | BinaryOp::Neq),
+                right,
+            } => {
+                let (l, r, ty) = self.pair(left, right)?;
+                let same = self.same(&l, &r, &ty)?;
+                let not = if *op == BinaryOp::Eq { "" } else { "!" };
+                Ok((format!("({not}{same})"), CTy::Bool))
+            }
             ExprKind::Binary { left, op, right } => {
                 let (l, lt) = self.expr(left)?;
                 let start = self.pending.len();
@@ -3600,22 +3649,6 @@ impl<'a> CScope<'a> {
                         "  if ({invert}{temp}) {{\n{rhs}  {temp} = {r};\n  }}\n"
                     ));
                     return Ok((temp, CTy::Bool));
-                }
-                if matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
-                    // The empty list and `none` take the type of the other side.
-                    let ty = if matches!(right.kind, ExprKind::List(_) | ExprKind::Ident(_)) {
-                        &lt
-                    } else {
-                        &rt
-                    };
-                    let numbers =
-                        matches!(lt, CTy::Int | CTy::Float) && matches!(rt, CTy::Int | CTy::Float);
-                    if lt != rt && !numbers {
-                        return Err(C_LIMIT);
-                    }
-                    let same = self.same(&l, &r, ty)?;
-                    let not = if *op == BinaryOp::Eq { "" } else { "!" };
-                    return Ok((format!("({not}{same})"), CTy::Bool));
                 }
                 let res_num = if lt == CTy::Float || rt == CTy::Float {
                     CTy::Float
@@ -3672,7 +3705,10 @@ impl<'a> CScope<'a> {
                     BinaryOp::GtEq => Ok((format!("(({l}) >= ({r}))"), CTy::Bool)),
                     BinaryOp::And => Ok((format!("(({l}) && ({r}))"), CTy::Bool)),
                     BinaryOp::Or => Ok((format!("(({l}) || ({r}))"), CTy::Bool)),
-                    BinaryOp::Range | BinaryOp::RangeInclusive => Err(C_LIMIT),
+                    BinaryOp::Range | BinaryOp::RangeInclusive => {
+                        let past = matches!(op, BinaryOp::RangeInclusive);
+                        Ok((format!("ae_range(__a, {l}, {r}, {past})"), CTy::ListInt))
+                    }
                 }
             }
             ExprKind::Try(e) => {
@@ -4244,31 +4280,13 @@ impl<'a> CScope<'a> {
                             return Ok((copy, ty));
                         }
                     }
+                    if ty == CTy::Str {
+                        if let Some(done) = self.text_method(&obj, field, args)? {
+                            return Ok(done);
+                        }
+                    }
                     if ty.element().is_ok()
-                        && matches!(
-                            field.as_str(),
-                            "first"
-                                | "last"
-                                | "push"
-                                | "take"
-                                | "skip"
-                                | "concat"
-                                | "reverse"
-                                | "sorted"
-                                | "map"
-                                | "filter"
-                                | "any"
-                                | "all"
-                                | "every"
-                                | "some"
-                                | "find"
-                                | "find_index"
-                                | "index_of"
-                                | "contains"
-                                | "unique"
-                                | "join"
-                                | "reduce"
-                        )
+                        && !matches!(field.as_str(), "len" | "is_empty" | "sum" | "appended")
                     {
                         return self.list_method(&obj, ty, field, args);
                     }
@@ -4872,6 +4890,11 @@ static inline size_t ae_at(int64_t index, size_t len) {
   if (index < 0 || (uint64_t)index >= len) ae_no_item(index, len);
   return (size_t)index;
 }
+/* Where a part of a list starts or ends. Below zero it counts from the end. */
+static inline size_t ae_edge(int64_t at, size_t len) {
+  if (at < 0) return (uint64_t)-at >= len ? 0 : len - (size_t)-at;
+  return (uint64_t)at > len ? len : (size_t)at;
+}
 static inline int64_t ae_mod_i64(int64_t a, int64_t b) {
   if (b == 0) ae_stop("%s", "the remainder of a division by 0 has no value");
   return b == -1 ? 0 : a % b;
@@ -5379,16 +5402,6 @@ static inline const char *ae_uid(AeArena *a) {
   uint64_t t = (uint64_t)ae_now_ms();
   char *out = (char*)ae_arena_alloc(a, 40);
   snprintf(out, 40, "id-%llx-%llx", (unsigned long long)t, (unsigned long long)seq);
-  return out;
-}
-static inline const char *ae_str_trim(AeArena *a, const char *s) {
-  if (!s) return "";
-  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
-  size_t len = strlen(s);
-  while (len > 0 && (s[len-1] == ' ' || s[len-1] == '\t' || s[len-1] == '\r' || s[len-1] == '\n')) --len;
-  char *out = (char*)ae_arena_alloc(a, len + 1);
-  if (len) memcpy(out, s, len);
-  out[len] = '\0';
   return out;
 }
 /* Letters past ASCII whose case changes: from, to, step, distance. */
@@ -5921,6 +5934,7 @@ static inline bool ae_hook_matches(const char *pat, const char *path) {
 "#;
 
 const C_PASSWORD_RUNTIME: &str = include_str!("c_password.c");
+const C_TEXT: &str = include_str!("c_backend/text.c");
 const C_MAP: &str = include_str!("c_backend/map.c");
 const C_JSON: &str = include_str!("c_backend/json.c");
 const C_PARAMS: &str = include_str!("c_backend/params.c");

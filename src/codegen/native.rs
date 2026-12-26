@@ -865,6 +865,23 @@ impl<'a> Scope<'a> {
                     _ => Err(LIMIT),
                 }
             }
+            // `Vec::new()` takes its type from the other side, which goes first in Rust.
+            ExprKind::Binary {
+                left,
+                op: op @ (BinaryOp::Eq | BinaryOp::Neq),
+                right,
+            } if matches!(&left.kind, ExprKind::List(xs) if xs.is_empty())
+                && !matches!(&right.kind, ExprKind::List(xs) if xs.is_empty()) =>
+            {
+                self.expr(&Expr {
+                    kind: ExprKind::Binary {
+                        left: right.clone(),
+                        op: *op,
+                        right: left.clone(),
+                    },
+                    span: expr.span,
+                })
+            }
             ExprKind::Binary { left, op, right } => {
                 let (l, lt) = self.expr(left)?;
                 let (r, rt) = self.expr(right)?;
@@ -1058,7 +1075,7 @@ impl<'a> Scope<'a> {
                             Ok((format!("(({obj}).encode_utf16().count() as i64)"), Ty::Int))
                         }
                         (Ty::Str, "trim") if args.is_empty() => {
-                            Ok((format!("({obj}).trim().to_string()"), Ty::Str))
+                            Ok((format!("ae_trim(&{obj})"), Ty::Str))
                         }
                         (Ty::Str, "to_uppercase" | "to_upper" | "toUpperCase")
                             if args.is_empty() =>
@@ -1522,6 +1539,10 @@ fn ae_to_fixed(v: f64, digits: i64) -> String {
   // A tie goes away from zero: 2.5 is "3".
   let v = if tie { f64::from_bits(v.to_bits() + 1) } else { v };
   format!("{v:.digits$}")
+}
+/// White space as JavaScript has it.
+fn ae_trim(s: &str) -> String {
+  s.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())).to_string()
 }
 /// The order of JavaScript: by UTF-16 units, where an emoji comes before U+E000.
 fn ae_text_order(a: &str, b: &str) -> std::cmp::Ordering { a.encode_utf16().cmp(b.encode_utf16()) }

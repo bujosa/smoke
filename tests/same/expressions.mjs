@@ -148,6 +148,11 @@ export class Expressions {
       () => `${of(type)}.skip(${of("Int")} % 5)`,
       () => `${of(type)}.reverse()`,
       () => `${of(type)}.sorted()`,
+      ...(this.level > 1 ? [
+        () => `${of(type)}.slice(${of("Int")} % 4)`,
+        () => `${of(type)}.map((${x}) => { let y${x} = ${x} % 7 ; if y${x} > 3 { return ${of("Int")} % 100 } ; y${x} })`.replaceAll(" ; ", "\n"),
+        () => `[${of(type)}, ${of(type)}].flat()`,
+      ] : []),
     );
   }
 
@@ -174,7 +179,9 @@ export class Expressions {
       case "List<String>": return depth <= 0 || r.chance(0.6) ? list("String") : r.one(
         () => `${of("List<Int>")}.map(${x} => "n{${x}}")`, () => `${of("List<P>")}.map(${x} => ${x}.s)`,
         () => `${of(type)}.sorted()`, () => `${of(type)}.unique()`,
-        () => `${of("Map<String, Int>")}.keys()`, () => `${of(type)}.concat(${of(type)})`);
+        () => `${of("Map<String, Int>")}.keys()`, () => `${of(type)}.concat(${of(type)})`,
+        () => `${of("String")}.split("${r.pick([" ", ",", "a"])}")`, () => `${of("String")}.chars()`,
+        () => `${of(type)}.flat_map(${x} => ${x}.split(" "))`, () => `${of(type)}.slice(${r.int(-2, 2)})`);
       default: return depth <= 0 || r.chance(0.6) ? list("Float") : r.one(
         () => `${of("List<Int>")}.map(${x} => ${x} / 3)`, () => `${of(type)}.sorted()`, () => `${of("List<P>")}.map(${x} => ${x}.y)`);
     }
@@ -192,8 +199,11 @@ export class Expressions {
         () => `(match ${of("E")} { E.A => ${of("Int")}, E.B(${x}) => ${x}, E.C(${x}) => ${x}.len() })`,
         () => `(match ${of("Option<Int>")} { some(${x}) => ${x}, none => ${of("Int")} })`,
         () => `(match ${of("U")} { U.Red => 1, U.Green => 2, U.Blue => 3 })`,
-        () => `(match ${of("Result<Int, String>")} { ok(${x}) => ${x}, err(${x}) => ${x}.len() })`);
-      case "Float": return r.one(() => `${of("P")}.y`, () => `${of("List<Float>")}.first().unwrap_or(0.5)`, () => `${of("List<Float>")}.sum()`);
+        () => `(match ${of("Result<Int, String>")} { ok(${x}) => ${x}, err(${x}) => ${x}.len() })`,
+        () => `"${r.pick(["12", "x", "-7", " 5", "3.5", "007", ""])}".parse_int().unwrap_or(${of("Int")})`,
+        () => `${of("List<String>")}.find_index(${x} => ${x}.len() > ${r.int(0, 3)})`);
+      case "Float": return r.one(() => `${of("P")}.y`, () => `${of("List<Float>")}.first().unwrap_or(0.5)`, () => `${of("List<Float>")}.sum()`,
+        () => `"${r.pick(["1.5", "x", "2", "1e3", ".5", "0x1F"])}".parse_float().unwrap_or(${of("Float")})`);
       case "Bool": return r.one(
         () => same("P"), () => same("E"), () => same("U"), () => same("Option<Int>"), () => same("List<Int>"),
         () => `${of("Option<Int>")}.is_some()`, () => `${of("Result<Int, String>")}.is_err()`,
@@ -203,7 +213,8 @@ export class Expressions {
       case "String": return r.one(
         () => `${of("P")}.s`, () => `${of("List<String>")}.join("-")`, () => `${of("U")}.to_string()`,
         () => `${of("Float")}.to_fixed(${r.int(0, 3)})`, () => `"{${this.known(scope, r.pick(RICH)) ?? "1"}}"`,
-        () => `${of("String")}.replace(" ", "-")`, () => `${of("String")}.pad_start(${r.int(0, 6)}, "-")`, () => `${of("Int")}.to_string()`);
+        () => `${of("String")}.replace(" ", "-")`, () => `${of("String")}.pad_start(${r.int(0, 6)}, "-")`, () => `${of("Int")}.to_string()`,
+        () => `${of("String")}.slice(${r.int(-3, 2)}, ${r.int(-1, 4)})`, () => `${of("String")}.repeat(${r.int(-1, 3)})`);
       default: return this.plain(type, scope, of);
     }
   }

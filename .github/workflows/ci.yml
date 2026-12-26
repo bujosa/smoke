@@ -29,6 +29,8 @@ jobs:
         run: AETHER_TEST_RUNTIME=bun cargo test --test quality_tests --test toco_tests --test task_groups
       - name: Build release compiler
         run: cargo build --release --bins
+      - name: Check that every target gives the same result
+        run: node --test tests/same_everywhere.mjs tests/same_services.mjs
       - name: Run the Linux download on old and small systems
         run: |
           rustup target add x86_64-unknown-linux-musl
@@ -130,3 +132,12 @@ jobs:
       - name: Verify generated macOS apps with a private pasteboard
         if: runner.os == 'macOS'
         run: cargo test --test desktop --test appkit
+      - uses: actions/setup-node@v4
+        if: runner.os == 'macOS'
+        with:
+          node-version: "22"
+      - name: Check that every target gives the same result on Apple Silicon
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --bin smoke
+          node --test tests/same_everywhere.mjs tests/same_services.mjs
